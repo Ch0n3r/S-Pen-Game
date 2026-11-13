@@ -1,18 +1,10 @@
 import { SceneContext, persist } from './Engine';
 import { clamp, TAU } from './math';
+import { drawGesture, drawHelpRow, GameHelp, HELP } from './Gestures';
 
 export type Phase = 'countdown' | 'playing' | 'paused' | 'over';
 
 interface OverInfo { title: string; score: number; note?: string; win?: boolean; }
-
-export interface ShellInfo {
-  /** Название игры — показывается на отсчёте и паузе. */
-  title: string;
-  /** Фирменный цвет игры. */
-  color: string;
-  /** Короткая шпаргалка по управлению, 2–4 строки. */
-  hints: string[];
-}
 
 interface Box { x: number; y: number; w: number; h: number; }
 const inside = (b: Box, x: number, y: number, pad = 0) =>
@@ -50,9 +42,11 @@ export class Shell {
 
   constructor(
     private sceneName: string,
-    private onRestart: () => void,
-    private info: ShellInfo
-  ) {}
+    private onRestart: () => void
+  ) {
+    this.info = HELP[sceneName] ?? { title: sceneName.toUpperCase(), color: '#5ad2ff', rows: [] };
+  }
+  private info: GameHelp;
 
   /** Вызывается из enter() сцены. */
   begin(ctx: SceneContext, seconds = 3) {
@@ -222,19 +216,14 @@ export class Shell {
       g.lineCap = 'butt';
       r.label(String(Math.max(1, n)), cx, cy + 2, 52 + (1 - frac) * 12, '#ffffff', 'center', 800);
 
-      if (hints) {
-        const lines = this.info.hints;
-        const pw = Math.min(w - 40, 440);
-        const ph = 44 + lines.length * 22;
+      if (hints && this.info.rows.length) {
+        // Шпаргалка картинками: жест пером и одно слово, без абзацев текста.
+        const pw = Math.min(w - 40, this.info.rows.length * 96 + 40);
+        const ph = 96;
         const px = cx - pw / 2;
-        const py = Math.min(h - ph - 14, cy + 78);
+        const py = Math.min(h - ph - 12, cy + 70);
         r.panel(px, py, pw, ph, 14, 0.72);
-        r.text(this.info.title, cx, py + 20, 15, this.info.color, 'center', 800);
-        lines.forEach((line, i) => {
-          r.text(line, cx, py + 46 + i * 22, 13, '#d5e1fb', 'center', 500);
-        });
-      } else {
-        r.text('приготовься', cx, cy + 78, 13, '#9fb2da', 'center');
+        drawHelpRow(r, this.info, cx, py + 36, this.t, 96, 40);
       }
       r.restore();
       return;
@@ -246,7 +235,7 @@ export class Shell {
 
     const paused = this.phase === 'paused';
     const pw = Math.min(w - 32, 420);
-    const ph = Math.min(h - 24, paused ? 230 : 290);
+    const ph = Math.min(h - 24, paused ? 200 : 276);
     const px = (w - pw) / 2;
     const py = (h - ph) / 2;
     const cx = w / 2;
@@ -264,9 +253,7 @@ export class Shell {
     y += 30;
 
     if (paused) {
-      r.text('ПАУЗА', cx, y + 4, 32, '#ffffff', 'center', 800);
-      y += 40;
-      r.text('перо можно опустить — время стоит', cx, y, 12, '#8fa3cc', 'center', 500);
+      r.text('ПАУЗА', cx, y + 14, 32, '#ffffff', 'center', 800);
     } else if (this.over) {
       const o = this.over;
       r.text(o.title, cx, y, 24, o.win ? '#7dffb0' : '#ffd166', 'center', 800);
@@ -292,14 +279,14 @@ export class Shell {
     const bh = 50;
     const gap = 12;
     const bw = (pw - 40 - gap) / 2;
-    const by = py + ph - bh - 30;
+    const by = py + ph - bh - 20;
     this.leftBox = { x: px + 20, y: by, w: bw, h: bh };
     this.rightBox = { x: px + 20 + bw + gap, y: by, w: bw, h: bh };
     this.button(ctx, this.leftBox, paused ? 'ПРОДОЛЖИТЬ' : 'ЕЩЁ РАЗ', this.info.color, true);
     this.button(ctx, this.rightBox, 'В МЕНЮ', '#8fa5d8', false);
 
-    r.text(`кнопка стилуса — ${paused ? 'продолжить' : 'ещё раз'}  ·  «назад» — в меню`,
-      cx, py + ph - 14, 10.5, 'rgba(180,195,225,0.55)', 'center', 500);
+    // Кнопка стилуса жмёт основную кнопку — подсказка значком, без текста.
+    drawGesture(r, 'press', this.leftBox.x + 22, this.leftBox.y + bh / 2 - 2, 26, '#06101c', this.t);
     r.restore();
   }
 

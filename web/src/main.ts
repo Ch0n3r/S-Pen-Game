@@ -11,6 +11,7 @@ import { MarbleMaze } from './games/MarbleMaze';
 import { NeonBlocks } from './games/NeonBlocks';
 import { MoonCourier } from './games/MoonCourier';
 import { Calibrate } from './games/Calibrate';
+import { Shop } from './games/Shop';
 
 const canvas = document.getElementById('game') as HTMLCanvasElement;
 const gate = document.getElementById('gate') as HTMLDivElement;
@@ -29,6 +30,7 @@ const engine = new Engine(input, renderer, audio)
   .register(new MarbleMaze())
   .register(new NeonBlocks())
   .register(new MoonCourier())
+  .register(new Shop())
   .register(new Calibrate());
 
 /**

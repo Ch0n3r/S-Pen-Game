@@ -1,70 +1,113 @@
 import { Scene, SceneContext, persist } from '../core/Engine';
+import { drawGesture, drawHelpRow, HELP } from '../core/Gestures';
 import { clamp, damp, makeRng, TAU } from '../core/math';
 
 type G = CanvasRenderingContext2D;
 
 interface Card {
-  id: string; title: string; subtitle: string; color: string;
+  id: string; title: string; color: string;
   /** Процедурная иллюстрация в области w×h с центром в нуле. */
   art(g: G, w: number, h: number, t: number, color: string): void;
 }
 
 /**
- * HUB — выбор мини-игры наклоном пера.
+ * HUB — карусель мини-игр.
  *
- * Карусель: наклон влево/вправо листает, кнопка стилуса запускает.
+ * Перо листает её как указатель: повёл вправо — карусель поехала, остановил
+ * руку — доехала до ближайшей карточки. Раньше листание шло по наклону,
+ * а он сам утекает к нулю: приходилось «дёргать» пером на каждую карточку.
+ * Кнопка стилуса запускает выбранную игру.
  *
- * Запуска «по задержке» здесь намеренно нет: он срабатывал сам, стоило
- * наклону замереть около нуля, — то есть ровно тогда, когда управление
- * не работает. Игра стартовала без ведома игрока.
- *
- * Дополнительно всё управляется касанием: тап по карточке выбирает её,
- * по выбранной — запускает. Это запасной путь, если наклон отказал:
- * без него до экрана настройки и диагностики просто не добраться.
+ * Пальцем — как в обычном меню: свайп листает, тап по карточке запускает
+ * (по соседней — выбирает её). «?» открывает управление выбранной игры
+ * в картинках.
  */
 export class Hub implements Scene {
   name = 'hub';
 
   private cards: Card[] = [
-    { id: 'sky',    title: 'SKY DRIFTER',  subtitle: 'наклон — курс, кнопка — форсаж',     color: '#5ad2ff', art: artSky },
-    { id: 'race',   title: 'TILT RACER',   subtitle: 'перо — руль и газ, кнопка — ручник', color: '#7dffb0', art: artRace },
-    { id: 'hunt',   title: 'BIRD HUNT',    subtitle: 'перо — прицел, кнопка — выстрел',    color: '#ffd166', art: artHunt },
-    { id: 'runes',  title: 'INK RUNES',    subtitle: 'зажми кнопку и рисуй руну',          color: '#b388ff', art: artRunes },
-    { id: 'maze',   title: 'MARBLE MAZE',  subtitle: 'наклон катит шарик к выходу',        color: '#ff9f6b', art: artMaze },
-    { id: 'blocks', title: 'NEON BLOCKS',  subtitle: 'перо — ракетка, кнопка — запуск',    color: '#ff7ab8', art: artBlocks },
-    { id: 'lander', title: 'MOON COURIER', subtitle: 'наклон — крен, кнопка — тяга',       color: '#c9d6ff', art: artLander },
-    { id: 'calibrate', title: 'НАСТРОЙКА', subtitle: 'отклик пера, звук, диагностика',     color: '#8fa5d8', art: artSettings },
+    { id: 'sky',    title: 'SKY DRIFTER',  color: '#5ad2ff', art: artSky },
+    { id: 'race',   title: 'TILT RACER',   color: '#7dffb0', art: artRace },
+    { id: 'hunt',   title: 'BIRD HUNT',    color: '#ffd166', art: artHunt },
+    { id: 'runes',  title: 'INK RUNES',    color: '#b388ff', art: artRunes },
+    { id: 'maze',   title: 'MARBLE MAZE',  color: '#ff9f6b', art: artMaze },
+    { id: 'blocks', title: 'NEON BLOCKS',  color: '#ff7ab8', art: artBlocks },
+    { id: 'lander', title: 'MOON COURIER', color: '#c9d6ff', art: artLander },
+    { id: 'shop',   title: 'МАГАЗИН',      color: '#ffd166', art: artShop },
+    { id: 'calibrate', title: 'НАСТРОЙКИ', color: '#8fa5d8', art: artSettings },
   ];
 
   private index = 0;
-  private offset = 0;      // сглаженная позиция карусели
-  private navCooldown = 0;
+  /** Положение карусели в карточках (дробное, пока её ведут). */
+  private scroll = 0;
+  private offset = 0;      // сглаженная позиция для отрисовки
+  private idle = 0;
   private t = 0;
   private sinceEnter = 0;
   private launching = 0;
   private pendingLaunch: string | null = null;
+  private helpOpen = false;
   private ctxRef: SceneContext | null = null;
   private stars: { x: number; y: number; z: number; tw: number }[] = [];
+
+  // свайп пальцем
+  private dragging = false;
+  private dragX0 = 0; private dragScroll0 = 0; private dragMoved = 0;
+  private dragLastX = 0; private dragVel = 0; private dragLastT = 0;
 
   private onEvent = (kind: string) => {
     if (!this.active || this.pendingLaunch) return;
     // Отпускание кнопки, зажатой ещё в игре, запуском не считается.
-    if (kind === 'button_tap' && this.sinceEnter > 0.3) this.launch();
+    if (kind !== 'button_tap' || this.sinceEnter < 0.3) return;
+    if (this.helpOpen) this.helpOpen = false;
+    else this.launch();
   };
 
-  private onTap = (x: number, _y: number): boolean => {
-    if (!this.active) return false;
-    if (this.pendingLaunch) return true;
+  /** Тапы целиком обрабатывает onPointer; здесь только «это интерфейс». */
+  private onTap = (): boolean => this.active;
+
+  private onPointer = (kind: 'down' | 'move' | 'up', x: number, y: number) => {
     const ctx = this.ctxRef;
-    if (!ctx) return true;
-    // Какая карточка под пальцем: обратное преобразование раскладки.
+    if (!this.active || !ctx || this.pendingLaunch) return;
     const { cw, step } = this.layout(ctx);
-    const d = (x * ctx.w - ctx.w / 2) / step;
-    const target = Math.round(this.offset + d);
-    const local = (x * ctx.w - ctx.w / 2) - (target - this.offset) * step;
-    if (target === this.index && Math.abs(local) < cw / 2) this.launch();
-    else this.select(clamp(target, 0, this.cards.length - 1), ctx);
-    return true;
+    const now = performance.now();
+    if (kind === 'down') {
+      this.dragging = true;
+      this.dragX0 = this.dragLastX = x; this.dragScroll0 = this.scroll;
+      this.dragMoved = 0; this.dragVel = 0; this.dragLastT = now;
+      return;
+    }
+    if (!this.dragging) return;
+    if (kind === 'move') {
+      this.dragMoved = Math.max(this.dragMoved, Math.abs(x - this.dragX0) * ctx.w);
+      if (this.dragMoved > 8 && !this.helpOpen) {
+        this.scroll = clamp(this.dragScroll0 - ((x - this.dragX0) * ctx.w) / step, -0.4, this.cards.length - 0.6);
+        this.idle = 0;
+      }
+      const dtm = Math.max(1, now - this.dragLastT);
+      this.dragVel = this.dragVel * 0.6 + (((x - this.dragLastX) * ctx.w) / dtm) * 0.4;
+      this.dragLastX = x; this.dragLastT = now;
+      return;
+    }
+    // up
+    this.dragging = false;
+    if (this.dragMoved <= 8) {
+      // Это был тап.
+      const px = x * ctx.w, py = y * ctx.h;
+      if (this.helpOpen) { this.helpOpen = false; return; }
+      if (px < 60 && py < 60) { this.helpOpen = true; ctx.audio.tick(); return; }
+      const d = (px - ctx.w / 2) / step;
+      const target = Math.round(this.offset + d);
+      const local = (px - ctx.w / 2) - (target - this.offset) * step;
+      if (target === this.index && Math.abs(local) < cw / 2) this.launch();
+      else this.select(clamp(target, 0, this.cards.length - 1), ctx);
+      this.scroll = this.index;
+    } else {
+      // Свайп: быстрый бросок перелистывает на карточку дальше.
+      const fling = clamp(-this.dragVel * 0.35, -1.2, 1.2);
+      this.select(clamp(Math.round(this.scroll + fling), 0, this.cards.length - 1), ctx);
+      this.scroll = this.index;
+    }
   };
 
   private bound = false;
@@ -75,15 +118,22 @@ export class Hub implements Scene {
   enter(ctx: SceneContext) {
     this.ctxRef = ctx;
     this.active = true;
-    this.navCooldown = 0.25;
     this.sinceEnter = 0;
     this.launching = 0;
     this.pendingLaunch = null;
+    this.helpOpen = false;
+    this.dragging = false;
     this.index = clamp(ctx.save.hubIndex ?? 0, 0, this.cards.length - 1);
-    this.offset = this.index;
+    this.scroll = this.offset = this.index;
     if (!this.bound) {
       ctx.input.onEvent(this.onEvent);
       ctx.input.onTap(this.onTap);
+      ctx.input.onPointer(this.onPointer);
+      ctx.input.onBack(() => {
+        if (!this.active || !this.helpOpen) return false;
+        this.helpOpen = false;
+        return true;
+      });
       this.bound = true;
       const rng = makeRng(9);
       for (let i = 0; i < 90; i++) {
@@ -91,6 +141,7 @@ export class Hub implements Scene {
       }
     }
     ctx.input.calibrate();
+    ctx.input.consumeNav();
   }
 
   exit() { this.active = false; }
@@ -120,7 +171,7 @@ export class Hub implements Scene {
   }
 
   update(ctx: SceneContext, dt: number) {
-    const { pen, r } = ctx;
+    const { r } = ctx;
     this.ctxRef = ctx;
     this.t += dt;
     this.sinceEnter += dt;
@@ -137,21 +188,26 @@ export class Hub implements Scene {
       return;
     }
 
-    // листание: нужен уверенный наклон, чтобы карусель не «дребезжала»
-    this.navCooldown -= dt;
-    if (this.navCooldown <= 0 && Math.abs(pen.tiltX) > 0.45) {
-      this.select(clamp(this.index + Math.sign(pen.tiltX), 0, this.cards.length - 1), ctx);
-      // Сильный наклон листает быстрее — до дальней карточки не надо ждать.
-      this.navCooldown = Math.abs(pen.tiltX) > 0.85 ? 0.2 : 0.34;
+    // Перо ведёт карусель напрямую; замерло — карусель доезжает до карточки.
+    const d = ctx.input.consumeNav();
+    if (!this.dragging && !this.helpOpen) {
+      if (Math.abs(d.dx) > 0.0006) {
+        this.scroll = clamp(this.scroll + d.dx * 7, -0.4, this.cards.length - 0.6);
+        this.idle = 0;
+      } else {
+        this.idle += dt;
+      }
+      this.select(clamp(Math.round(this.scroll), 0, this.cards.length - 1), ctx);
+      if (this.idle > 0.16) this.scroll = damp(this.scroll, this.index, 0.06, dt);
     }
 
-    this.offset = damp(this.offset, this.index, 0.08, dt);
+    this.offset = damp(this.offset, this.scroll, 0.045, dt);
     r.camZoom = damp(r.camZoom, 1, 0.3, dt);
     r.camX = 0; r.camY = 0;
   }
 
   render(ctx: SceneContext, _alpha: number) {
-    const { r, pen } = ctx;
+    const { r } = ctx;
     const g = r.ctx;
     const w = ctx.w, h = ctx.h;
     const sel = this.cards[this.index];
@@ -160,13 +216,11 @@ export class Hub implements Scene {
     r.ui();
     // Подсветка фона цветом выбранной игры
     r.glow(w / 2, h * 0.52, Math.max(w, h) * 0.55, sel.color, 0.1);
-    // Звёзды с параллаксом от наклона — сразу видно, что ввод живой
     for (const s of this.stars) {
-      const sx = ((s.x * w - pen.tiltX * 30 * s.z - this.offset * 14 * s.z) % w + w) % w;
-      const sy = ((s.y * h - pen.tiltY * 30 * s.z) % h + h) % h;
+      const sx = ((s.x * w - this.offset * 22 * s.z) % w + w) % w;
       g.globalAlpha = (0.25 + 0.55 * s.z) * (0.7 + 0.3 * Math.sin(this.t * 1.7 + s.tw));
       g.fillStyle = '#cfe0ff';
-      g.fillRect(sx, sy, 1 + s.z, 1 + s.z);
+      g.fillRect(sx, s.y * h, 1 + s.z, 1 + s.z);
     }
     g.globalAlpha = 1;
     r.restore();
@@ -175,7 +229,7 @@ export class Hub implements Scene {
     g.translate(-w / 2, -h / 2);
 
     const { cw, ch, step } = this.layout(ctx);
-    const cyy = h * 0.52;
+    const cyy = h * 0.53;
 
     // Рисуем от дальних к ближней, чтобы выбранная карточка была сверху.
     const order = this.cards.map((_, i) => i)
@@ -197,7 +251,7 @@ export class Hub implements Scene {
       if (focus > 0.05) r.glow(0, 0, cw * 0.95, c.color, 0.22 * focus);
       r.roundRect(-cw / 2, -ch / 2, cw, ch, 18, '#111833');
       // иллюстрация
-      const artH = ch * 0.6;
+      const artH = ch * 0.72;
       g.save();
       g.beginPath();
       g.rect(-cw / 2 + 2, -ch / 2 + 2, cw - 4, artH);
@@ -216,8 +270,7 @@ export class Hub implements Scene {
       r.roundRect(-cw / 2, -ch / 2, cw, ch, 18, c.color, true);
       g.globalAlpha = alpha;
 
-      r.text(c.title, 0, ch / 2 - ch * 0.26, Math.min(19, cw * 0.08), '#ffffff', 'center', 800);
-      r.text(c.subtitle, 0, ch / 2 - ch * 0.11, Math.min(11, cw * 0.046), 'rgba(200,215,245,0.8)', 'center', 500);
+      r.text(c.title, 0, ch / 2 - ch * 0.14, Math.min(19, cw * 0.08), '#ffffff', 'center', 800);
       const best = ctx.save.best[c.id] ?? 0;
       if (best > 0) {
         const label = `★ ${best}`;
@@ -232,49 +285,56 @@ export class Hub implements Scene {
 
     // ---- UI ----------------------------------------------------------------
     r.ui();
-    r.text('S PEN ARCADE', w / 2, 30, 22, '#ffffff', 'center', 800);
-    const src = pen.source === 'native' ? 'S Pen (SDK)'
-              : pen.source === 'pointer' ? 'стилус (PointerEvent)'
-              : pen.source === 'gyro' ? 'гироскоп телефона'
-              : 'мышь + пробел';
-    r.text(`ввод: ${src}`, w / 2, 52, 11, '#7f93b8', 'center', 500);
+    r.text('S PEN ARCADE', w / 2, 32, 22, '#ffffff', 'center', 800);
+
+    // «?» — управление выбранной игры
+    r.panel(14, 14, 34, 34, 17, 0.5);
+    r.text('?', 31, 32, 17, '#cfe0ff', 'center', 800);
 
     // монеты
     const coins = `${ctx.save.coins}`;
     const cwid = r.textWidth(coins, 13, 700) + 34;
-    r.panel(w - cwid - 14, 16, cwid, 26, 13, 0.5);
-    r.circle(w - cwid - 14 + 14, 29, 6, '#ffd166');
-    r.text(coins, w - 24, 29.5, 13, '#ffd166', 'right', 700);
+    r.panel(w - cwid - 14, 18, cwid, 26, 13, 0.5);
+    r.circle(w - cwid - 14 + 14, 31, 6, '#ffd166');
+    r.text(coins, w - 24, 31.5, 13, '#ffd166', 'right', 700);
 
     // точки-индикатор
     const dots = this.cards.length;
-    const dy = cyy + ch / 2 + 22;
+    const dy = Math.min(h - 16, cyy + ch / 2 + 24);
     for (let i = 0; i < dots; i++) {
       const on = i === this.index;
       r.circle(w / 2 + (i - (dots - 1) / 2) * 14, dy, on ? 4 : 2.5,
         on ? sel.color : 'rgba(170,190,235,0.35)');
     }
-
-    // стрелки по краям — подсказка, что карусель листается
-    g.fillStyle = 'rgba(200,215,245,0.35)';
-    const bob = Math.sin(this.t * 3) * 3;
-    if (this.index > 0) {
-      g.beginPath(); g.moveTo(16 - bob, cyy); g.lineTo(28 - bob, cyy - 12); g.lineTo(28 - bob, cyy + 12); g.fill();
-    }
-    if (this.index < dots - 1) {
-      g.beginPath(); g.moveTo(w - 16 + bob, cyy); g.lineTo(w - 28 + bob, cyy - 12); g.lineTo(w - 28 + bob, cyy + 12); g.fill();
-    }
-
-    r.text('наклон или тап по карточке — выбрать  ·  кнопка стилуса или тап по выбранной — играть',
-      w / 2, h - 16, 10.5, 'rgba(180,195,225,0.6)', 'center', 500);
-    // Живой индикатор наклона: если управление не работает, это видно сразу,
-    // без захода в настройку.
-    const ix = 26, iy = 30;
-    r.ring(ix, iy, 13, 'rgba(150,180,235,0.35)', 1.5);
-    const live = Math.hypot(pen.tiltX, pen.tiltY) > 0.02;
-    r.circle(ix + pen.tiltX * 11, iy + pen.tiltY * 11, 3.5, live ? '#7dffb0' : '#ff8080');
     r.vignette(0.45);
+
+    if (this.helpOpen) this.drawHelp(ctx, sel);
     r.restore();
+  }
+
+  private drawHelp(ctx: SceneContext, sel: Card) {
+    const { r } = ctx;
+    const w = ctx.w, h = ctx.h;
+    r.roundRect(0, 0, w, h, 0, 'rgba(5,7,16,0.8)');
+    const help = HELP[sel.id];
+    const pw = Math.min(w - 32, 440), ph = Math.min(h - 24, 250);
+    const px = (w - pw) / 2, py = (h - ph) / 2;
+    r.panel(px, py, pw, ph, 20, 0.95);
+    r.roundRect(px, py, pw, ph, 20, sel.color, true);
+    r.text(sel.title, w / 2, py + 30, 16, sel.color, 'center', 800);
+    if (help) {
+      drawHelpRow(r, help, w / 2, py + ph / 2 - 6, this.t, Math.min(120, (pw - 30) / help.rows.length), 62);
+    } else {
+      // Меню, магазин, настройки: перо листает, кнопка выбирает.
+      const cy = py + ph / 2 - 6;
+      const items: ['moveX' | 'press', string][] = [['moveX', 'листать'], ['press', 'выбрать']];
+      items.forEach(([gk, label], i) => {
+        const x = w / 2 + (i - 0.5) * 130;
+        r.roundRect(x - 40, cy - 40, 80, 80, 12, 'rgba(255,255,255,0.06)');
+        drawGesture(r, gk, x, cy, 62, sel.color, this.t + i);
+        r.text(label, x, cy + 54, 12, '#d5e1fb', 'center', 600);
+      });
+    }
   }
 }
 
@@ -470,6 +530,18 @@ function artLander(g: G, w: number, h: number, t: number, color: string) {
   g.fillStyle = '#18233f';
   g.beginPath(); g.arc(0, -2, 4.5, 0, TAU); g.fill();
   g.restore();
+}
+
+function artShop(g: G, w: number, h: number, t: number, color: string) {
+  for (let i = 0; i < 3; i++) {
+    const x = (i - 1) * w * 0.2, y = h * 0.1 - i * h * 0.12 + Math.sin(t * 2 + i) * 3;
+    g.fillStyle = '#b8861e';
+    g.beginPath(); g.ellipse(x, y + 4, w * 0.085, w * 0.03, 0, 0, TAU); g.fill();
+    g.fillStyle = color;
+    g.beginPath(); g.ellipse(x, y, w * 0.085, w * 0.03, 0, 0, TAU); g.fill();
+    g.fillStyle = '#fff3c4';
+    g.beginPath(); g.ellipse(x - w * 0.02, y - 1, w * 0.03, w * 0.008, 0, 0, TAU); g.fill();
+  }
 }
 
 function artSettings(g: G, w: number, h: number, t: number, color: string) {

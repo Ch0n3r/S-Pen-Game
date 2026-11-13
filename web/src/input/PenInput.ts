@@ -20,7 +20,12 @@ export interface PenState {
   pressure: number;
   source: PenSource;
   nativeReady: boolean;
+  /** Перо было на связи и пропало: разрядилось или потеряло Bluetooth. */
+  penLost: boolean;
 }
+
+/** Сырой указатель экрана (палец/мышь/перо по стеклу), координаты [0;1]. */
+type PointerListener = (kind: 'down' | 'move' | 'up', x: number, y: number) => void;
 
 type EventKind = 'button_tap' | 'button_long' | 'button_down';
 type Listener = (kind: EventKind, heldMs: number) => void;
@@ -69,8 +74,9 @@ export class PenInput {
     tiltX: 0, tiltY: 0, magnitude: 0, angle: 0,
     button: false, hover: false, hoverX: 0.5, hoverY: 0.5,
     hoverDistance: 1, pressure: 0,
-    source: 'mouse', nativeReady: false,
+    source: 'mouse', nativeReady: false, penLost: false,
   };
+  private everConnected = false;
 
   private fx = new OneEuroFilter(1.1, 0.010);
   private fy = new OneEuroFilter(1.1, 0.010);
@@ -224,6 +230,28 @@ export class PenInput {
     d.dy = dy * this.pointerSpeed;
     return d;
   }
+  /**
+   * Перемещение для навигации по меню. То же, что consumeDelta, но без
+   * движения мыши/пальца над экраном: в меню ими пользуются как обычным
+   * курсором и свайпом, а не как «пером в воздухе».
+   */
+  consumeNav(): { dx: number; dy: number } {
+    const d = this.navOut;
+    d.dx = this.navDX * this.pointerSpeed;
+    d.dy = this.navDY * this.pointerSpeed;
+    this.navDX = 0;
+    this.navDY = 0;
+    return d;
+  }
+  private navDX = 0;
+  private navDY = 0;
+  private navOut = { dx: 0, dy: 0 };
+
+  private pointerListeners: PointerListener[] = [];
+  /** Сырые события указателя — для свайпов и ползунков в меню. */
+  onPointer(fn: PointerListener) { this.pointerListeners.push(fn); }
+  private pointerDown = false;
+
   /** Один объект на все вызовы: consumeDelta зовётся каждый шаг симуляции. */
   private deltaOut = { dx: 0, dy: 0 };
 
@@ -237,7 +265,15 @@ export class PenInput {
     if (native) {
       try {
         const j = JSON.parse(native.pollState());
-        rx = j.tiltX; ry = j.tiltY; btn = !!j.button;
+        // Вертикаль наклона у моста обратная экранной (как и у дельт):
+        // без разворота шарик и самолёт на устройстве шли «вверх ногами».
+        rx = j.tiltX; ry = -j.tiltY; btn = !!j.button;
+        this.navDX += j.dx ?? 0;
+        this.navDY -= j.dy ?? 0;
+        if (typeof j.connected === 'boolean') {
+          if (j.connected) this.everConnected = true;
+          s.penLost = this.everConnected && !j.connected;
+        }
         this.pendingDX += j.dx ?? 0;
         // Мост считает вертикаль «вверх = плюс», экран — наоборот.
         this.pendingDY -= j.dy ?? 0;
@@ -278,6 +314,8 @@ export class PenInput {
       // Стрелки/WASD — запасной указатель для десктопа.
       this.pendingDX += this.keyX * 0.7 * dt;
       this.pendingDY += this.keyY * 0.7 * dt;
+      this.navDX += this.keyX * 0.35 * dt;
+      this.navDY += this.keyY * 0.35 * dt;
     }
     this.prevHoverX = s.hoverX;
     this.prevHoverY = s.hoverY;
@@ -357,12 +395,17 @@ export class PenInput {
       }
     };
 
-    c.addEventListener('pointermove', track, { passive: true });
+    c.addEventListener('pointermove', (e) => {
+      track(e);
+      if (this.pointerDown) for (const l of this.pointerListeners) l('move', this.state.hoverX, this.state.hoverY);
+    }, { passive: true });
 
     c.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'touch') this.skipHoverDelta = true;
       track(e);
       const nx = this.state.hoverX, ny = this.state.hoverY;
+      this.pointerDown = true;
+      for (const l of this.pointerListeners) l('down', nx, ny);
       let consumed = false;
       // Первый, кто принял тап, забирает его целиком. Иначе «В МЕНЮ» в игре
       // переключало сцену, и тем же тапом меню уже запускало карточку.
@@ -373,7 +416,13 @@ export class PenInput {
       if (!consumed) { this.pointerButton = true; this.pressLatch = true; }
       try { c.setPointerCapture(e.pointerId); } catch { /* не критично */ }
     });
-    const up = () => { this.pointerButton = false; };
+    const up = () => {
+      this.pointerButton = false;
+      if (this.pointerDown) {
+        this.pointerDown = false;
+        for (const l of this.pointerListeners) l('up', this.state.hoverX, this.state.hoverY);
+      }
+    };
     c.addEventListener('pointerup', up);
     c.addEventListener('pointercancel', up);
     c.addEventListener('pointerleave', () => { this.state.hover = false; });

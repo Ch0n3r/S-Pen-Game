@@ -48,7 +48,14 @@ export interface SaveData {
   /** На какой карточке меню остановились. */
   hubIndex: number;
   unlocked: string[];
+  /** Купленное в магазине: id товаров. */
+  owned: string[];
+  /** Надетые облики по категориям (plane, car, ball). */
+  equip: Record<string, string>;
 }
+
+/** Куплен ли товар (перк или облик). */
+export const owns = (save: SaveData, id: string) => save.owned.includes(id);
 
 const SAVE_KEY = 'spen-arcade-v1';
 
@@ -57,7 +64,7 @@ function loadSave(): SaveData {
     best: {}, coins: 0, sensitivity: 1, deadzone: 0.07,
     invertY: false, invertX: false, swapAxes: false,
     pointerSpeed: 1, invertPointerY: false, sound: true, haptics: true,
-    trackIndex: 0, hubIndex: 0, unlocked: ['sky'],
+    trackIndex: 0, hubIndex: 0, unlocked: ['sky'], owned: [], equip: {},
   };
   try {
     const raw = localStorage.getItem(SAVE_KEY);
@@ -70,6 +77,12 @@ function loadSave(): SaveData {
     if (!Number.isFinite(out.sensitivity)) out.sensitivity = 1;
     if (!Number.isFinite(out.pointerSpeed)) out.pointerSpeed = 1;
     if (!Number.isFinite(out.deadzone)) out.deadzone = 0.07;
+    if (!Array.isArray(out.owned)) out.owned = [];
+    if (!out.equip || typeof out.equip !== 'object') out.equip = {};
+    // Инверсии и замена осей из настроек убраны: оси выставлены в коде.
+    // Старые сохранения с включёнными галочками иначе остались бы «залипшими».
+    out.invertX = out.invertY = out.swapAxes = out.invertPointerY = false;
+    out.deadzone = 0.07;
     return out;
   } catch { return fallback; }
 }
@@ -192,7 +205,7 @@ export class Engine {
     this.acc += elapsed;
     let steps = 0;
     while (this.acc >= Engine.STEP && steps < Engine.MAX_STEPS) {
-      this.current?.update(this.ctx, Engine.STEP);
+      try { this.current?.update(this.ctx, Engine.STEP); } catch (e) { this.fail(e); break; }
       this.acc -= Engine.STEP;
       steps++;
     }
@@ -200,7 +213,53 @@ export class Engine {
 
     const alpha = this.acc / Engine.STEP;
     this.renderer.beginFrame(elapsed);
-    this.current?.render(this.ctx, alpha);
+    try { this.current?.render(this.ctx, alpha); } catch (e) { this.fail(e); }
+    this.overlay(elapsed);
     this.renderer.endFrame();
   };
+
+  private lostShown = 0;
+  private wasLost = false;
+  private errorText = '';
+  private errorT = 0;
+
+  /** Поверх любой сцены: «перо отключилось» и текст пойманной ошибки. */
+  private overlay(dt: number) {
+    const r = this.renderer;
+    const lost = this.ctx.pen.penLost;
+    if (lost && !this.wasLost) {
+      // Перо пропало посреди игры — ставим паузу, иначе раунд проигран зря.
+      this.current?.suspend?.(this.ctx);
+      this.ctx.audio.fail();
+    }
+    this.wasLost = lost;
+    this.lostShown = Math.max(0, Math.min(1, this.lostShown + (lost ? dt : -dt) * 4));
+    if (this.lostShown > 0.01) {
+      r.ui();
+      const w = Math.min(r.width - 24, 380), x = (r.width - w) / 2;
+      const y = -60 + this.lostShown * 72;
+      r.roundRect(x, y, w, 50, 14, 'rgba(60,16,22,0.95)');
+      r.roundRect(x, y, w, 50, 14, '#ff6b6b', true);
+      r.text('S Pen отключился', x + w / 2, y + 17, 15, '#ffffff', 'center', 800);
+      r.text('вставь перо в телефон — оно зарядится и подключится', x + w / 2, y + 36, 11, '#ffc9c9', 'center', 500);
+      r.restore();
+    }
+    if (this.errorT > 0) {
+      this.errorT -= dt;
+      r.ui();
+      r.roundRect(12, r.height - 40, r.width - 24, 28, 8, 'rgba(60,16,22,0.95)');
+      r.text(this.errorText, 22, r.height - 26, 11, '#ffc9c9', 'left', 500);
+      r.restore();
+    }
+  }
+
+  /** Сцена упала: показываем причину и возвращаемся в меню, а не «висим». */
+  private fail(e: unknown) {
+    this.errorText = `ошибка в «${this.ctx.scene}»: ${e instanceof Error ? e.message : String(e)}`.slice(0, 140);
+    this.errorT = 12;
+    console.error(e);
+    if (this.ctx.scene !== 'hub' && this.scenes.has('hub')) {
+      try { this.switchTo('hub'); } catch { /* меню тоже упало — остаёмся */ }
+    }
+  }
 }

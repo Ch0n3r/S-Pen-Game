@@ -1,4 +1,6 @@
-import { Scene, SceneContext, persist } from '../core/Engine';
+import { Scene, SceneContext, owns, persist } from '../core/Engine';
+import { drawGesture } from '../core/Gestures';
+import { skinColor } from '../core/Shop';
 import { Shell } from '../core/Shell';
 import { angleDiff, clamp, damp, fbm, lerp, makeNoise1D, makeRng, TAU } from '../core/math';
 
@@ -46,10 +48,11 @@ export class TiltRacer implements Scene {
   private rng = makeRng(11);
 
   // Геометрия трассы не меняется за заезд — собираем контуры один раз.
-  private roadPath = new Path2D();
-  private edgeL = new Path2D();
-  private edgeR = new Path2D();
-  private centerPath = new Path2D();
+  /** Мини-карта рисуется один раз на трассу, в кадре — только drawImage. */
+  private mapCanvas: HTMLCanvasElement | null = null;
+  private mapScale = 1;
+  /** Видимые участки трассы за кадр: пары [от; до] индексов. */
+  private runs: number[] = [];
   private grass: CanvasPattern | null = null;
   private bounds = { minX: 0, minY: 0, maxX: 1, maxY: 1 };
 
@@ -71,7 +74,6 @@ export class TiltRacer implements Scene {
   private time = 0;
   private score = 0;
   private combo = 0;
-  private best = 0;
   private finished = false;
   private timeLeft = 40;
   private t = 0;
@@ -94,15 +96,7 @@ export class TiltRacer implements Scene {
   private skidCount = 0;
   private static readonly MAX_SKID = 220;
 
-  private shell = new Shell('race', () => this.restart(), {
-    title: 'TILT RACER', color: '#7dffb0',
-    hints: [
-      'перо влево / вправо — руль, он остаётся где поставил',
-      'перо вниз — газ, вверх — тормоз и задний ход',
-      'кнопка стилуса — ручник, за занос идут очки',
-      'проезжай ворота по порядку: каждые дают время',
-    ],
-  });
+  private shell = new Shell('race', () => this.restart());
   private ctxRef: SceneContext | null = null;
 
   private static readonly ENGINE = 620;
@@ -166,8 +160,7 @@ export class TiltRacer implements Scene {
     this.skidHead = 0; this.skidCount = 0;
     this.steer = 0; this.pedal = 0;
     this.time = 0; this.score = 0; this.combo = 0; this.finished = false;
-    this.timeLeft = 40;
-    this.best = ctx.save.best[this.name] ?? 0;
+    this.timeLeft = owns(ctx.save, 'perk_time') ? 50 : 40;
     ctx.r.camZoom = 0.8;
     ctx.r.camRot = -(this.heading + Math.PI / 2);
     this.placeCamera(ctx, 1);
@@ -254,23 +247,29 @@ export class TiltRacer implements Scene {
       b.minY = Math.min(b.minY, p.y); b.maxY = Math.max(b.maxY, p.y);
     }
 
-    // Контуры. Каждый край замыкается сам на себя: раньше полотно шло одним
-    // полигоном «туда-обратно», и между последней и первой точкой оставалась
-    // незакрашенная щель поперёк дороги — прямо на старте.
-    this.edgeL = new Path2D();
-    this.edgeR = new Path2D();
-    this.centerPath = new Path2D();
-    for (let i = 0; i <= n; i++) {
-      const t = this.track[i % n];
-      const lx = t.x + t.nx * t.width, ly = t.y + t.ny * t.width;
-      const rx = t.x - t.nx * t.width, ry = t.y - t.ny * t.width;
-      if (i === 0) { this.edgeL.moveTo(lx, ly); this.edgeR.moveTo(rx, ry); this.centerPath.moveTo(t.x, t.y); }
-      else { this.edgeL.lineTo(lx, ly); this.edgeR.lineTo(rx, ry); this.centerPath.lineTo(t.x, t.y); }
+    // Мини-карта: осевая линия в маленький холст.
+    {
+      const ms = Math.min(96 / (b.maxX - b.minX), 70 / (b.maxY - b.minY));
+      const c = document.createElement('canvas');
+      c.width = Math.ceil((b.maxX - b.minX) * ms * 2) + 8;
+      c.height = Math.ceil((b.maxY - b.minY) * ms * 2) + 8;
+      const mg = c.getContext('2d')!;
+      mg.scale(2, 2);
+      mg.translate(2, 2);
+      mg.strokeStyle = 'rgba(220,230,255,0.8)';
+      mg.lineWidth = 2.5;
+      mg.lineJoin = 'round';
+      mg.beginPath();
+      for (let i = 0; i <= n; i += 3) {
+        const t = this.track[i % n];
+        const x = (t.x - b.minX) * ms, y = (t.y - b.minY) * ms;
+        i === 0 ? mg.moveTo(x, y) : mg.lineTo(x, y);
+      }
+      mg.closePath();
+      mg.stroke();
+      this.mapCanvas = c;
+      this.mapScale = ms;
     }
-    this.edgeL.closePath(); this.edgeR.closePath(); this.centerPath.closePath();
-    this.roadPath = new Path2D();
-    this.roadPath.addPath(this.edgeL);
-    this.roadPath.addPath(this.edgeR);
 
     for (let i = 0; i < n; i += 9) {
       // Первые сегменты оставляем чистыми: машина стартует в track[0],
@@ -514,29 +513,76 @@ export class TiltRacer implements Scene {
       g.fillRect(r.camX - R, r.camY - R, R * 2, R * 2);
     }
 
-    // обочина — светлая полоса шире полотна
+    // Трасса рисуется только там, где её видно. Раньше каждый кадр
+    // обводились пунктиром замкнутые контуры всего круга (900 точек,
+    // несколько тысяч пикселей) — на телефоне это растягивало кадр на
+    // секунды, и игра «висла» сразу после запуска.
+    const n = this.track.length;
+    const runs = this.runs;
+    runs.length = 0;
+    {
+      const vis = (i: number) => {
+        const t = this.track[i];
+        return Math.abs(t.x - r.camX) < R + 220 && Math.abs(t.y - r.camY) < R + 220;
+      };
+      let start = 0;
+      while (start < n && vis(start)) start++;
+      if (start >= n) runs.push(0, n);            // виден весь круг
+      else {
+        let a = -1;
+        for (let k = 1; k <= n; k++) {
+          const i = (start + k) % n;
+          if (vis(i)) { if (a < 0) a = start + k - 1; }
+          else if (a >= 0) { runs.push(a, start + k); a = -1; }
+        }
+      }
+    }
+    const edge = (i: number, side: number, extra: number) => {
+      const t = this.track[((i % n) + n) % n];
+      g.lineTo(t.x + t.nx * (t.width + extra) * side, t.y + t.ny * (t.width + extra) * side);
+    };
     g.lineJoin = 'round';
-    g.strokeStyle = '#3d4a36';
-    g.lineWidth = 26;
-    g.stroke(this.edgeL); g.stroke(this.edgeR);
-
-    g.fillStyle = '#2a2d36';
-    g.fill(this.roadPath, 'evenodd');
-
-    // поребрики: белая линия и красный пунктир поверх
-    g.strokeStyle = '#e9edf5';
-    g.lineWidth = 7;
-    g.stroke(this.edgeL); g.stroke(this.edgeR);
-    g.strokeStyle = '#e0453a';
-    g.setLineDash([22, 22]);
-    g.stroke(this.edgeL); g.stroke(this.edgeR);
-
-    // осевая разметка
-    g.strokeStyle = 'rgba(255,255,255,0.2)';
-    g.lineWidth = 3;
-    g.setLineDash([26, 34]);
-    g.stroke(this.centerPath);
-    g.setLineDash([]);
+    for (let q = 0; q < runs.length; q += 2) {
+      const a = runs[q], b = runs[q + 1];
+      // обочина и полотно — два полигона «левый край туда, правый обратно»
+      for (const [extra, color] of [[13, '#3d4a36'], [0, '#2a2d36']] as const) {
+        g.fillStyle = color;
+        g.beginPath();
+        for (let i = a; i <= b; i++) edge(i, 1, extra);
+        for (let i = b; i >= a; i--) edge(i, -1, extra);
+        g.closePath();
+        g.fill();
+      }
+      // поребрик: белая кромка, поверх — красные отрезки через три сегмента
+      g.strokeStyle = '#e9edf5';
+      g.lineWidth = 7;
+      for (const side of [1, -1]) {
+        g.beginPath();
+        for (let i = a; i <= b; i++) edge(i, side, 0);
+        g.stroke();
+      }
+      g.strokeStyle = '#e0453a';
+      g.beginPath();
+      for (let i = a; i < b; i++) {
+        if (Math.floor((((i % n) + n) % n) / 3) % 2) continue;
+        for (const side of [1, -1]) {
+          const t0 = this.track[((i % n) + n) % n], t1 = this.track[(i + 1) % n];
+          g.moveTo(t0.x + t0.nx * t0.width * side, t0.y + t0.ny * t0.width * side);
+          g.lineTo(t1.x + t1.nx * t1.width * side, t1.y + t1.ny * t1.width * side);
+        }
+      }
+      g.stroke();
+      // осевая разметка
+      g.strokeStyle = 'rgba(255,255,255,0.2)';
+      g.lineWidth = 3;
+      g.beginPath();
+      for (let i = a; i < b; i++) {
+        if (Math.floor((((i % n) + n) % n) / 3) % 2) continue;
+        const t0 = this.track[((i % n) + n) % n], t1 = this.track[(i + 1) % n];
+        g.moveTo(t0.x, t0.y); g.lineTo(t1.x, t1.y);
+      }
+      g.stroke();
+    }
 
     // линия старта — шахматка поперёк полотна
     {
@@ -589,9 +635,7 @@ export class TiltRacer implements Scene {
       g.globalAlpha = next ? 1 : 0.35 - k * 0.1;
       g.strokeStyle = '#7dffb0';
       g.lineWidth = next ? 5 : 3;
-      g.setLineDash(next ? [] : [10, 12]);
       g.beginPath(); g.moveTo(ax, ay); g.lineTo(bx, by); g.stroke();
-      g.setLineDash([]);
       if (next) {
         g.globalAlpha = 0.25 * pulse;
         g.lineWidth = 16;
@@ -647,7 +691,7 @@ export class TiltRacer implements Scene {
       g.restore();
     }
     // кузов
-    const body = this.drift > 0.4 ? '#ffd166' : '#f04e4e';
+    const body = skinColor(ctx.save, 'car', '#f04e4e');
     r.roundRect(-19, -10.5, 38, 21, 6, body);
     g.fillStyle = 'rgba(255,255,255,0.85)';
     g.fillRect(-19, -1.5, 38, 3);
@@ -678,8 +722,7 @@ export class TiltRacer implements Scene {
     r.vignette(0.35);
 
     r.label(`${Math.floor(this.score)}`, 18, 30, 28, '#ffffff', 'left', 800);
-    r.label(`рекорд ${this.best}`, 18, 55, 12, '#a9bde8');
-    r.label(`${this.preset.name} · круг ${this.lap}`, 18, 74, 12, '#7dffb0');
+    r.label(`круг ${this.lap}`, 18, 54, 12, '#7dffb0');
 
     // время — по центру сверху, главное число заезда
     const low = this.timeLeft < 8;
@@ -690,50 +733,47 @@ export class TiltRacer implements Scene {
 
     const sp = Math.hypot(this.vx, this.vy) * 0.45;
     r.label(`${Math.round(sp)}`, w - 70, 28, 24, '#8fd6ff', 'right', 800);
-    r.label('км/ч', w - 70, 48, 10.5, '#8fa5d8', 'right');
 
     // Передача: задний ход надо видеть, иначе непонятно, почему едешь назад.
     const fwd = this.vx * Math.cos(this.heading) + this.vy * Math.sin(this.heading);
     const cy = h * 0.3;
-    if (this.wrongWay > 1) r.label('РАЗВЕРНИСЬ', w / 2, cy, 22, '#ff8a5c', 'center', 800);
-    else if (fwd < -4) r.label('ЗАДНИЙ ХОД', w / 2, cy, 16, '#ff9f6b', 'center');
-    else if (this.offTrack) r.label('ОБОЧИНА', w / 2, cy, 16, '#e8c58a', 'center');
-    else if (this.drift > 0.4) r.label('ДРИФТ', w / 2, cy, 22, '#ffd166', 'center', 800);
+    if (this.wrongWay > 1) {
+      // «не туда»: мигающая стрелка разворота вместо надписи
+      g.globalAlpha = 0.6 + Math.sin(this.t * 8) * 0.4;
+      g.strokeStyle = '#ff8a5c'; g.lineWidth = 5; g.lineCap = 'round';
+      g.beginPath(); g.arc(w / 2, cy, 16, Math.PI * 0.1, Math.PI * 1.5); g.stroke();
+      g.fillStyle = '#ff8a5c';
+      g.beginPath(); g.moveTo(w / 2 + 12, cy - 16); g.lineTo(w / 2 - 2, cy - 25); g.lineTo(w / 2 - 2, cy - 7); g.fill();
+      g.lineCap = 'butt'; g.globalAlpha = 1;
+    } else if (fwd < -4) r.label('R', w / 2, cy, 22, '#ff9f6b', 'center', 800);
+    else if (this.drift > 0.4 && !this.offTrack) r.label('ДРИФТ', w / 2, cy, 22, '#ffd166', 'center', 800);
     if (this.shell.phase === 'playing' && this.time < 5 && Math.abs(this.pedal) < 0.1) {
-      r.label('перо вниз — газ', w / 2, h * 0.42, 15, '#ffffff', 'center');
+      drawGesture(r, 'moveY', w / 2, h * 0.44, 46, '#7dffb0', this.t);
     }
 
     // Положение рычагов: они не самоцентрируются, поэтому игрок должен
     // видеть, где они стоят, — иначе легко потерять ноль.
     const gx = 18, gy = h - 46, gw = 110;
-    r.panel(gx - 8, gy - 12, gw + 62, 44, 10, 0.45);
+    r.panel(gx - 8, gy - 12, gw + 16, 44, 10, 0.45);
     r.roundRect(gx, gy, gw, 6, 3, 'rgba(255,255,255,0.16)');
     r.roundRect(gx + gw / 2 - 0.5, gy - 2, 1, 10, 0, 'rgba(255,255,255,0.4)');
     r.roundRect(gx + gw / 2 - 3 + this.steer * (gw / 2 - 3), gy - 3, 6, 12, 3, '#5ad2ff');
-    r.text('руль', gx + gw + 8, gy + 3, 10.5, '#a9bde8');
     r.roundRect(gx, gy + 16, gw, 6, 3, 'rgba(255,255,255,0.16)');
     r.roundRect(gx + gw / 2 - 0.5, gy + 14, 1, 10, 0, 'rgba(255,255,255,0.4)');
     r.roundRect(gx + gw / 2 - 3 + this.pedal * (gw / 2 - 3), gy + 13, 6, 12, 3,
       this.pedal >= 0 ? '#7dffb0' : '#ff8a5c');
-    r.text(this.pedal >= 0 ? 'газ' : 'тормоз', gx + gw + 8, gy + 19, 10.5, '#a9bde8');
 
     // мини-карта
-    const b = this.bounds;
-    const ms = Math.min(96 / (b.maxX - b.minX), 70 / (b.maxY - b.minY));
-    const mw = (b.maxX - b.minX) * ms, mh = (b.maxY - b.minY) * ms;
-    const mx = w - mw - 22, my = h - mh - 22;
-    r.panel(mx - 10, my - 10, mw + 20, mh + 20, 10, 0.45);
-    g.save();
-    g.translate(mx, my);
-    g.scale(ms, ms);
-    g.translate(-b.minX, -b.minY);
-    g.strokeStyle = 'rgba(220,230,255,0.75)';
-    g.lineWidth = 2.5 / ms;
-    g.stroke(this.centerPath);
-    const gate = this.gates[this.nextGate];
-    r.circle(gate.x, gate.y, 3 / ms, '#7dffb0');
-    r.circle(this.x, this.y, 3.5 / ms, '#ff5a5a');
-    g.restore();
+    if (this.mapCanvas) {
+      const b = this.bounds, ms = this.mapScale;
+      const mw = (b.maxX - b.minX) * ms, mh = (b.maxY - b.minY) * ms;
+      const mx = w - mw - 22, my = h - mh - 22;
+      r.panel(mx - 10, my - 10, mw + 20, mh + 20, 10, 0.45);
+      g.drawImage(this.mapCanvas, mx - 2, my - 2, this.mapCanvas.width / 2, this.mapCanvas.height / 2);
+      const gate = this.gates[this.nextGate];
+      r.circle(mx + (gate.x - b.minX) * ms, my + (gate.y - b.minY) * ms, 3, '#7dffb0');
+      r.circle(mx + (this.x - b.minX) * ms, my + (this.y - b.minY) * ms, 3.5, '#ff5a5a');
+    }
 
     r.restore();
     this.shell.render(ctx);

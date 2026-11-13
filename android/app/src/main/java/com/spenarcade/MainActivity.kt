@@ -79,6 +79,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         goFullscreen()
         webView.onResume()
+        bridge.reconnectIfNeeded()
     }
 
     override fun onPause() {

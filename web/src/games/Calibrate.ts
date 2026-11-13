@@ -1,131 +1,109 @@
 import { Scene, SceneContext, applySettings, persist } from '../core/Engine';
-import { clamp, TAU } from '../core/math';
+import { clamp, damp } from '../core/math';
 
-interface Row {
-  label: string;
-  get(ctx: SceneContext): string;
-  dec?(ctx: SceneContext): void;
-  inc?(ctx: SceneContext): void;
-  act?(ctx: SceneContext): void;
-}
+type NumKey = 'sensitivity' | 'pointerSpeed';
+type BoolKey = 'sound' | 'haptics';
 
-type Toggle = 'swapAxes' | 'invertX' | 'invertY' | 'invertPointerY' | 'sound' | 'haptics';
+type Row =
+  | { kind: 'slider'; label: string; key: NumKey; min: number; max: number }
+  | { kind: 'toggle'; label: string; key: BoolKey }
+  | { kind: 'back'; label: string };
 
 /**
- * НАСТРОЙКА — живой отклик пера плюс подкрутка под свою руку.
+ * НАСТРОЙКИ — четыре понятных регулятора и живой отклик пера.
  *
- * Нужен по простой причине: у наклона стилуса нет «правильных» чисел.
- * Один игрок держит перо почти вертикально, другой — под 60°, у Air Actions
- * и hover разная амплитуда. Поэтому вместо угадывания констант даём экран,
- * где видно сырые значения и можно подобрать отклик под свою руку.
+ * Инверсий, замены осей и «задать нейтраль» здесь больше нет: оси выставлены
+ * в коде, а нейтраль берётся сама в начале каждого раунда.
  *
- * Каналов два, и настраиваются они раздельно:
- *   наклон   — самолёт, шарик, посадочный модуль, меню;
- *   указатель — прицел, перо рун, руль, ракетка.
- *
- * Управление: наклон вверх/вниз — выбор строки, влево/вправо — изменение,
- * кнопка стилуса — действие строки. Всё то же самое доступно тапом.
+ * Перо: вверх/вниз — строка, влево/вправо — ползунок, кнопка — переключатель.
+ * Палец: ползунки тянутся, переключатели нажимаются.
  */
 export class Calibrate implements Scene {
   name = 'calibrate';
 
-  private index = 0;
-  private navCooldown = 0;
-  private sinceEnter = 0;
-  private trail: { x: number; y: number }[] = [];
-  private trailHead = 0;
-  private bound = false;
-  private ctxRef: SceneContext | null = null;
-  /** Пробный указатель: по нему видно скорость и направление канала дельт. */
-  private px = 0.5; private py = 0.5;
-
-  private rowsTop = 62;
-  private rowH = 28;
-
   private rows: Row[] = [
-    {
-      label: 'Чувствительность наклона',
-      get: (c) => c.save.sensitivity.toFixed(1),
-      dec: (c) => this.setNum(c, 'sensitivity', -0.1, 0.3, 3),
-      inc: (c) => this.setNum(c, 'sensitivity', 0.1, 0.3, 3),
-    },
-    {
-      label: 'Скорость указателя',
-      get: (c) => c.save.pointerSpeed.toFixed(1),
-      dec: (c) => this.setNum(c, 'pointerSpeed', -0.1, 0.3, 3),
-      inc: (c) => this.setNum(c, 'pointerSpeed', 0.1, 0.3, 3),
-    },
-    {
-      label: 'Мёртвая зона',
-      get: (c) => c.save.deadzone.toFixed(2),
-      dec: (c) => this.setNum(c, 'deadzone', -0.01, 0, 0.35),
-      inc: (c) => this.setNum(c, 'deadzone', 0.01, 0, 0.35),
-    },
-    this.toggleRow('Инверсия X', 'invertX'),
-    this.toggleRow('Инверсия Y наклона', 'invertY'),
-    this.toggleRow('Инверсия Y указателя', 'invertPointerY'),
-    this.toggleRow('Поменять оси местами', 'swapAxes'),
-    this.toggleRow('Звук', 'sound'),
-    this.toggleRow('Вибрация', 'haptics'),
-    {
-      label: 'Задать нейтраль',
-      get: () => 'нажми',
-      act: (c) => { c.input.calibrate(); c.input.vibrate(30); c.audio.pickup(); },
-    },
-    {
-      label: '‹ Назад в меню',
-      get: () => '',
-      act: (c) => c.go('hub'),
-    },
+    { kind: 'slider', label: 'Чувствительность наклона', key: 'sensitivity', min: 0.4, max: 2.5 },
+    { kind: 'slider', label: 'Скорость указателя', key: 'pointerSpeed', min: 0.4, max: 2.5 },
+    { kind: 'toggle', label: 'Звук', key: 'sound' },
+    { kind: 'toggle', label: 'Вибрация', key: 'haptics' },
+    { kind: 'back', label: 'Готово' },
   ];
 
-  private toggleRow(label: string, key: Toggle): Row {
-    const flip = (c: SceneContext) => {
-      c.save[key] = !c.save[key];
-      applySettings(c);
-      persist(c.save);
-      c.audio.tick();
-      c.input.vibrate(10);
-    };
-    return { label, get: (c) => (c.save[key] ? 'да' : 'нет'), act: flip, inc: flip, dec: flip };
+  private index = 0;
+  private rowPos = 0;         // дробная позиция выбора, её ведёт перо
+  private hl = 0;             // сглаженная подсветка
+  private sinceEnter = 0;
+  private dirty = false;
+  private bound = false;
+  private ctxRef: SceneContext | null = null;
+  private dragRow = -1;
+  private px = 0.5; private py = 0.5;
+  private t = 0;
+
+  private geo(ctx: SceneContext) {
+    const wide = ctx.w > 640;
+    const colW = wide ? Math.min(ctx.w * 0.56, 430) : ctx.w - 32;
+    const x = wide ? 24 : 16;
+    const top = 62;
+    const rh = clamp((ctx.h - top - 14) / this.rows.length, 40, 62);
+    return { x, colW, top, rh, wide };
   }
 
-  private setNum(c: SceneContext, key: 'sensitivity' | 'pointerSpeed' | 'deadzone',
-                 step: number, min: number, max: number) {
-    c.save[key] = clamp(Math.round((c.save[key] + step) * 100) / 100, min, max);
-    applySettings(c);
-    persist(c.save);
-    c.audio.tick();
+  private setFromX(ctx: SceneContext, row: Row, px: number) {
+    if (row.kind !== 'slider') return;
+    const { x, colW } = this.geo(ctx);
+    const f = clamp((px - (x + 18)) / (colW - 36), 0, 1);
+    ctx.save[row.key] = Math.round((row.min + f * (row.max - row.min)) * 20) / 20;
+    applySettings(ctx);
+    this.dirty = true;
   }
 
-  /** Тап по строке выбирает её; по левой/правой половине — меняет значение. */
-  private onTap = (x: number, y: number): boolean => {
-    const ctx = this.ctxRef;
-    if (!ctx || ctx.scene !== this.name) return false;
-    const row = Math.floor((y * ctx.h - this.rowsTop) / this.rowH);
-    const colW = this.colW(ctx);
-    const px = x * ctx.w;
-    if (row >= 0 && row < this.rows.length && px < 16 + colW) {
-      this.index = row;
-      const r = this.rows[row];
-      if (r.inc && r.dec) (px > 16 + colW * 0.62 ? r.inc : r.dec)(ctx);
-      else r.act?.(ctx);
+  private activate(ctx: SceneContext, row: Row) {
+    if (row.kind === 'toggle') {
+      ctx.save[row.key] = !ctx.save[row.key];
+      applySettings(ctx);
+      persist(ctx.save);
+      ctx.audio.tick();
+      ctx.input.vibrate(15);
+    } else if (row.kind === 'back') {
+      ctx.go('hub');
     }
-    return true;
+  }
+
+  private onPointer = (kind: 'down' | 'move' | 'up', nx: number, ny: number) => {
+    const ctx = this.ctxRef;
+    if (!ctx || ctx.scene !== this.name) return;
+    const { x, colW, top, rh } = this.geo(ctx);
+    const px = nx * ctx.w, py = ny * ctx.h;
+    if (kind === 'down') {
+      this.dragRow = -1;
+      if (px < 56 && py < 52) { ctx.go('hub'); return; }
+      const i = Math.floor((py - top) / rh);
+      if (i < 0 || i >= this.rows.length || px < x || px > x + colW) return;
+      this.index = i; this.rowPos = i;
+      const row = this.rows[i];
+      if (row.kind === 'slider') { this.dragRow = i; this.setFromX(ctx, row, px); }
+      else this.activate(ctx, row);
+    } else if (kind === 'move') {
+      if (this.dragRow >= 0) this.setFromX(ctx, this.rows[this.dragRow], px);
+    } else if (this.dragRow >= 0) {
+      this.dragRow = -1;
+      persist(ctx.save);
+      ctx.audio.tick();
+    }
   };
 
   private onEvent = (kind: string) => {
     const ctx = this.ctxRef;
     if (!ctx || ctx.scene !== this.name || this.sinceEnter < 0.3) return;
-    if (kind === 'button_tap') this.rows[this.index].act?.(ctx);
+    if (kind === 'button_tap') this.activate(ctx, this.rows[this.index]);
   };
-
-  private colW(ctx: SceneContext) { return Math.min(ctx.w * 0.54, 400); }
 
   enter(ctx: SceneContext) {
     this.ctxRef = ctx;
     if (!this.bound) {
-      ctx.input.onTap(this.onTap);
+      ctx.input.onTap(() => this.ctxRef?.scene === this.name);
+      ctx.input.onPointer(this.onPointer);
       ctx.input.onEvent(this.onEvent);
       ctx.input.onBack(() => {
         if (this.ctxRef?.scene !== this.name) return false;
@@ -133,41 +111,42 @@ export class Calibrate implements Scene {
         return true;
       });
       this.bound = true;
-      for (let i = 0; i < 90; i++) this.trail.push({ x: 0, y: 0 });
     }
-    this.index = 0;
-    this.navCooldown = 0.3;
+    this.index = 0; this.rowPos = 0; this.hl = 0;
     this.sinceEnter = 0;
+    this.dragRow = -1;
     this.px = 0.5; this.py = 0.5;
-    for (const p of this.trail) { p.x = 0; p.y = 0; }
+    ctx.input.consumeNav();
+    ctx.input.consumeDelta();
   }
 
+  exit(ctx: SceneContext) { if (this.dirty) { persist(ctx.save); this.dirty = false; } }
+
   update(ctx: SceneContext, dt: number) {
-    const { pen } = ctx;
     this.ctxRef = ctx;
     this.sinceEnter += dt;
-    this.navCooldown -= dt;
+    this.t += dt;
 
-    if (this.navCooldown <= 0) {
-      if (Math.abs(pen.tiltY) > 0.5) {
-        const next = clamp(this.index + Math.sign(pen.tiltY), 0, this.rows.length - 1);
-        if (next !== this.index) { this.index = next; ctx.audio.tick(); }
-        this.navCooldown = 0.28;
-      } else if (Math.abs(pen.tiltX) > 0.55) {
-        const row = this.rows[this.index];
-        (pen.tiltX > 0 ? row.inc : row.dec)?.(ctx);
-        this.navCooldown = 0.26;
+    const nav = ctx.input.consumeNav();
+    // Вертикаль — выбор строки; движение преимущественно вбок строку не сбивает.
+    if (Math.abs(nav.dy) > Math.abs(nav.dx)) {
+      this.rowPos = clamp(this.rowPos + nav.dy * 9, 0, this.rows.length - 1);
+      const next = Math.round(this.rowPos);
+      if (next !== this.index) { this.index = next; ctx.audio.tick(); }
+    } else if (Math.abs(nav.dx) > 0.0006) {
+      const row = this.rows[this.index];
+      if (row.kind === 'slider') {
+        ctx.save[row.key] = clamp(ctx.save[row.key] + nav.dx * 4, row.min, row.max);
+        applySettings(ctx);
+        this.dirty = true;
       }
     }
+    this.hl = damp(this.hl, this.index, 0.05, dt);
 
+    // Пробный указатель: по нему сразу видно, что даёт ползунок скорости.
     const d = ctx.input.consumeDelta();
     this.px = clamp(this.px + d.dx, 0, 1);
     this.py = clamp(this.py + d.dy, 0, 1);
-
-    // След отклонения: видно и дрожь, и залипание в углу
-    const p = this.trail[this.trailHead];
-    p.x = pen.tiltX; p.y = pen.tiltY;
-    this.trailHead = (this.trailHead + 1) % this.trail.length;
   }
 
   render(ctx: SceneContext, _alpha: number) {
@@ -177,114 +156,78 @@ export class Calibrate implements Scene {
     r.gradient([[0, '#070a1c'], [1, '#10163a']]);
     r.ui();
 
-    r.text('НАСТРОЙКА ПЕРА', 20, 30, 19, '#ffffff', 'left', 800);
-    const src = pen.source === 'native' ? 'S Pen SDK'
-              : pen.source === 'pointer' ? 'стилус (PointerEvent)'
-              : pen.source === 'gyro' ? 'гироскоп телефона'
-              : 'мышь / клавиатура';
-    r.text(`источник: ${src}`, w - 20, 30, 12, '#7f93b8', 'right', 500);
+    r.panel(14, 12, 34, 34, 17, 0.5);
+    r.text('‹', 30, 28, 22, '#cfe0ff', 'center', 700);
+    r.text('НАСТРОЙКИ', 62, 30, 19, '#ffffff', 'left', 800);
 
-    // --- строки настроек ----------------------------------------------------
-    const colW = this.colW(ctx);
-    this.rowH = clamp((h - this.rowsTop - 26) / this.rows.length, 22, 30);
-    const rh = this.rowH;
+    const { x, colW, top, rh, wide } = this.geo(ctx);
+
+    // подсветка выбранной строки
+    r.roundRect(x, top + this.hl * rh + 3, colW, rh - 6, 14, 'rgba(90,210,255,0.13)');
+    g.strokeStyle = 'rgba(90,210,255,0.5)'; g.lineWidth = 1.5; g.stroke();
+
     this.rows.forEach((row, i) => {
-      const y = this.rowsTop + i * rh;
+      const y = top + i * rh;
+      const cy = y + rh / 2;
       const active = i === this.index;
-      if (active) {
-        r.roundRect(12, y + 1, colW + 4, rh - 2, 8, 'rgba(90,210,255,0.14)');
-        r.roundRect(12, y + 4, 3, rh - 8, 1.5, '#5ad2ff');
-      }
-      r.text(row.label, 24, y + rh / 2, 13.5, active ? '#ffffff' : '#9db0d6', 'left', active ? 700 : 500);
-      const val = row.get(ctx);
-      if (val) {
-        const vx = 16 + colW - 12;
-        if (row.inc && row.dec && !row.act) {
-          r.text(`‹  ${val}  ›`, vx, y + rh / 2, 13.5, active ? '#5ad2ff' : '#7b8fb8', 'right', 700);
-        } else {
-          const on = val === 'да';
-          r.text(val, vx, y + rh / 2, 13.5,
-            on ? '#7dffb0' : active ? '#5ad2ff' : '#7b8fb8', 'right', 700);
-        }
+      const ink = active ? '#ffffff' : '#a9bbdf';
+      if (row.kind === 'slider') {
+        const v = ctx.save[row.key];
+        const f = clamp((v - row.min) / (row.max - row.min), 0, 1);
+        r.text(row.label, x + 18, cy - 10, 13.5, ink, 'left', 600);
+        r.text(`${Math.round(v * 100)}%`, x + colW - 18, cy - 10, 13, active ? '#5ad2ff' : '#7b8fb8', 'right', 700);
+        const tx = x + 18, tw = colW - 36, ty = cy + 10;
+        r.roundRect(tx, ty - 3, tw, 6, 3, 'rgba(255,255,255,0.14)');
+        r.roundRect(tx, ty - 3, Math.max(6, tw * f), 6, 3, '#5ad2ff');
+        if (active) r.glow(tx + tw * f, ty, 18, '#5ad2ff', 0.6);
+        r.circle(tx + tw * f, ty, active ? 9 : 7.5, '#ffffff');
+      } else if (row.kind === 'toggle') {
+        const on = ctx.save[row.key];
+        r.text(row.label, x + 18, cy, 14.5, ink, 'left', 600);
+        const sw = 48, sh = 26, sx = x + colW - 18 - sw, sy = cy - sh / 2;
+        r.roundRect(sx, sy, sw, sh, sh / 2, on ? '#35c98a' : 'rgba(255,255,255,0.16)');
+        r.circle(on ? sx + sw - sh / 2 : sx + sh / 2, cy, sh / 2 - 3, '#ffffff');
+      } else {
+        r.roundRect(x + colW / 2 - 70, cy - 17, 140, 34, 17, active ? '#5ad2ff' : 'rgba(255,255,255,0.1)');
+        r.text(row.label, x + colW / 2, cy + 1, 14.5, active ? '#06101c' : '#cfe0ff', 'center', 800);
       }
     });
 
-    // --- визуализация наклона ----------------------------------------------
-    const rx0 = 16 + colW + 20;
-    const rw = w - rx0 - 16;
-    const R = clamp(Math.min(rw * 0.22, h * 0.2), 30, 70);
-    const cx = rx0 + R + 6;
-    const cy = this.rowsTop + R + 16;
+    // ---- живой отклик: наклон и указатель --------------------------------------
+    if (wide) {
+      const rx0 = x + colW + 26;
+      const rw = w - rx0 - 20;
+      const R = clamp(Math.min(rw * 0.24, h * 0.17), 26, 58);
+      const cx = rx0 + rw / 2, cy = top + R + 14;
+      r.circle(cx, cy, R, 'rgba(12,18,40,0.9)');
+      r.ring(cx, cy, R, 'rgba(120,150,220,0.35)', 1);
+      g.strokeStyle = 'rgba(120,150,220,0.25)'; g.lineWidth = 1;
+      g.beginPath(); g.moveTo(cx - R, cy); g.lineTo(cx + R, cy); g.moveTo(cx, cy - R); g.lineTo(cx, cy + R); g.stroke();
+      const dotC = pen.button ? '#ffd166' : '#5ad2ff';
+      r.glow(cx + pen.tiltX * R, cy + pen.tiltY * R, 18, dotC, 0.6);
+      r.circle(cx + pen.tiltX * R, cy + pen.tiltY * R, 6, dotC);
 
-    r.text('НАКЛОН', cx, cy - R - 12, 10.5, '#7f93b8', 'center', 700);
-    r.circle(cx, cy, R, 'rgba(12,18,40,0.9)');
-    g.strokeStyle = 'rgba(120,150,220,0.35)';
-    g.lineWidth = 1;
-    g.beginPath(); g.arc(cx, cy, R, 0, TAU); g.stroke();
-    g.beginPath(); g.arc(cx, cy, Math.max(1, R * ctx.save.deadzone), 0, TAU); g.stroke();
-    g.beginPath(); g.moveTo(cx - R, cy); g.lineTo(cx + R, cy); g.stroke();
-    g.beginPath(); g.moveTo(cx, cy - R); g.lineTo(cx, cy + R); g.stroke();
+      const bw = Math.min(rw, 220), bh = Math.min(86, h - (cy + R + 20) - 46);
+      if (bh > 40) {
+        const bx = cx - bw / 2, by = cy + R + 18;
+        r.roundRect(bx, by, bw, bh, 10, 'rgba(12,18,40,0.9)');
+        r.roundRect(bx, by, bw, bh, 10, 'rgba(120,150,220,0.35)', true);
+        const ux = bx + 10 + this.px * (bw - 20), uy = by + 10 + this.py * (bh - 20);
+        r.glow(ux, uy, 16, '#ffd166', 0.5);
+        r.ring(ux, uy, 6, '#ffd166', 2);
+        r.circle(ux, uy, 1.8, '#ffffff');
+      }
 
-    g.strokeStyle = 'rgba(90,210,255,0.45)';
-    g.lineWidth = 2;
-    g.beginPath();
-    for (let k = 0; k < this.trail.length; k++) {
-      const p = this.trail[(this.trailHead + k) % this.trail.length];
-      const x = cx + p.x * R, y = cy + p.y * R;
-      k === 0 ? g.moveTo(x, y) : g.lineTo(x, y);
+      // статус пера — одной строкой, без диагностических простыней
+      const native = pen.source === 'native';
+      const ok = native && !pen.penLost;
+      const label = pen.penLost ? 'S Pen отключён' : native ? 'S Pen на связи'
+                  : pen.source === 'pointer' ? 'стилус' : pen.source === 'gyro' ? 'наклон телефона' : 'мышь';
+      const col = pen.penLost ? '#ff6b6b' : ok ? '#35c98a' : '#8fa5d8';
+      const lw = r.textWidth(label, 12, 600) + 30;
+      r.circle(cx - lw / 2 + 8, h - 24, 4 + (ok ? Math.sin(this.t * 3) * 0.8 : 0), col);
+      r.text(label, cx - lw / 2 + 20, h - 23.5, 12, col, 'left', 600);
     }
-    g.stroke();
-    const dotC = pen.button ? '#ffd166' : '#5ad2ff';
-    r.glow(cx + pen.tiltX * R, cy + pen.tiltY * R, 18, dotC, 0.6);
-    r.circle(cx + pen.tiltX * R, cy + pen.tiltY * R, 6, dotC);
-    r.text(`X ${pen.tiltX.toFixed(2)}  Y ${pen.tiltY.toFixed(2)}`, cx, cy + R + 14, 11.5, '#cfe0ff', 'center');
-
-    // --- пробный указатель ---------------------------------------------------
-    const bx = cx + R + 22;
-    const bw = Math.max(40, rx0 + rw - bx);
-    const bh = R * 2;
-    const by = cy - R;
-    if (bw > 60) {
-      r.text('УКАЗАТЕЛЬ', bx + bw / 2, by - 12, 10.5, '#7f93b8', 'center', 700);
-      r.roundRect(bx, by, bw, bh, 8, 'rgba(12,18,40,0.9)');
-      r.roundRect(bx, by, bw, bh, 8, 'rgba(120,150,220,0.35)', true);
-      const ux = bx + 8 + this.px * (bw - 16), uy = by + 8 + this.py * (bh - 16);
-      r.glow(ux, uy, 16, '#ffd166', 0.5);
-      r.ring(ux, uy, 6, '#ffd166', 2);
-      r.circle(ux, uy, 1.8, '#ffffff');
-    }
-    r.text(pen.button ? 'КНОПКА НАЖАТА' : 'кнопка отпущена',
-      rx0, cy + R + 36, 11.5, pen.button ? '#ffd166' : '#6b7ea8', 'left', 700);
-
-    // --- диагностика --------------------------------------------------------
-    const d = ctx.input.debug();
-    let y = cy + R + 58;
-    const line = (s: string, color = '#7f93b8') => {
-      if (y < h - 30) r.text(s, rx0, y, 10.5, color, 'left', 500);
-      y += 15;
-    };
-    if (d.connected !== undefined) {
-      line(`SDK: ${d.connected ? 'подключён' : 'нет связи'} · Air Actions: ${d.airMotion ? 'да' : 'нет'}`,
-        d.connected ? '#7dffb0' : '#ff8080');
-      // Счётчик событий — главный индикатор: он сразу разделяет
-      // «данные не приходят» и «приходят, но мы их не так считаем».
-      const events = typeof d.airEvents === 'number' ? d.airEvents : 0;
-      line(`air motion: ${events} событий`, events > 0 ? '#7dffb0' : '#ff8080');
-      line(`дельта ${fmt(d.lastDx, 4)} / ${fmt(d.lastDy, 4)} · макс ${fmt(d.maxDelta, 4)}`);
-      line(`накоплено X ${fmt(d.airX, 2)} Y ${fmt(d.airY, 2)}`);
-      line(`hover ${fmt(d.absRoll)}° / ${fmt(d.absPitch)}° · ноль ${fmt(d.biasRoll)}° / ${fmt(d.biasPitch)}°`);
-      if (!d.hoverSeen) line('hover ещё не видел перо — поднеси стилус к экрану', '#ffd166');
-    } else {
-      line(`сырой X ${fmt(d.rawX, 2)}  Y ${fmt(d.rawY, 2)}`);
-      line(`нейтраль X ${fmt(d.biasX, 2)}  Y ${fmt(d.biasY, 2)}`);
-    }
-
-    r.text('наклон вверх/вниз — строка · влево/вправо — значение · кнопка — применить · всё работает и тапом',
-      w / 2, h - 13, 10, 'rgba(180,195,225,0.55)', 'center', 500);
     r.restore();
   }
-}
-
-function fmt(v: unknown, digits = 1): string {
-  return typeof v === 'number' ? v.toFixed(digits) : '—';
 }

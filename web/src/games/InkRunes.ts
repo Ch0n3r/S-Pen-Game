@@ -1,4 +1,4 @@
-import { Scene, SceneContext } from '../core/Engine';
+import { Scene, SceneContext, owns } from '../core/Engine';
 import { Shell } from '../core/Shell';
 import { buildRuneRecognizer, buildRuneTemplates, Pt } from '../core/GestureRecognizer';
 import { PointerCursor } from '../input/PointerCursor';
@@ -82,15 +82,7 @@ export class InkRunes implements Scene {
     if (kind === 'button_down' && !this.drawing) this.beginStroke();
   };
   private bound = false;
-  private shell = new Shell('runes', () => this.restart(), {
-    title: 'INK RUNES', color: '#b388ff',
-    hints: [
-      'зажми кнопку стилуса и нарисуй руну поверх врагов',
-      'отпусти кнопку — заклинание сработает там, где рисовал',
-      'руны подсказаны внизу; рисовать можно в любую сторону',
-      'не подпускай врагов к ядру',
-    ],
-  });
+  private shell = new Shell('runes', () => this.restart());
   private ctxRef: SceneContext | null = null;
 
   constructor() {
@@ -336,7 +328,7 @@ export class InkRunes implements Scene {
     if (this.ghostT > 0) this.ghostT -= dt;
 
     for (const k of RUNES) this.cooldowns[k] = Math.max(0, this.cooldowns[k] - dt);
-    this.mana = Math.min(100, this.mana + dt * 9);
+    this.mana = Math.min(100, this.mana + dt * (owns(ctx.save, 'perk_mana') ? 12 : 9));
     if (this.message) { this.message.t -= dt; if (this.message.t <= 0) this.message = null; }
     for (const f of this.fx) f.t -= dt;
     compact(this.fx, (f) => f.t > 0);

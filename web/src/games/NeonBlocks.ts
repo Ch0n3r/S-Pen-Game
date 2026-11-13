@@ -1,4 +1,5 @@
-import { Scene, SceneContext } from '../core/Engine';
+import { Scene, SceneContext, owns } from '../core/Engine';
+import { drawGesture } from '../core/Gestures';
 import { Shell } from '../core/Shell';
 import { PointerCursor } from '../input/PointerCursor';
 import { clamp, compact, damp, makeRng } from '../core/math';
@@ -21,7 +22,12 @@ const HP_COLORS = ['#5ad2ff', '#ffd166', '#ff7ab8'];
  *
  * Управление:
  *   перо влево/вправо — ракетка идёт за пером один к одному
- *   кнопка стилуса    — запустить шар с ракетки
+ *   нажатие кнопки    — запустить шар с ракетки
+ *   удержание кнопки  — шар летит быстрее
+ *
+ * Шар отскакивает от ракетки как от движущейся стенки: куда и как быстро
+ * она шла в момент удара — туда его и «подрезает». Неподвижная ракетка
+ * отражает шар зеркально.
  *
  * Ракетка управляется каналом дельт, а не наклоном: наклон самоцентрируется,
  * и ракетка уезжала бы в центр каждый раз, когда рука замирает.
@@ -47,6 +53,9 @@ export class NeonBlocks implements Scene {
   private t = 0;
   private note: { text: string; color: string; t: number } | null = null;
   private wantLaunch = false;
+  /** Скорость ракетки, px/с (сглаженная) — она задаёт подрезку шара. */
+  private paddleVel = 0;
+  private boost = 0;
   private bound = false;
 
   private static readonly COLS = 10;
@@ -60,15 +69,7 @@ export class NeonBlocks implements Scene {
     if (kind === 'button_down') this.wantLaunch = true;
   };
 
-  private shell = new Shell('blocks', () => this.restart(), {
-    title: 'NEON BLOCKS', color: '#ff7ab8',
-    hints: [
-      'веди перо влево / вправо — ракетка идёт за ним',
-      'кнопка стилуса — запустить шар',
-      'край ракетки отбивает шар под острым углом',
-      'лови падающие бонусы',
-    ],
-  });
+  private shell = new Shell('blocks', () => this.restart());
   private ctxRef: SceneContext | null = null;
 
   enter(ctx: SceneContext) {
@@ -81,9 +82,10 @@ export class NeonBlocks implements Scene {
   private restart() {
     const ctx = this.ctxRef!;
     this.rng = makeRng((Date.now() & 0xffff) | 9);
-    this.lives = 3; this.level = 1; this.score = 0; this.combo = 0;
+    this.lives = owns(ctx.save, 'perk_life') ? 4 : 3; this.level = 1; this.score = 0; this.combo = 0;
     this.over = false; this.overT = 0; this.note = null;
     this.paddle.reset(ctx.w / 2, 0);
+    this.paddleVel = 0; this.boost = 0;
     if (!this.bound) { ctx.input.onEvent(this.onEvent); this.bound = true; }
     ctx.r.camX = ctx.w / 2; ctx.r.camY = ctx.h / 2;
     ctx.r.camZoom = 1; ctx.r.camRot = 0;
@@ -155,8 +157,12 @@ export class NeonBlocks implements Scene {
     this.paddleW = damp(this.paddleW, this.wideT > 0 ? 150 : 96, 0.08, dt);
     const half = this.paddleW / 2;
     const d = ctx.input.consumeDelta();
+    const prevPx = this.paddle.x;
     this.paddle.move(d.dx * ctx.w, 0, dt, half + 4, 0, ctx.w - half - 4, 0);
     const px = this.paddle.x;
+    this.paddleVel = damp(this.paddleVel, (px - prevPx) / dt, 0.04, dt);
+    // Удержание кнопки разгоняет шар: быстрее проходишь уровень, труднее ловить.
+    this.boost = damp(this.boost, ctx.pen.button ? 1 : 0, 0.08, dt);
 
     if (this.note) { this.note.t -= dt; if (this.note.t <= 0) this.note = null; }
     for (const b of this.bricks) b.hit = Math.max(0, b.hit - dt);
@@ -170,7 +176,7 @@ export class NeonBlocks implements Scene {
     }
 
     // --- шары ------------------------------------------------------------------
-    const sp = this.speed();
+    const sp = this.speed() * (1 + this.boost * 0.7);
     for (const b of this.balls) {
       b.px = b.x; b.py = b.y;
       if (b.stuck) {
@@ -206,10 +212,16 @@ export class NeonBlocks implements Scene {
         // ракетка
         if (b.vy > 0 && b.y + BR >= py && b.y - BR <= py + NeonBlocks.PADDLE_H &&
             b.x > px - half - BR && b.x < px + half + BR) {
-          // Угол отскока задаёт точка попадания: центр — вверх, край — вбок.
-          const off = clamp((b.x - px) / half, -1, 1);
-          const a = -Math.PI / 2 + off * 1.05;
-          b.vx = Math.cos(a) * sp; b.vy = Math.sin(a) * sp;
+          // Зеркальный отскок плюс подрезка скоростью ракетки.
+          b.vy = -Math.abs(b.vy);
+          b.vx += clamp(this.paddleVel, -900, 900) * 0.55;
+          const m = Math.hypot(b.vx, b.vy) || 1;
+          b.vx = b.vx / m * sp; b.vy = b.vy / m * sp;
+          // не положе ~25° к горизонту, иначе шар уходит в бесконечный зигзаг
+          if (-b.vy < sp * 0.42) {
+            b.vy = -sp * 0.42;
+            b.vx = Math.sign(b.vx || 1) * Math.sqrt(sp * sp - b.vy * b.vy);
+          }
           b.y = py - BR;
           this.combo = 0;
           audio.bounce(1.1);
@@ -272,7 +284,7 @@ export class NeonBlocks implements Scene {
       const bonus = 500 + this.level * 100;
       this.score += bonus;
       ctx.save.coins += 3;
-      this.say(`УРОВЕНЬ ${this.level} ПРОЙДЕН  +${bonus}`, '#7dffb0');
+      this.say(`+${bonus}`, '#7dffb0');
       audio.win();
       r.flash('#7dffb0', 0.15);
       this.drops.length = 0;
@@ -405,12 +417,13 @@ export class NeonBlocks implements Scene {
     r.ui();
     r.vignette(0.35);
     r.label(`${Math.floor(this.score)}`, 18, 24, 24, '#ffffff', 'left', 800);
-    r.label(`уровень ${this.level}`, w / 2, 24, 14, '#ffb3d6', 'center');
+    r.label(`${this.level}`, w / 2, 24, 15, '#ffb3d6', 'center');
+    r.ring(w / 2, 23.5, 13, 'rgba(255,179,214,0.6)', 1.5);
     for (let i = 0; i < this.lives; i++) r.label('♥', w - 76 - i * 17, 24, 15, '#ff7ab8', 'right');
 
     if (this.balls.length > 0 && this.balls[0].stuck && this.clearT <= 0 && !this.over) {
       g.globalAlpha = 0.6 + Math.sin(this.t * 5) * 0.4;
-      r.label('кнопка стилуса — запуск', w / 2, h * 0.62, 15, '#ffffff', 'center');
+      drawGesture(r, 'press', w / 2, h * 0.6, 44, '#ff7ab8', this.t);
       g.globalAlpha = 1;
     }
     if (this.note) {

@@ -112,11 +112,20 @@ class SPenBridge(
      * Поднимаем SDK. Неудача — не ошибка, а штатный сценарий: на устройстве
      * без Air Actions игра работает на hover-наклоне.
      */
+    @Volatile private var connecting = false
+
+    /** Перо вернули на связь (зарядили, включили Bluetooth) — подключаемся заново. */
+    fun reconnectIfNeeded() {
+        if (!connected && !connecting) connect { }
+    }
+
     fun connect(onReady: (Boolean) -> Unit) {
+        connecting = true
         val remote = try {
             SpenRemote.getInstance()
         } catch (e: Throwable) {
             Log.w(TAG, "S Pen Framework недоступен: ${e.message}")
+            connecting = false
             onReady(false)
             return
         }
@@ -139,6 +148,7 @@ class SPenBridge(
                 override fun onSuccess(manager: SpenUnitManager) {
                     unitManager = manager
                     connected = true
+                    connecting = false
                     registerAirMotion(manager)
                     registerButton(manager)
                     webView.post { onReady(true) }
@@ -151,11 +161,13 @@ class SPenBridge(
                         else -> "неизвестная ошибка ($error)"
                     }
                     Log.w(TAG, "S Pen Remote недоступен: $reason")
+                    connecting = false
                     webView.post { onReady(false) }
                 }
             })
         } catch (e: Throwable) {
             Log.w(TAG, "connect() упал: ${e.message}")
+            connecting = false
             onReady(false)
         }
     }
@@ -368,6 +380,8 @@ class SPenBridge(
         put("hdist", hoverDistance)
         put("pressure", pressure)
         put("seq", seq)
+        // Игра показывает «перо отключилось», когда связь была и пропала.
+        put("connected", connected)
         put("airMotion", airMotionAvailable && connected)
     }.toString()
 

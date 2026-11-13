@@ -1,4 +1,5 @@
-import { Scene, SceneContext } from '../core/Engine';
+import { Scene, SceneContext, owns } from '../core/Engine';
+import { skinColor } from '../core/Shop';
 import { Shell } from '../core/Shell';
 import { clamp, damp, makeRng, TAU } from '../core/math';
 
@@ -54,15 +55,7 @@ export class MarbleMaze implements Scene {
   private static readonly BALL = 0.24;     // радиус шарика, в клетках
   private static readonly WALL = 0.06;     // полутолщина стены
 
-  private shell = new Shell('maze', () => this.restart(), {
-    title: 'MARBLE MAZE', color: '#ff9f6b',
-    hints: [
-      'наклоняй перо — шарик катится в ту же сторону',
-      'кнопка стилуса — тормоз',
-      'доведи шарик до зелёного выхода, пока идёт время',
-      'звёзды дают очки, ямы возвращают на старт',
-    ],
-  });
+  private shell = new Shell('maze', () => this.restart());
   private ctxRef: SceneContext | null = null;
 
   enter(ctx: SceneContext) {
@@ -75,7 +68,8 @@ export class MarbleMaze implements Scene {
   private restart() {
     const ctx = this.ctxRef!;
     this.rng = makeRng((Date.now() & 0xffff) | 5);
-    this.level = 1; this.score = 0; this.timeLeft = 45; this.starsTaken = 0;
+    this.level = 1; this.score = 0; this.starsTaken = 0;
+    this.timeLeft = owns(ctx.save, 'perk_time') ? 55 : 45;
     this.over = false; this.overT = 0;
     this.buildLevel();
     ctx.r.camX = ctx.w / 2; ctx.r.camY = ctx.h / 2;
@@ -437,8 +431,9 @@ export class MarbleMaze implements Scene {
       r.circle(px + 3 + pen.tiltX * 4, py + 5 + pen.tiltY * 4, br, 'rgba(0,0,0,0.4)');
       const ball = g.createRadialGradient(px - br * 0.35, py - br * 0.4, br * 0.1, px, py, br);
       ball.addColorStop(0, '#fff2e0');
-      ball.addColorStop(0.35, '#ffa56b');
-      ball.addColorStop(1, '#b34a1a');
+      ball.addColorStop(0.35, skinColor(ctx.save, 'ball', '#ffa56b'));
+      ball.addColorStop(1, 'rgba(60,20,5,0.9)');
+      r.circle(px, py, br, skinColor(ctx.save, 'ball', '#ffa56b'));
       g.fillStyle = ball;
       g.beginPath(); g.arc(px, py, br, 0, TAU); g.fill();
       // полоска на шарике — видно, что он именно катится
@@ -459,14 +454,14 @@ export class MarbleMaze implements Scene {
     // ---- HUD ---------------------------------------------------------------
     r.ui();
     r.label(`${Math.floor(this.score)}`, 18, 28, 26, '#ffffff', 'left', 800);
-    r.label(`уровень ${this.level}`, 18 + r.textWidth(`${Math.floor(this.score)}`, 26, 800) + 14, 30, 13, '#ffc9a6');
+    r.label(`${this.level}`, 18 + r.textWidth(`${Math.floor(this.score)}`, 26, 800) + 26, 29, 13, '#ffc9a6');
+    r.ring(18 + r.textWidth(`${Math.floor(this.score)}`, 26, 800) + 26, 28.5, 11, 'rgba(255,201,166,0.6)', 1.5);
     const low = this.timeLeft < 10;
     const tw = 150;
     r.bar(w / 2 - tw / 2, 14, tw, 7, this.timeLeft / 99, low ? '#ff6b6b' : '#ff9f6b', 'rgba(8,12,26,0.55)');
     r.label(`${this.timeLeft.toFixed(1)}`, w / 2, 36, low ? 22 : 18, low ? '#ff6b6b' : '#ffffff', 'center', 800);
     const left = this.stars.reduce((n, s) => n + (s.taken ? 0 : 1), 0);
     r.label(`★ ${this.stars.length - left}/${this.stars.length}`, w - 70, 28, 15, '#ffd166', 'right');
-    if (pen.button && this.state === 'roll') r.label('ТОРМОЗ', w - 70, 46, 10.5, '#ffc9a6', 'right');
     r.restore();
     this.shell.render(ctx);
   }

@@ -5,15 +5,27 @@ plugins {
 
 android {
     namespace = "com.spenarcade"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "com.spenarcade"
         // S Pen Remote SDK требует Android 10+ (Note10 и новее)
         minSdk = 29
-        targetSdk = 34
-        versionCode = 2
-        versionName = "0.2.0"
+        targetSdk = 35
+        versionCode = 3
+        versionName = "0.3.0"
+    }
+
+    // Подпись для Play: ключ приходит из переменных окружения (секреты CI).
+    // Без них release собирается с debug-ключом — годится только для своей установки.
+    val keystorePath = System.getenv("KEYSTORE_FILE")
+    signingConfigs {
+        if (keystorePath != null) create("upload") {
+            storeFile = file(keystorePath)
+            storePassword = System.getenv("KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("KEY_ALIAS")
+            keyPassword = System.getenv("KEY_PASSWORD")
+        }
     }
 
     buildTypes {
@@ -21,7 +33,7 @@ android {
             isMinifyEnabled = false
             // Подписываем debug-ключом, чтобы release-APK ставился без возни
             // с keystore. Для публикации в Play ключ, разумеется, нужен свой.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (keystorePath != null) "upload" else "debug")
         }
     }
 

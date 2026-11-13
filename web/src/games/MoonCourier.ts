@@ -1,4 +1,5 @@
-import { Scene, SceneContext } from '../core/Engine';
+import { Scene, SceneContext, owns } from '../core/Engine';
+import { drawGesture } from '../core/Gestures';
 import { Shell } from '../core/Shell';
 import { clamp, damp, fbm, lerp, makeNoise1D, makeRng, TAU } from '../core/math';
 
@@ -50,15 +51,7 @@ export class MoonCourier implements Scene {
   private static readonly SAFE_ANGLE = 0.38;
   private static readonly FOOT = 13;
 
-  private shell = new Shell('lander', () => this.restart(), {
-    title: 'MOON COURIER', color: '#c9d6ff',
-    hints: [
-      'кнопка стилуса — тяга двигателя',
-      'наклон пера вбок — крен модуля, в нейтрали он сам встаёт ровно',
-      'садись мягко и ровно на площадку с лучом',
-      'каждая доставка дозаправляет; топливо не бесконечно',
-    ],
-  });
+  private shell = new Shell('lander', () => this.restart());
   private ctxRef: SceneContext | null = null;
 
   enter(ctx: SceneContext) {
@@ -96,7 +89,7 @@ export class MoonCourier implements Scene {
     this.stars = [];
     for (let i = 0; i < 110; i++) this.stars.push({ x: this.rng(), y: this.rng(), s: 0.6 + this.rng() * 1.6 });
 
-    this.deliveries = 0; this.lives = 3; this.score = 0;
+    this.deliveries = 0; this.lives = owns(ctx.save, 'perk_life') ? 4 : 3; this.score = 0;
     this.over = false; this.overT = 0; this.note = null; this.dead = 0;
     this.homePad = 2;
     this.target = 3;
@@ -256,10 +249,10 @@ export class MoonCourier implements Scene {
       audio.win();
       r.popup(this.x, this.y - 40, `+${gain}`, '#7dffb0', 20);
       r.burst(this.x, this.y, 30, 240, '#7dffb0', 0.8);
-      this.say(softBonus > 140 ? 'МЯГКАЯ ПОСАДКА! ПОСЫЛКА ДОСТАВЛЕНА' : 'ПОСЫЛКА ДОСТАВЛЕНА', '#7dffb0');
+      if (softBonus > 140) this.say('МЯГКАЯ ПОСАДКА', '#7dffb0');
     } else if (pad !== this.homePad) {
       this.homePad = pad;
-      this.say('не та площадка — цель отмечена лучом', '#ffd166');
+      ctx.audio.tick();
     }
   }
 
@@ -430,7 +423,8 @@ export class MoonCourier implements Scene {
     r.ui();
     r.vignette(0.4);
     r.label(`${Math.floor(this.score)}`, 18, 28, 26, '#ffffff', 'left', 800);
-    r.label(`доставок ${this.deliveries}`, 18, 52, 12, '#c9d6ff');
+    r.roundRect(18, 46, 10, 9, 2, '#ffb347');
+    r.label(`${this.deliveries}`, 34, 51, 13, '#ffd9a0');
     for (let i = 0; i < this.lives; i++) {
       r.roundRect(18 + i * 16, 64, 11, 11, 3, '#e6ecff');
     }
@@ -438,8 +432,7 @@ export class MoonCourier implements Scene {
     // топливо и приборы
     const bx = w / 2 - 80;
     r.panel(bx - 10, 10, 180, 50, 10, 0.5);
-    r.text('ТОПЛИВО', bx, 21, 9.5, '#8fa5d8', 'left', 700);
-    r.bar(bx + 56, 17, 104, 8, this.fuel / 100, this.fuel < 20 ? '#ff6b6b' : '#ffb347');
+    r.bar(bx, 17, 160, 8, this.fuel / 100, this.fuel < 20 ? '#ff6b6b' : '#ffb347');
     const okV = Math.abs(this.vy) < MoonCourier.SAFE_VY, okH = Math.abs(this.vx) < MoonCourier.SAFE_VX;
     const okA = Math.abs(this.angle) < MoonCourier.SAFE_ANGLE;
     const good = '#7dffb0', bad = '#ff8080';
@@ -462,7 +455,7 @@ export class MoonCourier implements Scene {
 
     if (this.landed && this.dead <= 0 && !this.over) {
       g.globalAlpha = 0.6 + Math.sin(this.t * 5) * 0.4;
-      r.label('держи кнопку стилуса — взлёт', w / 2, h * 0.3, 14, '#ffffff', 'center');
+      drawGesture(r, 'hold', w / 2, h * 0.32, 46, '#ffb347', this.t);
       g.globalAlpha = 1;
     }
     if (this.note) {

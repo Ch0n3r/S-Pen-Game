@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Перо по диагонали и светящийся след-дуга: «рисуем в воздухе». -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M30,66 A26,26 0 0 1 74,36"
+        android:strokeColor="#FF5AD2FF" android:strokeWidth="5" android:strokeLineCap="round" />
+    <path android:pathData="M36,74 L44,66 L72,38 L78,44 L50,72 L42,76 Z" android:fillColor="#FFE9F0FF" />
+    <path android:pathData="M36,74 L39,67 L43,71 Z" android:fillColor="#FF16204A" />
+    <path android:pathData="M58,50 L62,46 L66,50 L62,54 Z" android:fillColor="#FFFFD166" />
+    <path android:pathData="M74,34 m-4,0 a4,4 0 1 0 8,0 a4,4 0 1 0 -8,0" android:fillColor="#FFFFD166" />
+</vector>
