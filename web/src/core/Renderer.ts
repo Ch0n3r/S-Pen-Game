@@ -61,9 +61,15 @@ export class Renderer {
     this.resizeIfNeeded();
   }
 
+  /**
+   * Множитель разрешения буфера. Движок снижает его, если кадры идут
+   * медленно: картинка чуть мягче, зато игра не превращается в слайд-шоу.
+   */
+  quality = 1;
+
   resizeIfNeeded() {
     // Ограничиваем DPR: на Galaxy Ultra честные 3.0 съедают 40% кадра впустую.
-    const dpr = clamp(devicePixelRatio || 1, 1, 2);
+    const dpr = clamp(devicePixelRatio || 1, 1, 2) * this.quality;
     const cw = this.canvas.clientWidth, ch = this.canvas.clientHeight;
     const w = Math.round(cw * dpr);
     const h = Math.round(ch * dpr);
@@ -218,29 +224,33 @@ export class Renderer {
     this.popups.push({ x, y, vy: -60, life: 0.9, maxLife: 0.9, text, color, size });
   }
 
-  /** Рисуется внутри camera(), после мира. Текст не вращается вместе с камерой. */
+  /**
+   * Всплывающие надписи. Позиции — мировые, но рисуются они в экранном
+   * слое: текст под вращающейся и масштабируемой камерой заставляет
+   * растеризатор каждый кадр заново готовить глифы.
+   */
   drawPopups() {
     const g = this.ctx;
+    g.save();
+    g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     g.textAlign = 'center';
     g.textBaseline = 'middle';
     g.lineJoin = 'round';
+    const c = Math.cos(this.camRot), s = Math.sin(this.camRot);
     for (const p of this.popups) {
       const t = p.life / p.maxLife;
-      const grow = 1 + (1 - t) * 0.15;
-      g.save();
-      g.translate(p.x, p.y);
-      g.rotate(-this.camRot);
-      g.scale(grow / this.camZoom, grow / this.camZoom);
+      const dx = (p.x - this.camX) * this.camZoom, dy = (p.y - this.camY) * this.camZoom;
+      const sx = this.width / 2 + this.shakeX + dx * c - dy * s;
+      const sy = this.height / 2 + this.shakeY + dx * s + dy * c;
       g.globalAlpha = Math.min(1, t * 1.8);
-      g.font = `800 ${p.size}px ${FONT}`;
+      g.font = `800 ${Math.round(p.size * (1 + (1 - t) * 0.15))}px ${FONT}`;
       g.lineWidth = 3;
       g.strokeStyle = 'rgba(5,8,20,0.75)';
-      g.strokeText(p.text, 0, 0);
+      g.strokeText(p.text, sx, sy);
       g.fillStyle = p.color;
-      g.fillText(p.text, 0, 0);
-      g.restore();
+      g.fillText(p.text, sx, sy);
     }
-    g.globalAlpha = 1;
+    g.restore();
   }
 
   /** Рисуется внутри camera(). Дым и пыль — обычным смешением, искры — аддитивно. */

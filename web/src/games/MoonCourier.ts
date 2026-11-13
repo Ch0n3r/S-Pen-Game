@@ -89,7 +89,7 @@ export class MoonCourier implements Scene {
     this.stars = [];
     for (let i = 0; i < 110; i++) this.stars.push({ x: this.rng(), y: this.rng(), s: 0.6 + this.rng() * 1.6 });
 
-    this.deliveries = 0; this.lives = owns(ctx.save, 'perk_life') ? 4 : 3; this.score = 0;
+    this.deliveries = 0; this.lives = owns(ctx.save, 'lander_life') ? 4 : 3; this.score = 0;
     this.over = false; this.overT = 0; this.note = null; this.dead = 0;
     this.homePad = 2;
     this.target = 3;
@@ -114,6 +114,10 @@ export class MoonCourier implements Scene {
     const i = Math.floor(f);
     return lerp(this.heights[i], this.heights[i + 1], f - i);
   }
+
+  /** Мягкие опоры из магазина расширяют допуск по скорости касания. */
+  private safeVy(ctx: SceneContext) { return MoonCourier.SAFE_VY * (owns(ctx.save, 'lander_legs') ? 1.3 : 1); }
+  private safeVx(ctx: SceneContext) { return MoonCourier.SAFE_VX * (owns(ctx.save, 'lander_legs') ? 1.3 : 1); }
 
   private gravity() { return 62 + Math.min(this.deliveries, 10) * 4; }
 
@@ -173,7 +177,7 @@ export class MoonCourier implements Scene {
       if (wantThrust) {
         this.vx += Math.sin(this.angle) * MoonCourier.THRUST * dt;
         this.vy -= Math.cos(this.angle) * MoonCourier.THRUST * dt;
-        this.fuel = Math.max(0, this.fuel - 8.5 * dt);
+        this.fuel = Math.max(0, this.fuel - (owns(ctx.save, 'lander_tank') ? 6.4 : 8.5) * dt);
         this.thrustSnd -= dt;
         if (this.thrustSnd <= 0) { this.thrustSnd = 0.07; audio.thrust(); }
         const ex = this.x - Math.sin(this.angle) * 14, ey = this.y + Math.cos(this.angle) * 14;
@@ -203,7 +207,7 @@ export class MoonCourier implements Scene {
           const p = this.pads[i];
           if (Math.abs(this.x - p.x) < p.w / 2 - 8) pad = i;
         }
-        const soft = Math.abs(this.vy) < MoonCourier.SAFE_VY && Math.abs(this.vx) < MoonCourier.SAFE_VX
+        const soft = Math.abs(this.vy) < this.safeVy(ctx) && Math.abs(this.vx) < this.safeVx(ctx)
                   && Math.abs(this.angle) < MoonCourier.SAFE_ANGLE;
         if (pad >= 0 && soft && this.vy >= -5) this.touchdown(ctx, pad);
         else if (pad >= 0 && this.vy < -5) { /* взлетаем с площадки — не касание */ }
@@ -239,7 +243,7 @@ export class MoonCourier implements Scene {
     }
     if (pad === this.target) {
       this.deliveries++;
-      const softBonus = Math.round((1 - impact / MoonCourier.SAFE_VY) * 200);
+      const softBonus = Math.round((1 - impact / this.safeVy(ctx)) * 200);
       const gain = 400 + softBonus + Math.round(this.fuel) * 2 + this.deliveries * 50;
       this.score += gain;
       this.fuel = Math.min(100, this.fuel + 45);
@@ -433,7 +437,7 @@ export class MoonCourier implements Scene {
     const bx = w / 2 - 80;
     r.panel(bx - 10, 10, 180, 50, 10, 0.5);
     r.bar(bx, 17, 160, 8, this.fuel / 100, this.fuel < 20 ? '#ff6b6b' : '#ffb347');
-    const okV = Math.abs(this.vy) < MoonCourier.SAFE_VY, okH = Math.abs(this.vx) < MoonCourier.SAFE_VX;
+    const okV = Math.abs(this.vy) < this.safeVy(ctx), okH = Math.abs(this.vx) < this.safeVx(ctx);
     const okA = Math.abs(this.angle) < MoonCourier.SAFE_ANGLE;
     const good = '#7dffb0', bad = '#ff8080';
     r.text(`↓ ${Math.abs(this.vy).toFixed(0)}`, bx, 44, 12.5, okV ? good : bad, 'left', 700);

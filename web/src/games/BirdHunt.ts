@@ -1,4 +1,5 @@
 import { Scene, SceneContext, owns } from '../core/Engine';
+import { equipped } from '../core/Shop';
 import { Shell } from '../core/Shell';
 import { PointerCursor } from '../input/PointerCursor';
 import { clamp, compact, damp, lerp, makeRng, segmentHitsCircle, SpatialHash, TAU } from '../core/math';
@@ -6,7 +7,7 @@ import { clamp, compact, damp, lerp, makeRng, segmentHitsCircle, SpatialHash, TA
 interface Bird {
   x: number; y: number; r: number;
   vx: number; vy: number;
-  flap: number; hp: number; kind: 0 | 1 | 2 | 3; // 0 обычная, 1 быстрая, 2 жирная, 3 золотая
+  flap: number; hp: number; maxHp: number; kind: 0 | 1 | 2 | 3 | 4; // 0 обычная, 1 быстрая, 2 жирная, 3 золотая, 4 босс
   alive: boolean; panic: number;
   /** Птица уже показалась на экране. До этого она «за кулисами» и не может
    *  считаться улетевшей. */
@@ -14,12 +15,19 @@ interface Bird {
   /** Подбитая птица ещё падает — рисуем, но в неё уже не попасть. */
   falling: boolean; spin: number; hurt: number;
 }
-interface Pellet { x: number; y: number; px: number; py: number; vx: number; vy: number; life: number; pierce: number; last: Bird | null; }
+/** Один выстрел: каких птиц он уже задел. Дробь не прошивает стаю насквозь —
+ *  выстрел достаёт одну птицу (с улучшением «пробивная» — больше). */
+interface Shot { birds: Bird[]; }
+interface Pellet { x: number; y: number; px: number; py: number; vx: number; vy: number; life: number; shot: Shot; }
 
 /** То, что меняют улучшения. */
 interface Mods {
   pellets: number; spread: number; reload: number; mag: number;
   pierce: number; auto: boolean; explosive: boolean; scoreMul: number; slow: number;
+  /** Урон одной дробины/пули. */
+  dmg: number;
+  /** Пуля не гаснет на первой птице, а летит дальше (винтовка). */
+  through: boolean;
 }
 interface Upgrade {
   id: string; title: string; symbol: string; color: string; rare: boolean; max: number;
@@ -34,7 +42,7 @@ const UPGRADES: Upgrade[] = [
   { id: 'time', title: '+15 секунд', symbol: '+15', color: '#c9d6ff', rare: false, max: 99, apply: (_m, g) => { g.addTime(15); } },
   { id: 'auto', title: 'Автомат', symbol: '⋙', color: '#ff7ab8', rare: false, max: 1, apply: (m) => { m.auto = true; m.mag += 4; } },
   { id: 'explosive', title: 'Разрывная дробь', symbol: '✸', color: '#ff9f43', rare: true, max: 1, apply: (m) => { m.explosive = true; } },
-  { id: 'pierce', title: 'Пробивная дробь', symbol: '➵', color: '#b388ff', rare: true, max: 2, apply: (m) => { m.pierce += 2; } },
+  { id: 'pierce', title: 'Пробивная: +1 птица', symbol: '➵', color: '#b388ff', rare: true, max: 3, apply: (m) => { m.pierce += 1; } },
   { id: 'double', title: 'Очки ×2', symbol: '×2', color: '#ffd166', rare: true, max: 1, apply: (m) => { m.scoreMul *= 2; } },
   { id: 'slow', title: 'Сонные птицы', symbol: '☾', color: '#8fd6ff', rare: true, max: 2, apply: (m) => { m.slow *= 0.78; } },
 ];
@@ -44,6 +52,7 @@ const KINDS = [
   { body: '#7a3fa0', wing: '#4d2470', belly: '#b07fd0', pts: 180, name: 'стриж' },
   { body: '#8a5a2b', wing: '#5c3a18', belly: '#d9a35c', pts: 260, name: 'гусь' },
   { body: '#ffcf3a', wing: '#e09a12', belly: '#fff2b0', pts: 500, name: 'золотая' },
+  { body: '#5a1420', wing: '#2e0a12', belly: '#b03a48', pts: 1500, name: 'босс' },
 ] as const;
 
 /**
@@ -82,12 +91,23 @@ export class BirdHunt implements Scene {
   private intermission = 0;
   private choosing: { options: Upgrade[]; rare: boolean; t: number } | null = null;
   private nextUpgradeAt = 1200;
+  private prevUpgradeAt = 0;
+  /** Цена следующего улучшения в очках; растёт после каждого. */
+  private upgradeStep = 1200;
+  private boss: Bird | null = null;
+  private minionT = 0;
   private upgradesDue = 0;
   private rareDue = 0;
   private fireCd = 0;
 
-  private static baseMods(): Mods {
-    return { pellets: 8, spread: 0.06, reload: 0.9, mag: 6, pierce: 0, auto: false, explosive: false, scoreMul: 1, slow: 1 };
+  /** Стартовые параметры зависят от оружия, надетого в магазине. */
+  private static baseMods(weapon = ''): Mods {
+    const m: Mods = { pellets: 8, spread: 0.06, reload: 0.9, mag: 6, pierce: 0, auto: false,
+      explosive: false, scoreMul: 1, slow: 1, dmg: 1, through: false };
+    if (weapon === 'gun_double') { m.pellets = 16; m.spread = 0.1; m.mag = 2; m.reload = 0.7; }
+    else if (weapon === 'gun_rifle') { m.pellets = 1; m.spread = 0; m.mag = 5; m.reload = 0.8; m.dmg = 4; m.pierce = 2; m.through = true; }
+    else if (weapon === 'gun_smg') { m.pellets = 2; m.spread = 0.035; m.mag = 16; m.reload = 1.2; m.auto = true; }
+    return m;
   }
   addTime(sec: number) { this.timeLeft = Math.min(this.timeLeft + sec, 90); }
   private reloading = 0;
@@ -196,14 +216,17 @@ export class BirdHunt implements Scene {
         s: 0.5 + this.rng(), v: 0.004 + this.rng() * 0.01,
       });
     }
-    this.mods = BirdHunt.baseMods(); this.taken = {};
+    this.mods = BirdHunt.baseMods(equipped(ctx.save, 'weapon')); this.taken = {};
+    // Автомат уже умеет очередь — улучшение «Автомат» ему не предлагаем.
+    if (this.mods.auto) this.taken.auto = 1;
     this.maxAmmo = this.mods.mag;
     this.intermission = 0; this.choosing = null; this.fireCd = 0;
-    this.nextUpgradeAt = 1200; this.upgradesDue = 0; this.rareDue = 0;
+    this.nextUpgradeAt = 1200; this.prevUpgradeAt = 0; this.upgradeStep = 1200;
+    this.upgradesDue = 0; this.rareDue = 0; this.boss = null; this.minionT = 0;
     this.ammo = this.maxAmmo; this.reloading = 0; this.emptyTimer = 0; this.holdTime = 0;
     this.score = 0; this.streak = 0; this.misses = 0; this.kills = 0;
     this.wave = 1; this.waveTimer = 0; this.waveBanner = 1.6;
-    this.timeLeft = owns(ctx.save, 'perk_time') ? 70 : 60;
+    this.timeLeft = owns(ctx.save, 'hunt_time') ? 70 : 60;
     this.over = false; this.overTimer = 0;
     this.wantShot = false;
 
@@ -218,13 +241,17 @@ export class BirdHunt implements Scene {
   }
 
   private spawnWave(ctx: SceneContext) {
+    // Каждая пятая волна — босс: он один, но зовёт подмогу.
+    if (this.wave % 5 === 0) { this.spawnBoss(ctx); return; }
     const count = Math.min(3 + this.wave * 2, 14);
+    // С каждыми тремя волнами птицы крепче на одно попадание.
+    const tough = Math.floor((this.wave - 1) / 3);
     const fromLeft = this.rng() < 0.5;
     const baseY = lerp(ctx.h * 0.18, ctx.h * 0.5, this.rng());
-    // Каждую вторую волну в стае летит золотая птица — за неё редкое улучшение.
-    const gold = this.wave >= 2 && this.wave % 2 === 0 ? Math.floor(this.rng() * count) : -1;
+    // Раз в четыре волны в стае летит золотая птица — за неё редкое улучшение.
+    const gold = this.wave % 4 === 3 ? Math.floor(this.rng() * count) : -1;
     for (let i = 0; i < count; i++) {
-      const kind: 0 | 1 | 2 | 3 = i === gold ? 3 : this.rng() < 0.15 && this.wave > 2 ? 2
+      const kind: 0 | 1 | 2 | 3 | 4 = i === gold ? 3 : this.rng() < 0.15 && this.wave > 2 ? 2
                             : this.rng() < 0.25 + this.wave * 0.03 ? 1 : 0;
       const speed = kind === 3 ? 330 : kind === 1 ? 250 + this.wave * 12 : kind === 2 ? 105 : 150 + this.wave * 8;
       // Стая входит клином: птицы растянуты за краем экрана и влетают по очереди.
@@ -236,7 +263,8 @@ export class BirdHunt implements Scene {
         vx: fromLeft ? speed : -speed,
         vy: (this.rng() * 2 - 1) * 30,
         flap: this.rng() * TAU,
-        hp: kind === 2 ? 3 : 1,
+        hp: (kind === 2 ? 3 + tough * 2 : kind === 3 ? 2 : 1 + tough),
+        maxHp: (kind === 2 ? 3 + tough * 2 : kind === 3 ? 2 : 1 + tough),
         kind,
         alive: true,
         panic: 0,
@@ -244,6 +272,17 @@ export class BirdHunt implements Scene {
         falling: false, spin: 0, hurt: 0,
       });
     }
+  }
+
+  private spawnBoss(ctx: SceneContext) {
+    const hp = 30 + this.wave * 5;
+    const b: Bird = {
+      x: -70, y: ctx.h * 0.28, r: 44, vx: 110, vy: 0, flap: 0, hp, maxHp: hp, kind: 4,
+      alive: true, panic: 0, entered: false, falling: false, spin: 0, hurt: 0,
+    };
+    this.birds.push(b);
+    this.boss = b;
+    this.minionT = 2.5;
   }
 
   private gunPivot(ctx: SceneContext) { return { x: ctx.w / 2, y: ctx.h + 26 }; }
@@ -336,16 +375,26 @@ export class BirdHunt implements Scene {
       let hit: Bird | null = null;
       const mx = (p.x + p.px) / 2, my = (p.y + p.py) / 2;
       this.hash.query(mx, my, 60, (b) => {
-        if (hit || !b.alive || b === p.last) return;
+        if (hit || !b.alive) return;
+        if (this.mods.through && p.shot.birds.includes(b)) return;
         if (segmentHitsCircle(p.px, p.py, p.x, p.y, b.x, b.y, b.r + BirdHunt.HIT_PAD)) hit = b;
       });
       if (hit) {
         const b: Bird = hit;
-        if (p.last !== b) {
-          p.last = b;
-          this.damage(ctx, b, false);
-          // Пробивная дробь летит дальше, обычная — гаснет.
-          if (p.pierce > 0) p.pierce--; else p.life = 0;
+        const shot = p.shot;
+        // Уже задетой этим выстрелом птице достаётся каждая дробина; новая
+        // птица — только пока выстрел не исчерпал лимит.
+        const known = shot.birds.includes(b);
+        if (this.mods.through) {
+          // пуля: каждую птицу задевает один раз и летит дальше, пока есть пробитие
+          if (!known) {
+            if (shot.birds.length < 1 + this.mods.pierce) { shot.birds.push(b); this.damage(ctx, b, false); }
+            if (shot.birds.length >= 1 + this.mods.pierce) p.life = 0;
+          }
+        } else {
+          p.life = 0;
+          if (known) this.damage(ctx, b, false);
+          else if (shot.birds.length < 1 + this.mods.pierce) { shot.birds.push(b); this.damage(ctx, b, false); }
         }
       }
     }
@@ -371,14 +420,31 @@ export class BirdHunt implements Scene {
       }
     } else {
       this.waveTimer += dt;
-      if (aliveCount === 0 || this.waveTimer > 14) {
+      const bossAlive = !!this.boss && this.boss.alive;
+      if (bossAlive) {
+        // Подмога босса: пара птиц вылетает из-под его крыльев.
+        this.minionT -= dt;
+        if (this.minionT <= 0 && aliveCount < 7) {
+          this.minionT = 3.8;
+          for (const dir of [-1, 1]) {
+            this.birds.push({
+              x: this.boss!.x, y: this.boss!.y + 20, r: 14, vx: dir * 190, vy: 60, flap: 0,
+              hp: 1, maxHp: 1, kind: 1, alive: true, panic: 0, entered: true, falling: false, spin: 0, hurt: 0,
+            });
+          }
+        }
+      }
+      if (aliveCount === 0 || (this.waveTimer > 14 && !bossAlive)) {
         // Волна кончилась. Уцелевшие улетают, игроку — три секунды выдохнуть.
         for (const b of this.birds) if (b.alive) { b.entered = true; b.panic = 1; }
         this.intermission = 3;
         this.addTime(5);
         while (this.score >= this.nextUpgradeAt) {
           this.upgradesDue++;
-          this.nextUpgradeAt += 1500 + this.wave * 250;
+          // Каждое следующее улучшение стоит заметно дороже предыдущего.
+          this.prevUpgradeAt = this.nextUpgradeAt;
+          this.upgradeStep = Math.round(this.upgradeStep * 1.45 / 50) * 50;
+          this.nextUpgradeAt += this.upgradeStep;
         }
         if (this.ammo < this.maxAmmo) this.startReload(ctx);
       }
@@ -406,6 +472,7 @@ export class BirdHunt implements Scene {
     // Дробь вылетает из дульного среза — так читается перспектива.
     const ox = pivot.x + dx * 78, oy = pivot.y + dy * 78;
     this.fireCd = 0.15;
+    const shot: Shot = { birds: [] };
     for (let i = 0; i < this.mods.pellets; i++) {
       // Разлёт: центральная дробина точная, остальные по гауссоподобному конусу.
       const spread = (this.rng() + this.rng() - 1) * this.mods.spread * (i === 0 ? 0 : 1);
@@ -415,7 +482,7 @@ export class BirdHunt implements Scene {
         x: ox, y: oy, px: ox, py: oy,
         vx: rx * BirdHunt.PELLET_SPEED,
         vy: ry * BirdHunt.PELLET_SPEED,
-        life: 0.5, pierce: this.mods.pierce, last: null,
+        life: 0.5, shot,
       });
     }
     // Отдача подбрасывает прицел — стрелять очередями невыгодно.
@@ -436,7 +503,7 @@ export class BirdHunt implements Scene {
   }
 
   private damage(ctx: SceneContext, b: Bird, chained: boolean) {
-    b.hp--;
+    b.hp -= chained ? 1 : this.mods.dmg;
     b.hurt = 0.15;
     this.hitMark = 0.18;
     for (let i = 0; i < 5; i++) {
@@ -460,6 +527,16 @@ export class BirdHunt implements Scene {
     ctx.r.burst(b.x, b.y, 14, 200, '#fff0d0', 0.4, 300);
     ctx.audio.hit();
     ctx.input.vibrate(30);
+    if (b.kind === 4) {
+      this.boss = null;
+      this.rareDue++;
+      this.addTime(15);
+      ctx.save.coins += 5;
+      ctx.r.addShake(18);
+      ctx.r.flash('#ff6b6b', 0.3);
+      ctx.r.burst(b.x, b.y, 60, 420, '#ff8a6b', 1.1, 200);
+      ctx.audio.explode();
+    }
     if (b.kind === 3) {
       this.rareDue++;
       ctx.r.flash('#ffd166', 0.25);
@@ -503,6 +580,16 @@ export class BirdHunt implements Scene {
       }
       if (!b.alive) continue;
       b.hurt = Math.max(0, b.hurt - dt);
+      if (b.kind === 4) {
+        // Босс не боится выстрелов и не улетает: ходит от края к краю.
+        if (b.x > 60 && b.x < ctx.w - 60) b.entered = true;
+        if (b.entered && (b.x < 60 || b.x > ctx.w - 60)) b.vx = Math.abs(b.vx) * (b.x < 60 ? 1 : -1);
+        const rage = 1 + (1 - b.hp / b.maxHp) * 0.8;
+        b.x += b.vx * rage * this.mods.slow * dt;
+        b.y = ctx.h * 0.28 + Math.sin(b.flap * 0.2) * ctx.h * 0.12;
+        b.flap += dt * 7;
+        continue;
+      }
       let sx = 0, sy = 0, ax = 0, ay = 0, cx = 0, cy = 0, n = 0;
 
       this.hash.query(b.x, b.y, 110, (o) => {
@@ -536,7 +623,7 @@ export class BirdHunt implements Scene {
       b.vy += Math.sin(b.flap * 0.35) * 30 * dt;
 
       const sp = Math.hypot(b.vx, b.vy);
-      const maxSp = (b.kind === 3 ? 420 : b.kind === 1 ? 380 : b.kind === 2 ? 160 : 270) * this.mods.slow;
+      const maxSp = (b.kind === 3 ? 400 : b.kind === 1 ? 380 : b.kind === 2 ? 160 : 270) * this.mods.slow;
       const minSp = maxSp * 0.45;
       if (sp > maxSp) { b.vx = b.vx / sp * maxSp; b.vy = b.vy / sp * maxSp; }
       // Птица не зависает на месте после паники — иначе волна тянется вечно.
@@ -666,6 +753,11 @@ export class BirdHunt implements Scene {
     // --- прицел ---------------------------------------------------------------
     r.ui();
     r.vignette(0.3);
+    if (this.boss && this.boss.alive) {
+      const bw = Math.min(320, w * 0.4);
+      r.label('ВОЖАК', w / 2, 62, 11, '#ff9aa5', 'center', 800);
+      r.bar(w / 2 - bw / 2, 70, bw, 9, this.boss.hp / this.boss.maxHp, '#ff4d5e', 'rgba(8,12,26,0.6)');
+    }
     if (this.choosing) this.drawChoice(ctx);
     const reloading = this.reloading > 0;
     const spread = 13 + this.recoil * 16;
@@ -713,8 +805,18 @@ export class BirdHunt implements Scene {
 
     r.label(`${Math.floor(this.score)}`, 18, 30, 28, '#ffffff', 'left', 800);
     r.label(`волна ${this.wave}`, 18, 55, 13, '#e6eeff');
-    if (this.score < this.nextUpgradeAt) r.bar(18, 66, 70, 4, 1 - (this.nextUpgradeAt - this.score) / 1500, '#7dffb0', 'rgba(8,12,26,0.5)');
-    if (this.streak > 1) r.label(`×${this.streak}`, 18, 86, 15, '#ffd166');
+    // До следующего улучшения: полоса и сколько очков осталось.
+    {
+      const span = this.nextUpgradeAt - this.prevUpgradeAt;
+      const f = clamp((this.score - this.prevUpgradeAt) / span, 0, 1);
+      const ready = this.score >= this.nextUpgradeAt;
+      r.panel(12, 96, 150, 30, 9, 0.5);
+      g.fillStyle = '#7dffb0';
+      g.beginPath(); g.moveTo(24, 104); g.lineTo(30, 112); g.lineTo(26.5, 112); g.lineTo(26.5, 118); g.lineTo(21.5, 118); g.lineTo(21.5, 112); g.lineTo(18, 112); g.fill();
+      r.bar(38, 102, 116, 7, f, ready ? '#ffd166' : '#7dffb0', 'rgba(255,255,255,0.12)');
+      r.text(ready ? 'улучшение после волны' : `ещё ${Math.max(0, Math.ceil(this.nextUpgradeAt - this.score))}`, 38, 118, 9.5, ready ? '#ffd166' : '#a9bde8', 'left', 600);
+    }
+    if (this.streak > 1) r.label(`×${this.streak}`, 18, 78, 15, '#ffd166');
 
     const low = this.timeLeft < 10;
     const tw = 150;
@@ -769,6 +871,7 @@ export class BirdHunt implements Scene {
     const s = b.r / 16;
     const wing = b.falling ? 0.3 : Math.sin(b.flap);
     if (b.kind === 3 && b.alive) ctx.r.glow(b.x, b.y, 44, '#ffd166', 0.7);
+    if (b.kind === 4 && b.alive) ctx.r.glow(b.x, b.y, 110, '#ff3a4a', 0.35);
     g.save();
     g.translate(b.x, b.y);
     if (b.falling) g.rotate(b.flap);
@@ -797,11 +900,23 @@ export class BirdHunt implements Scene {
     g.beginPath(); g.arc(15.5, -6.5, 2.4, 0, TAU); g.fill();
     g.fillStyle = '#10131c';
     g.beginPath(); g.arc(16.2, -6.5, 1.2, 0, TAU); g.fill();
+    if (b.kind === 4) {
+      // корона вожака
+      g.fillStyle = '#ffd166';
+      g.beginPath(); g.moveTo(8, -11); g.lineTo(9, -18); g.lineTo(12, -13); g.lineTo(14.5, -19); g.lineTo(17, -13); g.lineTo(20, -18); g.lineTo(20, -11); g.fill();
+    }
     // ближнее крыло
     g.fillStyle = k.wing;
     g.beginPath();
     g.moveTo(6, 0); g.quadraticCurveTo(-2, -4 - 24 * wing, -20, -2 - 26 * wing); g.quadraticCurveTo(-10, 2, -6, 4);
     g.fill();
     g.restore();
+    // запас прочности: точки над птицей, если ей мало одного попадания
+    if (b.alive && b.maxHp > 1 && b.kind !== 4) {
+      const n = Math.min(b.maxHp, 8);
+      for (let q = 0; q < n; q++) {
+        ctx.r.circle(b.x + (q - (n - 1) / 2) * 6, b.y - b.r - 9, 2.2, q < b.hp ? '#ffffff' : 'rgba(255,255,255,0.25)');
+      }
+    }
   }
 }

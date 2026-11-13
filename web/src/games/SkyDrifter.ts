@@ -81,8 +81,8 @@ export class SkyDrifter implements Scene {
 
   private static readonly BASE_SPEED = 250;
   private static readonly BOOST_SPEED = 480;
-  /** Вертикальная скорость при полном наклоне, px/с. */
-  private static readonly CLIMB = 560;
+  /** Угол тангажа при полном наклоне, рад (~66°). */
+  private static readonly MAX_PITCH = 1.15;
   /** Насколько наклон вбок меняет ход относительно крейсерского. */
   private static readonly SPEED_RANGE = 190;
   private static readonly MIN_SPEED = 95;
@@ -176,7 +176,7 @@ export class SkyDrifter implements Scene {
     if (wantBoost && !this.boosting) audio.boost();
     this.boosting = wantBoost;
     if (wantBoost) {
-      this.heat = clamp(this.heat + dt * 0.4, 0, 1);
+      this.heat = clamp(this.heat + dt * (owns(ctx.save, 'sky_cool') ? 0.26 : 0.4), 0, 1);
       if (this.heat >= 1) { this.overheated = true; audio.fail(); r.addShake(6); ctx.input.vibrate(40); }
     } else {
       this.heat = clamp(this.heat - dt * 0.32, 0, 1);
@@ -184,8 +184,11 @@ export class SkyDrifter implements Scene {
     }
 
     // --- управление --------------------------------------------------------
-    const targetVy = pen.tiltY * SkyDrifter.CLIMB;
-    this.vy = damp(this.vy, targetVy, 0.11, dt);
+    // Наклон пера — это ТАНГАЖ: нос вверх или вниз. Скорость остаётся той же
+    // и просто раскладывается по курсу. Раньше наклон задавал вертикальную
+    // скорость отдельно от хода: на самом малом ходу самолёт всё равно
+    // взмывал свечкой.
+    this.heading = damp(this.heading, pen.tiltY * SkyDrifter.MAX_PITCH, 0.09, dt);
 
     // Горизонталь: наклон вбок сдвигает целевую скорость относительно потока.
     const cruise = wantBoost ? SkyDrifter.BOOST_SPEED : SkyDrifter.BASE_SPEED + Math.min(this.distance / 400, 70);
@@ -193,12 +196,12 @@ export class SkyDrifter implements Scene {
     this.speed = damp(this.speed, target, wantBoost ? 0.16 : 0.28, dt);
     this.speed = Math.max(this.speed, SkyDrifter.MIN_SPEED);
 
-    this.px += this.speed * dt;
+    this.px += Math.cos(this.heading) * this.speed * dt;
+    this.vy = Math.sin(this.heading) * this.speed;
     this.py += this.vy * dt;
     this.distance = this.px;
 
     // Нос смотрит туда, куда самолёт реально летит.
-    this.heading = damp(this.heading, Math.atan2(this.vy, this.speed), 0.06, dt);
     this.roll = damp(this.roll, pen.tiltY * 0.8, 0.1, dt);
     this.shieldFlash = Math.max(0, this.shieldFlash - dt);
 
@@ -240,7 +243,7 @@ export class SkyDrifter implements Scene {
         // Щит отбрасывает от стены — шанс на ошибку.
         const hitTop = this.py - hull < top;
         this.py = hitTop ? top + hull + 4 : bottom - hull - 4;
-        this.vy = hitTop ? 260 : -260;
+        this.heading = hitTop ? 0.6 : -0.6;
         this.breakShield(ctx);
       } else {
         this.crash(ctx, 'СТЕНА КАНЬОНА');
@@ -289,7 +292,9 @@ export class SkyDrifter implements Scene {
         if (this.combo > 1) { this.combo = 1; }
         continue;
       }
-      if (Math.abs(dx) < 18 && Math.abs(ring.y - this.py) < ring.r + 4) {
+      // Магнит из магазина: кольцо засчитывается и при пролёте рядом.
+      const reach = owns(ctx.save, 'sky_magnet') ? 60 : 4;
+      if (Math.abs(dx) < 18 && Math.abs(ring.y - this.py) < ring.r + reach) {
         ring.taken = true;
         this.combo = Math.min(this.combo + 1, 12);
         this.comboTimer = 4;

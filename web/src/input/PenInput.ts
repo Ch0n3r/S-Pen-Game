@@ -48,10 +48,20 @@ declare global {
       vibrate(ms: number): void;
       debugState?(): string;
     };
+    /** Google Play Игры: лидеры и облачное сохранение. Есть только в APK. */
+    PlayGamesNative?: {
+      isAvailable(): boolean;
+      showLeaderboards(): boolean;
+      submitScore(game: string, score: number): void;
+      saveProgress(json: string): void;
+      requestProgress(): void;
+    };
     __spen?: {
       onEvent(kind: EventKind, held: number): void;
       onNativeReady(ok: boolean): void;
       onBack(): string;
+      /** Пришло сохранение из облака Play Игр. */
+      onCloudSave?(json: string): void;
     };
   }
 }
@@ -183,6 +193,15 @@ export class PenInput {
       if (window.SPenNative) window.SPenNative.vibrate(ms);
       else navigator.vibrate?.(ms);
     } catch { /* вибрация — не повод ронять кадр */ }
+  }
+
+  /** Таблицы лидеров Google Play Игр. false — недоступны (браузер, не настроено). */
+  showLeaderboards(): boolean {
+    try { return !!window.PlayGamesNative?.showLeaderboards(); } catch { return false; }
+  }
+  get hasLeaderboards() { return !!window.PlayGamesNative; }
+  submitScore(game: string, score: number) {
+    try { window.PlayGamesNative?.submitScore(game, Math.floor(score)); } catch { /* нет сервиса */ }
   }
 
   /** Системная «назад» / Escape. Вызывается и из нативной части, и с клавиатуры. */

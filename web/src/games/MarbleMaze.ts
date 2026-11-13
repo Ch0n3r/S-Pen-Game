@@ -14,8 +14,12 @@ interface Hole { x: number; y: number; }
  * MARBLE MAZE — шарик в лабиринте, который «наклоняют» пером.
  *
  * Управление:
- *   наклон пера     — куда катится шарик (наклон = ускорение)
- *   кнопка стилуса  — тормоз: шарик быстро гасит скорость
+ *   движение пера   — наклоняет доску, и наклон ОСТАЁТСЯ там, куда его поставили
+ *   кнопка стилуса  — тормоз; пока она зажата, доска возвращается в горизонт
+ *
+ * Доска наклоняется каналом дельт, а не каналом наклона: тот сам утекает
+ * к нулю, и чтобы шарик катился дальше, руку приходилось выворачивать всё
+ * сильнее. Теперь повернул перо — доска наклонилась и так стоит.
  *
  * Лабиринт целиком помещается на экран и растёт от уровня к уровню.
  * Вся физика считается в «клетках», а не в пикселях: поворот экрана или
@@ -69,7 +73,7 @@ export class MarbleMaze implements Scene {
     const ctx = this.ctxRef!;
     this.rng = makeRng((Date.now() & 0xffff) | 5);
     this.level = 1; this.score = 0; this.starsTaken = 0;
-    this.timeLeft = owns(ctx.save, 'perk_time') ? 55 : 45;
+    this.timeLeft = owns(ctx.save, 'maze_time') ? 55 : 45;
     this.over = false; this.overT = 0;
     this.buildLevel();
     ctx.r.camX = ctx.w / 2; ctx.r.camY = ctx.h / 2;
@@ -167,12 +171,20 @@ export class MarbleMaze implements Scene {
       this.holes.push({ x: (i % cols) + 0.5, y: Math.floor(i / cols) + 0.5 });
     }
 
+    this.bridges = owns(this.ctxRef!.save, 'maze_bridge') ? 1 : 0;
     this.placeAtStart();
     this.state = 'roll';
     this.stateT = 0;
   }
 
+  /** Наклон доски [-1;1] по осям — его набирают движением пера. */
+  private leverX = 0; private leverY = 0;
+  private bridges = 0;
+  /** Сколько движения пера (в долях экрана) даёт полный наклон. */
+  private static readonly LEVER_GAIN = 4.5;
+
   private placeAtStart() {
+    this.leverX = 0; this.leverY = 0;
     this.bx = this.pbx = 0.5; this.by = this.pby = 0.5;
     this.vx = 0; this.vy = 0;
     this.trail.length = 0;
@@ -198,6 +210,9 @@ export class MarbleMaze implements Scene {
 
     this.pbx = this.bx; this.pby = this.by;
     this.bumpCd -= dt;
+
+    // Вне качения движение пера не копим: иначе после ямы доска «прыгнет».
+    if (this.state !== 'roll') ctx.input.consumeDelta();
 
     if (this.state === 'win') {
       this.stateT += dt;
@@ -226,8 +241,18 @@ export class MarbleMaze implements Scene {
 
     // --- физика шарика -------------------------------------------------------
     const brake = pen.button;
-    this.vx += pen.tiltX * MarbleMaze.ACCEL * dt;
-    this.vy += pen.tiltY * MarbleMaze.ACCEL * dt;
+    const d = ctx.input.consumeDelta();
+    this.leverX += d.dx * MarbleMaze.LEVER_GAIN;
+    this.leverY += d.dy * MarbleMaze.LEVER_GAIN;
+    const lm = Math.hypot(this.leverX, this.leverY);
+    if (lm > 1) { this.leverX /= lm; this.leverY /= lm; }
+    if (brake) {
+      // тормоз заодно выравнивает доску — удобный способ «обнулить» руку
+      const k = Math.exp(-9 * dt);
+      this.leverX *= k; this.leverY *= k;
+    }
+    this.vx += this.leverX * MarbleMaze.ACCEL * dt;
+    this.vy += this.leverY * MarbleMaze.ACCEL * dt;
     const drag = Math.exp(-(brake ? 7 : 1.1) * dt);
     this.vx *= drag; this.vy *= drag;
     const sp = Math.hypot(this.vx, this.vy);
@@ -280,7 +305,7 @@ export class MarbleMaze implements Scene {
     const lay = this.layout(ctx);
     for (const s of this.stars) {
       if (s.taken) continue;
-      if (Math.hypot(s.c + 0.5 - this.bx, s.r + 0.5 - this.by) < 0.42) {
+      if (Math.hypot(s.c + 0.5 - this.bx, s.r + 0.5 - this.by) < (owns(ctx.save, 'maze_magnet') ? 1.15 : 0.42)) {
         s.taken = true;
         this.starsTaken++;
         this.score += 100;
@@ -293,7 +318,16 @@ export class MarbleMaze implements Scene {
       }
     }
     for (const hl of this.holes) {
+      if (hl.x < 0) continue; // яма закрыта мостиком
       if (Math.hypot(hl.x - this.bx, hl.y - this.by) < 0.2) {
+        if (this.bridges > 0) {
+          // Мостик из магазина: первая яма уровня просто закрывается.
+          this.bridges--;
+          r.popup(lay.ox + hl.x * lay.cs, lay.oy + hl.y * lay.cs - 16, 'мостик', '#c9a36b');
+          audio.pickup();
+          hl.x = -99;
+          continue;
+        }
         this.state = 'fall';
         this.stateT = 0;
         this.fallX = hl.x; this.fallY = hl.y;
@@ -330,7 +364,8 @@ export class MarbleMaze implements Scene {
   }
 
   render(ctx: SceneContext, alpha: number) {
-    const { r, pen } = ctx;
+    const { r } = ctx;
+    const pen = { tiltX: this.leverX, tiltY: this.leverY };
     const g = r.ctx;
     const w = ctx.w;
     r.gradient([[0, '#12100f'], [1, '#261a14']]);
@@ -462,6 +497,15 @@ export class MarbleMaze implements Scene {
     r.label(`${this.timeLeft.toFixed(1)}`, w / 2, 36, low ? 22 : 18, low ? '#ff6b6b' : '#ffffff', 'center', 800);
     const left = this.stars.reduce((n, s) => n + (s.taken ? 0 : 1), 0);
     r.label(`★ ${this.stars.length - left}/${this.stars.length}`, w - 70, 28, 15, '#ffd166', 'right');
+    // наклон доски: кружок с точкой — видно, где сейчас «ноль»
+    {
+      const cx = 34, cy = ctx.h - 34, R = 20;
+      r.circle(cx, cy, R, 'rgba(8,12,26,0.6)');
+      r.ring(cx, cy, R, 'rgba(255,201,166,0.5)', 1.5);
+      g.strokeStyle = 'rgba(255,201,166,0.25)'; g.lineWidth = 1;
+      g.beginPath(); g.moveTo(cx - R, cy); g.lineTo(cx + R, cy); g.moveTo(cx, cy - R); g.lineTo(cx, cy + R); g.stroke();
+      r.circle(cx + this.leverX * (R - 5), cy + this.leverY * (R - 5), 5, ctx.pen.button ? '#ffd166' : '#ff9f6b');
+    }
     r.restore();
     this.shell.render(ctx);
   }

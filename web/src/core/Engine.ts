@@ -49,6 +49,10 @@ export interface SaveData {
   hubIndex: number;
   unlocked: string[];
   /** Купленное в магазине: id товаров. */
+  /** Показывать счётчик кадров (диагностика, включается в «О игре»). */
+  showFps: boolean;
+  /** Когда сохранение записано (мс). По нему выбираем, чьи монеты новее — облака или устройства. */
+  savedAt: number;
   owned: string[];
   /** Надетые облики по категориям (plane, car, ball). */
   equip: Record<string, string>;
@@ -64,7 +68,7 @@ function loadSave(): SaveData {
     best: {}, coins: 0, sensitivity: 1, deadzone: 0.07,
     invertY: false, invertX: false, swapAxes: false,
     pointerSpeed: 1, invertPointerY: false, sound: true, haptics: true,
-    trackIndex: 0, hubIndex: 0, unlocked: ['sky'], owned: [], equip: {},
+    trackIndex: 0, hubIndex: 0, unlocked: ['sky'], owned: [], equip: {}, showFps: false, savedAt: 0,
   };
   try {
     const raw = localStorage.getItem(SAVE_KEY);
@@ -79,6 +83,17 @@ function loadSave(): SaveData {
     if (!Number.isFinite(out.deadzone)) out.deadzone = 0.07;
     if (!Array.isArray(out.owned)) out.owned = [];
     if (!out.equip || typeof out.equip !== 'object') out.equip = {};
+    // Старые общие усиления разошлись по магазинам отдельных игр.
+    const split: Record<string, string[]> = {
+      perk_time: ['race_time', 'hunt_time', 'maze_time'],
+      perk_life: ['blocks_life', 'lander_life'],
+    };
+    for (const [old, now] of Object.entries(split)) {
+      const i = out.owned.indexOf(old);
+      if (i < 0) continue;
+      out.owned.splice(i, 1);
+      for (const id of now) if (!out.owned.includes(id)) out.owned.push(id);
+    }
     // Инверсии и замена осей из настроек убраны: оси выставлены в коде.
     // Старые сохранения с включёнными галочками иначе остались бы «залипшими».
     out.invertX = out.invertY = out.swapAxes = out.invertPointerY = false;
@@ -101,7 +116,51 @@ export function applySettings(ctx: Pick<SceneContext, 'save' | 'input' | 'audio'
   audio.muted = !save.sound;
 }
 
+let lastCloudPush = 0;
+let cloudDirty = false;
+
+/** Отправить сохранение в облако Play Игр (не чаще раза в 10 секунд). */
+export function pushCloud(save: SaveData, force = false) {
+  const pg = window.PlayGamesNative;
+  if (!pg) return;
+  const now = Date.now();
+  if (!force && now - lastCloudPush < 10_000) { cloudDirty = true; return; }
+  if (force && !cloudDirty && now - lastCloudPush < 10_000) return;
+  lastCloudPush = now;
+  cloudDirty = false;
+  try {
+    // В облако идёт прогресс, а не настройки устройства.
+    const { best, coins, owned, equip, savedAt } = save;
+    pg.saveProgress(JSON.stringify({ best, coins, owned, equip, savedAt }));
+  } catch { /* сервис недоступен */ }
+}
+
 export function persist(save: SaveData) {
+  save.savedAt = Date.now();
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch { /* приватный режим */ }
+  pushCloud(save);
+}
+
+/**
+ * Слить облачное сохранение с локальным. Рекорды — максимум, покупки —
+ * объединение, монеты и экипировка — от того сохранения, что новее.
+ */
+export function mergeCloud(save: SaveData, json: string) {
+  let cloud: Partial<SaveData>;
+  try { cloud = JSON.parse(json); } catch { return; }
+  if (!cloud || typeof cloud !== 'object') return;
+  if (cloud.best && typeof cloud.best === 'object') {
+    for (const [k, v] of Object.entries(cloud.best)) {
+      if (Number.isFinite(v) && v > (save.best[k] ?? 0)) save.best[k] = v;
+    }
+  }
+  if (Array.isArray(cloud.owned)) {
+    for (const id of cloud.owned) if (typeof id === 'string' && !save.owned.includes(id)) save.owned.push(id);
+  }
+  if ((cloud.savedAt ?? 0) > save.savedAt) {
+    if (Number.isFinite(cloud.coins)) save.coins = cloud.coins as number;
+    if (cloud.equip && typeof cloud.equip === 'object') save.equip = { ...cloud.equip };
+  }
   try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch { /* приватный режим */ }
 }
 
@@ -143,6 +202,10 @@ export class Engine {
       go: (name, payload) => this.switchTo(name, payload),
     };
     applySettings(this.ctx);
+    // Облако Play Игр: принимаем сохранение, когда бы оно ни пришло, и сами
+    // просим его на старте (мост мог загрузить раньше, чем поднялась страница).
+    if (window.__spen) window.__spen.onCloudSave = (json) => mergeCloud(save, json);
+    try { window.PlayGamesNative?.requestProgress(); } catch { /* нет сервиса */ }
   }
 
   register(scene: Scene) { this.scenes.set(scene.name, scene); return this; }
@@ -172,6 +235,7 @@ export class Engine {
     this.running = false;
     this.current?.suspend?.(this.ctx);
     persist(this.ctx.save);
+    pushCloud(this.ctx.save, true);
   }
 
   /**
@@ -194,6 +258,7 @@ export class Engine {
     this.last = now;
     if (elapsed > 0.25) elapsed = 0.25; // вкладка была свёрнута
 
+    this.watchPerformance(elapsed);
     this.renderer.resizeIfNeeded();
     this.ctx.w = this.renderer.width;
     this.ctx.h = this.renderer.height;
@@ -217,6 +282,32 @@ export class Engine {
     this.overlay(elapsed);
     this.renderer.endFrame();
   };
+
+  private fpsAvg = 60;
+  private slowFor = 0;
+  private fastFor = 0;
+
+  /**
+   * Следим за длительностью кадра. Долго идём медленнее ~35 кадров/с —
+   * снижаем разрешение буфера (до половины); долго держим 55+ — возвращаем.
+   * Canvas2D на телефоне почти всегда упирается в заливку пикселей, так что
+   * это самый надёжный способ не дать сцене «повиснуть».
+   */
+  private watchPerformance(elapsed: number) {
+    if (elapsed <= 0 || elapsed >= 0.25) return;
+    this.fpsAvg += (1 / elapsed - this.fpsAvg) * 0.05;
+    const r = this.renderer;
+    if (this.fpsAvg < 35) { this.slowFor += elapsed; this.fastFor = 0; }
+    else if (this.fpsAvg > 55) { this.fastFor += elapsed; this.slowFor = 0; }
+    else { this.slowFor = 0; this.fastFor = 0; }
+    if (this.slowFor > 1.2 && r.quality > 0.5) {
+      r.quality = Math.max(0.5, r.quality - 0.17);
+      this.slowFor = 0;
+    } else if (this.fastFor > 12 && r.quality < 1) {
+      r.quality = Math.min(1, r.quality + 0.17);
+      this.fastFor = 0;
+    }
+  }
 
   private lostShown = 0;
   private wasLost = false;
@@ -242,6 +333,11 @@ export class Engine {
       r.roundRect(x, y, w, 50, 14, '#ff6b6b', true);
       r.text('S Pen отключился', x + w / 2, y + 17, 15, '#ffffff', 'center', 800);
       r.text('вставь перо в телефон — оно зарядится и подключится', x + w / 2, y + 36, 11, '#ffc9c9', 'center', 500);
+      r.restore();
+    }
+    if (this.ctx.save.showFps) {
+      r.ui();
+      r.label(`${Math.round(this.fpsAvg)} к/с · ${Math.round(r.quality * 100)}%`, r.width / 2, r.height - 10, 10, '#7dffb0', 'center');
       r.restore();
     }
     if (this.errorT > 0) {

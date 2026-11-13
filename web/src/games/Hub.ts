@@ -1,6 +1,7 @@
 import { Scene, SceneContext, persist } from '../core/Engine';
 import { drawGesture, drawHelpRow, HELP } from '../core/Gestures';
-import { clamp, damp, makeRng, TAU } from '../core/math';
+import { buyOrEquip, Item, itemsOf } from '../core/Shop';
+import { clamp, damp, lerp, makeRng, TAU } from '../core/math';
 
 type G = CanvasRenderingContext2D;
 
@@ -11,16 +12,18 @@ interface Card {
 }
 
 /**
- * HUB — карусель мини-игр.
+ * HUB — карусель мини-игр, под каждой — её магазин.
  *
- * Перо листает её как указатель: повёл вправо — карусель поехала, остановил
- * руку — доехала до ближайшей карточки. Раньше листание шло по наклону,
- * а он сам утекает к нулю: приходилось «дёргать» пером на каждую карточку.
- * Кнопка стилуса запускает выбранную игру.
+ * Перо листает карусель как указатель: повёл вправо — поехала, остановил
+ * руку — доехала до ближайшей карточки. Кнопка стилуса запускает игру.
  *
- * Пальцем — как в обычном меню: свайп листает, тап по карточке запускает
- * (по соседней — выбирает её). «?» открывает управление выбранной игры
- * в картинках.
+ * Магазин игры — «этажом ниже». Чтобы спуститься, перо нужно опустить вниз
+ * и ПОДЕРЖАТЬ полсекунды: короткий нырок при листании вбок туда не уводит.
+ * Обратно — так же, вверх. В магазине перо выбирает товар, кнопка покупает
+ * (купленное со слотом — надевает или снимает).
+ *
+ * Пальцем: свайп вбок листает, тап по карточке запускает, свайп вверх или
+ * тап по стрелке под карточкой открывает магазин, свайп вниз — закрывает.
  */
 export class Hub implements Scene {
   name = 'hub';
@@ -33,8 +36,6 @@ export class Hub implements Scene {
     { id: 'maze',   title: 'MARBLE MAZE',  color: '#ff9f6b', art: artMaze },
     { id: 'blocks', title: 'NEON BLOCKS',  color: '#ff7ab8', art: artBlocks },
     { id: 'lander', title: 'MOON COURIER', color: '#c9d6ff', art: artLander },
-    { id: 'shop',   title: 'МАГАЗИН',      color: '#ffd166', art: artShop },
-    { id: 'calibrate', title: 'НАСТРОЙКИ', color: '#8fa5d8', art: artSettings },
   ];
 
   private index = 0;
@@ -50,16 +51,32 @@ export class Hub implements Scene {
   private ctxRef: SceneContext | null = null;
   private stars: { x: number; y: number; z: number; tw: number }[] = [];
 
-  // свайп пальцем
+  // магазин выбранной игры
+  private shopOpen = false;
+  private shopK = 0;
+  private items: Item[] = [];
+  private itemIndex = 0;
+  private itemPos = 0;
+  /** Виртуальный вертикальный «рычаг»: куда и насколько опущено перо. */
+  private vLever = 0;
+  private holdT = 0;
+  private shake = 0;
+  private flash = 0;
+
+  // палец
   private dragging = false;
-  private dragX0 = 0; private dragScroll0 = 0; private dragMoved = 0;
+  private dragX0 = 0; private dragY0 = 0; private dragScroll0 = 0; private dragMoved = 0;
   private dragLastX = 0; private dragVel = 0; private dragLastT = 0;
+  private dragAxis: '' | 'x' | 'y' = '';
+
+  private static readonly HOLD = 0.5;
 
   private onEvent = (kind: string) => {
     if (!this.active || this.pendingLaunch) return;
     // Отпускание кнопки, зажатой ещё в игре, запуском не считается.
     if (kind !== 'button_tap' || this.sinceEnter < 0.3) return;
     if (this.helpOpen) this.helpOpen = false;
+    else if (this.shopOpen) this.buy();
     else this.launch();
   };
 
@@ -73,15 +90,18 @@ export class Hub implements Scene {
     const now = performance.now();
     if (kind === 'down') {
       this.dragging = true;
-      this.dragX0 = this.dragLastX = x; this.dragScroll0 = this.scroll;
-      this.dragMoved = 0; this.dragVel = 0; this.dragLastT = now;
+      this.dragX0 = this.dragLastX = x; this.dragY0 = y; this.dragScroll0 = this.scroll;
+      this.dragMoved = 0; this.dragVel = 0; this.dragLastT = now; this.dragAxis = '';
       return;
     }
     if (!this.dragging) return;
+    const dxp = (x - this.dragX0) * ctx.w, dyp = (y - this.dragY0) * ctx.h;
     if (kind === 'move') {
-      this.dragMoved = Math.max(this.dragMoved, Math.abs(x - this.dragX0) * ctx.w);
-      if (this.dragMoved > 8 && !this.helpOpen) {
-        this.scroll = clamp(this.dragScroll0 - ((x - this.dragX0) * ctx.w) / step, -0.4, this.cards.length - 0.6);
+      this.dragMoved = Math.max(this.dragMoved, Math.hypot(dxp, dyp));
+      // Ось жеста выбирается один раз: свайп вбок не должен открывать магазин.
+      if (!this.dragAxis && this.dragMoved > 10) this.dragAxis = Math.abs(dxp) > Math.abs(dyp) ? 'x' : 'y';
+      if (this.dragAxis === 'x' && !this.helpOpen && !this.shopOpen) {
+        this.scroll = clamp(this.dragScroll0 - dxp / step, -0.4, this.cards.length - 0.6);
         this.idle = 0;
       }
       const dtm = Math.max(1, now - this.dragLastT);
@@ -91,19 +111,37 @@ export class Hub implements Scene {
     }
     // up
     this.dragging = false;
-    if (this.dragMoved <= 8) {
+    const px = x * ctx.w, py = y * ctx.h;
+    if (this.dragMoved <= 10) {
       // Это был тап.
-      const px = x * ctx.w, py = y * ctx.h;
       if (this.helpOpen) { this.helpOpen = false; return; }
-      if (px < 60 && py < 60) { this.helpOpen = true; ctx.audio.tick(); return; }
+      if (px < 54 && py < 58) { if (this.shopOpen) this.setShop(false); else ctx.go('title'); return; }
+      if (px < 100 && py < 58) { this.helpOpen = true; ctx.audio.tick(); return; }
+      if (px > ctx.w - 110 && py < 58) { this.setShop(!this.shopOpen); return; }
+      if (this.shopOpen) {
+        const g = this.shopGeo(ctx);
+        if (py < g.top - 8) { this.setShop(false); return; }
+        const i = Math.floor((px - g.x0) / (g.cw + g.gap));
+        if (i < 0 || i >= this.items.length) return;
+        if (i === this.itemIndex) this.buy();
+        else { this.itemIndex = i; this.itemPos = i; ctx.audio.tick(); }
+        return;
+      }
+      const { cyy, ch } = this.frame(ctx);
+      // стрелка-ярлык магазина под карточкой
+      if (Math.abs(px - ctx.w / 2) < 60 && py > cyy + ch / 2 + 2 && py < cyy + ch / 2 + 46) { this.setShop(true); return; }
       const d = (px - ctx.w / 2) / step;
       const target = Math.round(this.offset + d);
       const local = (px - ctx.w / 2) - (target - this.offset) * step;
       if (target === this.index && Math.abs(local) < cw / 2) this.launch();
       else this.select(clamp(target, 0, this.cards.length - 1), ctx);
       this.scroll = this.index;
-    } else {
-      // Свайп: быстрый бросок перелистывает на карточку дальше.
+    } else if (this.dragAxis === 'y') {
+      // вертикальный свайп: вверх — в магазин, вниз — обратно
+      if (dyp < -40 && !this.shopOpen) this.setShop(true);
+      else if (dyp > 40 && this.shopOpen) this.setShop(false);
+    } else if (!this.shopOpen) {
+      // Свайп вбок: быстрый бросок перелистывает на карточку дальше.
       const fling = clamp(-this.dragVel * 0.35, -1.2, 1.2);
       this.select(clamp(Math.round(this.scroll + fling), 0, this.cards.length - 1), ctx);
       this.scroll = this.index;
@@ -115,7 +153,7 @@ export class Hub implements Scene {
    *  иначе кнопка стилуса в игре запускала бы карточку из меню. */
   private active = false;
 
-  enter(ctx: SceneContext) {
+  enter(ctx: SceneContext, payload?: unknown) {
     this.ctxRef = ctx;
     this.active = true;
     this.sinceEnter = 0;
@@ -125,13 +163,17 @@ export class Hub implements Scene {
     this.dragging = false;
     this.index = clamp(ctx.save.hubIndex ?? 0, 0, this.cards.length - 1);
     this.scroll = this.offset = this.index;
+    this.shopOpen = false; this.shopK = 0; this.vLever = 0; this.holdT = 0;
+    this.items = itemsOf(this.cards[this.index].id);
     if (!this.bound) {
       ctx.input.onEvent(this.onEvent);
       ctx.input.onTap(this.onTap);
       ctx.input.onPointer(this.onPointer);
       ctx.input.onBack(() => {
-        if (!this.active || !this.helpOpen) return false;
-        this.helpOpen = false;
+        if (!this.active) return false;
+        if (this.helpOpen) this.helpOpen = false;
+        else if (this.shopOpen) this.setShop(false);
+        else this.ctxRef?.go('title');
         return true;
       });
       this.bound = true;
@@ -142,9 +184,11 @@ export class Hub implements Scene {
     }
     ctx.input.calibrate();
     ctx.input.consumeNav();
+    // С главного экрана кнопка «магазин» ведёт сразу на нижний этаж.
+    if (payload === 'shop') this.setShop(true);
   }
 
-  exit() { this.active = false; }
+  exit(ctx: SceneContext) { this.active = false; persist(ctx.save); }
 
   private layout(ctx: SceneContext) {
     const cw = Math.min(250, ctx.w * 0.42);
@@ -152,10 +196,53 @@ export class Hub implements Scene {
     return { cw, ch, step: cw * 0.86 };
   }
 
+  /** Где сейчас стоит карусель с учётом выезда магазина. */
+  private frame(ctx: SceneContext) {
+    const { cw, ch } = this.layout(ctx);
+    const k = this.shopK;
+    const scale = lerp(1, 0.5, k);
+    return { cyy: lerp(ctx.h * 0.5, 30 + ch * 0.25, k), ch: ch * scale, cw: cw * scale, scale };
+  }
+
+  private shopGeo(ctx: SceneContext) {
+    const n = Math.max(1, this.items.length);
+    const gap = 8;
+    const { ch } = this.layout(ctx);
+    const top = 30 + ch * 0.5 + 34;
+    const cw = Math.min(180, (ctx.w - 28 - gap * (n - 1)) / n);
+    const chh = Math.min(ctx.h - top - 12, 210);
+    return { top, gap, cw, chh, x0: (ctx.w - (cw * n + gap * (n - 1))) / 2 };
+  }
+
+  private setShop(open: boolean) {
+    const ctx = this.ctxRef;
+    if (!ctx || open === this.shopOpen) return;
+    this.items = itemsOf(this.cards[this.index].id);
+    if (open && !this.items.length) return;
+    this.shopOpen = open;
+    this.vLever = 0; this.holdT = 0;
+    this.itemIndex = 0; this.itemPos = 0;
+    this.scroll = this.index;
+    ctx.audio.pickup();
+    ctx.input.vibrate(14);
+  }
+
+  private buy() {
+    const ctx = this.ctxRef;
+    const it = this.items[this.itemIndex];
+    if (!ctx || !it) return;
+    const res = buyOrEquip(ctx.save, it);
+    if (res === 'poor') { this.shake = 0.35; ctx.audio.fail(); ctx.input.vibrate(40); return; }
+    if (res === 'bought') { this.flash = 0.5; ctx.audio.win(); ctx.input.vibrate(25); }
+    else if (res === 'equipped') ctx.audio.tick();
+    persist(ctx.save);
+  }
+
   private select(i: number, ctx: SceneContext) {
     if (i === this.index) return;
     this.index = i;
     ctx.save.hubIndex = i;
+    this.items = itemsOf(this.cards[i].id);
     ctx.audio.tick();
     ctx.input.vibrate(8);
   }
@@ -175,6 +262,9 @@ export class Hub implements Scene {
     this.ctxRef = ctx;
     this.t += dt;
     this.sinceEnter += dt;
+    this.shake = Math.max(0, this.shake - dt);
+    this.flash = Math.max(0, this.flash - dt);
+    this.shopK = damp(this.shopK, this.shopOpen ? 1 : 0, 0.07, dt);
 
     if (this.pendingLaunch) {
       this.launching -= dt;
@@ -188,17 +278,28 @@ export class Hub implements Scene {
       return;
     }
 
-    // Перо ведёт карусель напрямую; замерло — карусель доезжает до карточки.
     const d = ctx.input.consumeNav();
     if (!this.dragging && !this.helpOpen) {
-      if (Math.abs(d.dx) > 0.0006) {
-        this.scroll = clamp(this.scroll + d.dx * 7, -0.4, this.cards.length - 0.6);
-        this.idle = 0;
+      // Вертикаль: рычаг копит смещение пера и медленно отпускает его.
+      this.vLever = clamp(this.vLever + d.dy * 5, -1, 1) * Math.exp(-0.7 * dt);
+      const want = this.shopOpen ? this.vLever < -0.5 : this.vLever > 0.5 && this.items.length > 0;
+      this.holdT = want ? this.holdT + dt : Math.max(0, this.holdT - dt * 3);
+      if (this.holdT >= Hub.HOLD) this.setShop(!this.shopOpen);
+
+      const moving = Math.abs(d.dx) > 0.0006;
+      if (this.shopOpen) {
+        // в магазине перо выбирает товар
+        if (moving) { this.itemPos = clamp(this.itemPos + d.dx * 9, 0, this.items.length - 1); this.idle = 0; }
+        else { this.idle += dt; if (this.idle > 0.16) this.itemPos = damp(this.itemPos, Math.round(this.itemPos), 0.08, dt); }
+        const i = Math.round(this.itemPos);
+        if (i !== this.itemIndex) { this.itemIndex = i; ctx.audio.tick(); }
       } else {
-        this.idle += dt;
+        // Перо ведёт карусель напрямую; замерло — карусель доезжает до карточки.
+        if (moving) { this.scroll = clamp(this.scroll + d.dx * 7, -0.4, this.cards.length - 0.6); this.idle = 0; }
+        else this.idle += dt;
+        this.select(clamp(Math.round(this.scroll), 0, this.cards.length - 1), ctx);
+        if (this.idle > 0.16) this.scroll = damp(this.scroll, this.index, 0.06, dt);
       }
-      this.select(clamp(Math.round(this.scroll), 0, this.cards.length - 1), ctx);
-      if (this.idle > 0.16) this.scroll = damp(this.scroll, this.index, 0.06, dt);
     }
 
     this.offset = damp(this.offset, this.scroll, 0.045, dt);
@@ -211,6 +312,7 @@ export class Hub implements Scene {
     const g = r.ctx;
     const w = ctx.w, h = ctx.h;
     const sel = this.cards[this.index];
+    const k = this.shopK;
 
     r.gradient([[0, '#070a1c'], [0.6, '#0c1230'], [1, '#141038']]);
     r.ui();
@@ -218,9 +320,10 @@ export class Hub implements Scene {
     r.glow(w / 2, h * 0.52, Math.max(w, h) * 0.55, sel.color, 0.1);
     for (const s of this.stars) {
       const sx = ((s.x * w - this.offset * 22 * s.z) % w + w) % w;
+      const sy = ((s.y * h - k * 60 * s.z) % h + h) % h;
       g.globalAlpha = (0.25 + 0.55 * s.z) * (0.7 + 0.3 * Math.sin(this.t * 1.7 + s.tw));
       g.fillStyle = '#cfe0ff';
-      g.fillRect(sx, s.y * h, 1 + s.z, 1 + s.z);
+      g.fillRect(sx, sy, 1 + s.z, 1 + s.z);
     }
     g.globalAlpha = 1;
     r.restore();
@@ -229,7 +332,8 @@ export class Hub implements Scene {
     g.translate(-w / 2, -h / 2);
 
     const { cw, ch, step } = this.layout(ctx);
-    const cyy = h * 0.53;
+    const fr = this.frame(ctx);
+    const cyy = fr.cyy;
 
     // Рисуем от дальних к ближней, чтобы выбранная карточка была сверху.
     const order = this.cards.map((_, i) => i)
@@ -238,13 +342,14 @@ export class Hub implements Scene {
       const c = this.cards[i];
       const d = i - this.offset;
       if (Math.abs(d) > 2.6) continue;
-      const x = w / 2 + d * step;
-      const scale = clamp(1 - Math.abs(d) * 0.2, 0.5, 1);
-      const alpha = clamp(1 - Math.abs(d) * 0.45, 0.1, 1);
+      const x = w / 2 + d * step * fr.scale;
+      const scale = clamp(1 - Math.abs(d) * 0.2, 0.5, 1) * fr.scale;
       const focus = clamp(1 - Math.abs(d), 0, 1);
+      // в магазине соседние карточки гаснут: выбор игры на это время закрыт
+      const alpha = clamp(1 - Math.abs(d) * 0.45, 0.1, 1) * lerp(1, focus * 0.9 + 0.1, k);
 
       g.save();
-      g.translate(x, cyy + Math.abs(d) * 6);
+      g.translate(x, cyy + Math.abs(d) * 6 * (1 - k));
       g.scale(scale, scale);
       g.globalAlpha = alpha;
 
@@ -281,60 +386,174 @@ export class Hub implements Scene {
       g.restore();
     }
     g.globalAlpha = 1;
+
+    // ---- ярлык магазина под карточкой: стрелка, монета, кольцо удержания ------
+    {
+      const ay = cyy + fr.ch / 2 + 22;
+      const hold = clamp(this.holdT / Hub.HOLD, 0, 1);
+      const bob = Math.sin(this.t * 4) * 2.5 * (this.shopOpen ? -1 : 1);
+      g.globalAlpha = this.items.length ? 1 : 0.25;
+      r.roundRect(w / 2 - 38, ay - 14, 76, 28, 14, 'rgba(14,20,46,0.9)');
+      g.strokeStyle = sel.color; g.lineWidth = 1.5; g.globalAlpha *= 0.6; g.stroke(); g.globalAlpha /= 0.6;
+      // стрелка
+      const dir = lerp(1, -1, k);
+      g.strokeStyle = '#ffffff'; g.lineWidth = 2.6; g.lineCap = 'round'; g.lineJoin = 'round';
+      g.beginPath();
+      g.moveTo(w / 2 - 22, ay - 4 * dir + bob); g.lineTo(w / 2 - 14, ay + 4 * dir + bob); g.lineTo(w / 2 - 6, ay - 4 * dir + bob);
+      g.stroke();
+      g.lineCap = 'butt';
+      // монета
+      r.circle(w / 2 + 14, ay, 8, '#ffd166');
+      r.ring(w / 2 + 14, ay, 5, '#b8861e', 1.5);
+      if (hold > 0.02) {
+        g.strokeStyle = '#ffd166'; g.lineWidth = 3;
+        g.beginPath(); g.arc(w / 2 + 14, ay, 12, -Math.PI / 2, -Math.PI / 2 + TAU * hold); g.stroke();
+      }
+      g.globalAlpha = 1;
+    }
+
+    // ---- магазин: ряд товаров выезжает снизу --------------------------------------
+    if (k > 0.01) this.drawShop(ctx, k);
     r.restore();
 
     // ---- UI ----------------------------------------------------------------
     r.ui();
-    r.text('S PEN ARCADE', w / 2, 32, 22, '#ffffff', 'center', 800);
-
-    // «?» — управление выбранной игры
-    r.panel(14, 14, 34, 34, 17, 0.5);
-    r.text('?', 31, 32, 17, '#cfe0ff', 'center', 800);
-
-    // монеты
-    const coins = `${ctx.save.coins}`;
-    const cwid = r.textWidth(coins, 13, 700) + 34;
-    r.panel(w - cwid - 14, 18, cwid, 26, 13, 0.5);
-    r.circle(w - cwid - 14 + 14, 31, 6, '#ffd166');
-    r.text(coins, w - 24, 31.5, 13, '#ffd166', 'right', 700);
-
+    g.globalAlpha = 1 - k;
+    r.text('ВЫБЕРИ ИГРУ', w / 2, 32, 16, '#cfe0ff', 'center', 800);
     // точки-индикатор
     const dots = this.cards.length;
-    const dy = Math.min(h - 16, cyy + ch / 2 + 24);
+    const dy = Math.min(h - 14, h * 0.5 + ch / 2 + 50);
     for (let i = 0; i < dots; i++) {
       const on = i === this.index;
       r.circle(w / 2 + (i - (dots - 1) / 2) * 14, dy, on ? 4 : 2.5,
         on ? sel.color : 'rgba(170,190,235,0.35)');
     }
+    g.globalAlpha = 1;
+
+    r.panel(14, 14, 34, 34, 17, 0.5);
+    r.text('‹', 30, 30, 22, '#cfe0ff', 'center', 700);
+    r.panel(56, 14, 34, 34, 17, 0.5);
+    r.text('?', 73, 32, 17, '#cfe0ff', 'center', 800);
+
+    // монеты
+    const coins = `${ctx.save.coins}`;
+    const cwid = r.textWidth(coins, 13, 700) + 34;
+    const sx = this.shake > 0 ? Math.sin(this.t * 60) * 5 * (this.shake / 0.35) : 0;
+    r.panel(w - cwid - 14 + sx, 18, cwid, 26, 13, 0.5);
+    r.circle(w - cwid - 14 + 14 + sx, 31, 6, '#ffd166');
+    r.text(coins, w - 24 + sx, 31.5, 13, this.shake > 0 ? '#ff8080' : '#ffd166', 'right', 700);
     r.vignette(0.45);
 
     if (this.helpOpen) this.drawHelp(ctx, sel);
     r.restore();
   }
 
+  private drawShop(ctx: SceneContext, k: number) {
+    const { r } = ctx;
+    const g = r.ctx;
+    const geo = this.shopGeo(ctx);
+    const slide = (1 - k) * (ctx.h - geo.top + 20);
+    this.items.forEach((it, i) => {
+      const x = geo.x0 + i * (geo.cw + geo.gap), y = geo.top + slide;
+      const cw = geo.cw, chh = geo.chh;
+      const sel = i === this.itemIndex;
+      const owned = ctx.save.owned.includes(it.id);
+      const worn = !!it.slot && ctx.save.equip[it.slot] === it.id;
+
+      g.globalAlpha = k;
+      if (sel) r.glow(x + cw / 2, y + chh / 2, cw * 0.9, it.color, 0.22 + this.flash * 0.6);
+      r.roundRect(x, y, cw, chh, 14, sel ? '#1a2145' : '#12172f');
+      g.globalAlpha = k * (sel ? 1 : 0.3);
+      g.lineWidth = sel ? 2.5 : 2;
+      r.roundRect(x, y, cw, chh, 14, it.color, true);
+      g.globalAlpha = k;
+
+      const is = Math.min(cw * 0.2, chh * 0.16);
+      drawItemIcon(ctx, it, x + cw / 2, y + chh * 0.27, is);
+      r.text(it.title, x + cw / 2, y + chh * 0.52, Math.min(13.5, cw * 0.095), '#ffffff', 'center', 700);
+      r.text(it.note, x + cw / 2, y + chh * 0.52 + 16, Math.min(9.5, cw * 0.066), '#9db0d6', 'center', 500);
+
+      // плашка внизу карточки: цена либо состояние
+      const pw = cw * 0.74, ph = Math.min(24, chh * 0.15);
+      const px = x + (cw - pw) / 2, py = y + chh - ph - 10;
+      if (!owned) {
+        const can = ctx.save.coins >= it.price;
+        r.roundRect(px, py, pw, ph, ph / 2, can ? '#ffd166' : 'rgba(255,255,255,0.1)');
+        r.text(`${it.price}`, x + cw / 2 + 6, py + ph / 2 + 0.5, 12.5, can ? '#231a04' : '#8fa3cc', 'center', 800);
+        r.circle(x + cw / 2 - r.textWidth(`${it.price}`, 12.5, 800) / 2 - 4, py + ph / 2, 4, can ? '#231a04' : '#8fa3cc');
+      } else {
+        const on = worn || !it.slot;
+        const label = it.slot ? (worn ? 'надето' : 'надеть') : 'куплено';
+        r.roundRect(px, py, pw, ph, ph / 2, on ? 'rgba(53,201,138,0.22)' : 'rgba(255,255,255,0.1)');
+        r.text(label, x + cw / 2, py + ph / 2 + 0.5, 11.5, on ? '#7dffb0' : '#cfe0ff', 'center', 700);
+      }
+    });
+    g.globalAlpha = 1;
+  }
+
   private drawHelp(ctx: SceneContext, sel: Card) {
     const { r } = ctx;
     const w = ctx.w, h = ctx.h;
     r.roundRect(0, 0, w, h, 0, 'rgba(5,7,16,0.8)');
-    const help = HELP[sel.id];
-    const pw = Math.min(w - 32, 440), ph = Math.min(h - 24, 250);
+    const pw = Math.min(w - 32, 470), ph = Math.min(h - 24, 300);
     const px = (w - pw) / 2, py = (h - ph) / 2;
     r.panel(px, py, pw, ph, 20, 0.95);
     r.roundRect(px, py, pw, ph, 20, sel.color, true);
-    r.text(sel.title, w / 2, py + 30, 16, sel.color, 'center', 800);
-    if (help) {
-      drawHelpRow(r, help, w / 2, py + ph / 2 - 6, this.t, Math.min(120, (pw - 30) / help.rows.length), 62);
-    } else {
-      // Меню, магазин, настройки: перо листает, кнопка выбирает.
-      const cy = py + ph / 2 - 6;
-      const items: ['moveX' | 'press', string][] = [['moveX', 'листать'], ['press', 'выбрать']];
+    if (this.shopOpen) {
+      // справка по магазину: перо выбирает, кнопка покупает, вверх — назад
+      r.text('МАГАЗИН', w / 2, py + 30, 16, sel.color, 'center', 800);
+      const items: ['moveX' | 'press' | 'moveY', string][] = [['moveX', 'выбрать'], ['press', 'купить · надеть'], ['moveY', 'держи вверх — назад']];
       items.forEach(([gk, label], i) => {
-        const x = w / 2 + (i - 0.5) * 130;
-        r.roundRect(x - 40, cy - 40, 80, 80, 12, 'rgba(255,255,255,0.06)');
-        drawGesture(r, gk, x, cy, 62, sel.color, this.t + i);
-        r.text(label, x, cy + 54, 12, '#d5e1fb', 'center', 600);
+        const x = w / 2 + (i - 1) * Math.min(140, (pw - 30) / 3);
+        r.roundRect(x - 42, py + ph / 2 - 52, 84, 84, 14, 'rgba(255,255,255,0.06)');
+        drawGesture(r, gk, x, py + ph / 2 - 10, 62, sel.color, this.t + i);
+        r.text(label, x, py + ph / 2 + 48, 11.5, '#d5e1fb', 'center', 600);
       });
+      return;
     }
+    r.text(sel.title, w / 2, py + 30, 16, sel.color, 'center', 800);
+    const help = HELP[sel.id];
+    if (help) drawHelpRow(r, help, w / 2, py + ph * 0.42, this.t, Math.min(130, (pw - 30) / help.rows.length), 62);
+    // общие жесты меню — мелкой строкой внизу
+    const row: ['moveX' | 'press' | 'moveY', string][] = [['moveX', 'листать'], ['press', 'играть'], ['moveY', 'держи вниз — магазин']];
+    row.forEach(([gk, label], i) => {
+      const x = w / 2 + (i - 1) * Math.min(150, (pw - 20) / 3);
+      drawGesture(r, gk, x - 46, py + ph - 34, 30, '#9db0d6', this.t + i);
+      r.text(label, x - 26, py + ph - 33, 10.5, '#9db0d6', 'left', 600);
+    });
+  }
+}
+
+/** Значок товара: облик рисуется предметом, усиление — символом в кольце. */
+function drawItemIcon(ctx: SceneContext, it: Item, x: number, y: number, s: number) {
+  const { r } = ctx;
+  const g = r.ctx;
+  const col = it.color;
+  r.glow(x, y, s * 1.5, col, 0.3);
+  if (it.slot === 'plane') {
+    g.fillStyle = col;
+    g.beginPath(); g.moveTo(x + s, y); g.lineTo(x - s * 0.7, y - s * 0.55); g.lineTo(x - s * 0.35, y); g.lineTo(x - s * 0.7, y + s * 0.55); g.closePath(); g.fill();
+  } else if (it.slot === 'car') {
+    r.roundRect(x - s * 0.95, y - s * 0.5, s * 1.9, s, s * 0.25, col);
+    r.roundRect(x - s * 0.2, y - s * 0.36, s * 0.6, s * 0.72, s * 0.14, '#101a30');
+  } else if (it.slot === 'ball') {
+    const grad = g.createRadialGradient(x - s * 0.3, y - s * 0.3, s * 0.1, x, y, s * 0.8);
+    grad.addColorStop(0, '#ffffff'); grad.addColorStop(0.4, col); grad.addColorStop(1, 'rgba(0,0,0,0.55)');
+    r.circle(x, y, s * 0.8, col);
+    g.fillStyle = grad; g.beginPath(); g.arc(x, y, s * 0.8, 0, TAU); g.fill();
+  } else if (it.slot === 'weapon') {
+    // ружьё в профиль: приклад, ствольная коробка, ствол(ы)
+    g.fillStyle = '#6b4a30';
+    g.beginPath(); g.moveTo(x - s * 1.2, y + s * 0.1); g.lineTo(x - s * 0.4, y - s * 0.15); g.lineTo(x - s * 0.4, y + s * 0.25); g.lineTo(x - s * 1.2, y + s * 0.6); g.fill();
+    g.fillStyle = '#2a2f40';
+    g.fillRect(x - s * 0.4, y - s * 0.2, s * 0.7, s * 0.42);
+    g.fillStyle = col;
+    const barrels = it.id === 'gun_double' ? 2 : 1;
+    for (let b = 0; b < barrels; b++) g.fillRect(x + s * 0.3, y - s * 0.2 + b * s * 0.2, it.id === 'gun_rifle' ? s * 1.15 : s * 0.9, s * 0.15);
+    if (it.id === 'gun_smg') g.fillRect(x - s * 0.05, y + s * 0.2, s * 0.22, s * 0.5);
+  } else {
+    r.ring(x, y, s * 0.9, col, 2.5);
+    r.text(it.symbol, x, y + 1, it.symbol.length > 1 ? s * 0.62 : s, col, 'center', 800);
   }
 }
 
@@ -532,30 +751,3 @@ function artLander(g: G, w: number, h: number, t: number, color: string) {
   g.restore();
 }
 
-function artShop(g: G, w: number, h: number, t: number, color: string) {
-  for (let i = 0; i < 3; i++) {
-    const x = (i - 1) * w * 0.2, y = h * 0.1 - i * h * 0.12 + Math.sin(t * 2 + i) * 3;
-    g.fillStyle = '#b8861e';
-    g.beginPath(); g.ellipse(x, y + 4, w * 0.085, w * 0.03, 0, 0, TAU); g.fill();
-    g.fillStyle = color;
-    g.beginPath(); g.ellipse(x, y, w * 0.085, w * 0.03, 0, 0, TAU); g.fill();
-    g.fillStyle = '#fff3c4';
-    g.beginPath(); g.ellipse(x - w * 0.02, y - 1, w * 0.03, w * 0.008, 0, 0, TAU); g.fill();
-  }
-}
-
-function artSettings(g: G, w: number, h: number, t: number, color: string) {
-  g.lineCap = 'round';
-  for (let i = 0; i < 3; i++) {
-    const y = (i - 1) * h * 0.24;
-    g.strokeStyle = 'rgba(160,180,225,0.3)';
-    g.lineWidth = 4;
-    g.beginPath(); g.moveTo(-w * 0.28, y); g.lineTo(w * 0.28, y); g.stroke();
-    const k = Math.sin(t * (0.8 + i * 0.3) + i * 2) * 0.5 + 0.5;
-    g.strokeStyle = color;
-    g.beginPath(); g.moveTo(-w * 0.28, y); g.lineTo(-w * 0.28 + k * w * 0.56, y); g.stroke();
-    g.fillStyle = '#ffffff';
-    g.beginPath(); g.arc(-w * 0.28 + k * w * 0.56, y, 6, 0, TAU); g.fill();
-  }
-  g.lineCap = 'butt';
-}

@@ -141,6 +141,7 @@ export class Shell {
     this.newRecord = score > best && score > 0;
     if (this.newRecord) ctx.save.best[this.sceneName] = score;
     if (this.newRecord || info.win) ctx.audio.win();
+    if (score > 0) ctx.input.submitScore(this.sceneName, score);
     persist(ctx.save);
   }
 
@@ -201,7 +202,7 @@ export class Shell {
 
       const hints = this.firstCountdown;
       const cx = w / 2;
-      const cy = hints ? h * 0.36 : h / 2;
+      const cy = hints ? h * 0.33 : h / 2;
 
       r.glow(cx, cy, 120, this.info.color, 0.25);
       g.strokeStyle = 'rgba(255,255,255,0.12)';
@@ -218,12 +219,13 @@ export class Shell {
 
       if (hints && this.info.rows.length) {
         // Шпаргалка картинками: жест пером и одно слово, без абзацев текста.
-        const pw = Math.min(w - 40, this.info.rows.length * 96 + 40);
-        const ph = 96;
+        const cell = Math.min(118, (w - 40) / this.info.rows.length);
+        const pw = Math.min(w - 24, this.info.rows.length * cell + 28);
+        const ph = 118;
         const px = cx - pw / 2;
-        const py = Math.min(h - ph - 12, cy + 70);
-        r.panel(px, py, pw, ph, 14, 0.72);
-        drawHelpRow(r, this.info, cx, py + 36, this.t, 96, 40);
+        const py = Math.min(h - ph - 10, cy + 66);
+        r.panel(px, py, pw, ph, 16, 0.78);
+        drawHelpRow(r, this.info, cx, py + 46, this.t, cell, 54);
       }
       r.restore();
       return;

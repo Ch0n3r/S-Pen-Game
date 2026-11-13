@@ -82,7 +82,7 @@ export class NeonBlocks implements Scene {
   private restart() {
     const ctx = this.ctxRef!;
     this.rng = makeRng((Date.now() & 0xffff) | 9);
-    this.lives = owns(ctx.save, 'perk_life') ? 4 : 3; this.level = 1; this.score = 0; this.combo = 0;
+    this.lives = owns(ctx.save, 'blocks_life') ? 4 : 3; this.level = 1; this.score = 0; this.combo = 0;
     this.over = false; this.overT = 0; this.note = null;
     this.paddle.reset(ctx.w / 2, 0);
     this.paddleVel = 0; this.boost = 0;
@@ -154,7 +154,8 @@ export class NeonBlocks implements Scene {
     // --- ракетка -------------------------------------------------------------
     this.wideT = Math.max(0, this.wideT - dt);
     this.slowT = Math.max(0, this.slowT - dt);
-    this.paddleW = damp(this.paddleW, this.wideT > 0 ? 150 : 96, 0.08, dt);
+    const wideBase = owns(ctx.save, 'blocks_wide');
+    this.paddleW = damp(this.paddleW, this.wideT > 0 ? (wideBase ? 178 : 150) : (wideBase ? 120 : 96), 0.08, dt);
     const half = this.paddleW / 2;
     const d = ctx.input.consumeDelta();
     const prevPx = this.paddle.x;
@@ -240,7 +241,9 @@ export class NeonBlocks implements Scene {
           const penX = Math.min(Math.abs(b.x - x0), Math.abs(b.x - x1));
           const penY = Math.min(Math.abs(b.y - y0), Math.abs(b.y - y1));
           const inside = dx === 0 && dy === 0;
-          if (inside ? penX < penY : Math.abs(dx) > Math.abs(dy)) {
+          // Огненный шар из магазина прошивает блок, который и так рассыпался бы.
+          if (k.hp <= 1 && owns(ctx.save, 'blocks_fire')) { /* летит дальше */ }
+          else if (inside ? penX < penY : Math.abs(dx) > Math.abs(dy)) {
             b.vx = (b.x < (x0 + x1) / 2 ? -1 : 1) * Math.abs(b.vx);
           } else {
             b.vy = (b.y < (y0 + y1) / 2 ? -1 : 1) * Math.abs(b.vy);

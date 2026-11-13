@@ -12,8 +12,8 @@ android {
         // S Pen Remote SDK требует Android 10+ (Note10 и новее)
         minSdk = 29
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.9.0"
     }
 
     // Подпись для Play: ключ приходит из переменных окружения (секреты CI).
@@ -49,6 +49,9 @@ dependencies {
     implementation("androidx.activity:activity:1.9.2")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
+
+    // Google Play Игры: таблицы лидеров и сохранённые игры (облачный прогресс).
+    implementation("com.google.android.gms:play-services-games-v2:20.1.2")
 
     // Samsung Pen Remote SDK v1.0.1 — лежит в app/libs/ и коммитится вместе
     // с проектом: Samsung не публикует его в Maven, только ZIP-архивом с сайта.

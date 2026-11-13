@@ -53,7 +53,6 @@ export class TiltRacer implements Scene {
   private mapScale = 1;
   /** Видимые участки трассы за кадр: пары [от; до] индексов. */
   private runs: number[] = [];
-  private grass: CanvasPattern | null = null;
   private bounds = { minX: 0, minY: 0, maxX: 1, maxY: 1 };
 
   private x = 0; private y = 0;
@@ -147,7 +146,6 @@ export class TiltRacer implements Scene {
     this.noise = makeNoise1D(this.preset.seed);
     this.rng = makeRng(this.preset.seed);
     this.buildTrack();
-    if (!this.grass) this.grass = this.makeGrass(ctx);
 
     const p = this.track[0];
     this.x = p.x; this.y = p.y;
@@ -160,27 +158,11 @@ export class TiltRacer implements Scene {
     this.skidHead = 0; this.skidCount = 0;
     this.steer = 0; this.pedal = 0;
     this.time = 0; this.score = 0; this.combo = 0; this.finished = false;
-    this.timeLeft = owns(ctx.save, 'perk_time') ? 50 : 40;
+    this.timeLeft = owns(ctx.save, 'race_time') ? 50 : 40;
     ctx.r.camZoom = 0.8;
     ctx.r.camRot = -(this.heading + Math.PI / 2);
     this.placeCamera(ctx, 1);
     this.shell.begin(ctx);
-  }
-
-  /** Мелкая фактура травы: без неё на обочине не чувствуется движение. */
-  private makeGrass(ctx: SceneContext): CanvasPattern | null {
-    const c = document.createElement('canvas');
-    c.width = c.height = 128;
-    const g = c.getContext('2d')!;
-    g.fillStyle = '#12301a';
-    g.fillRect(0, 0, 128, 128);
-    const rng = makeRng(5);
-    for (let i = 0; i < 260; i++) {
-      const s = 2 + rng() * 5;
-      g.fillStyle = rng() < 0.5 ? 'rgba(40,96,48,0.55)' : 'rgba(8,26,14,0.5)';
-      g.fillRect(rng() * 128, rng() * 128, s, s * 0.6);
-    }
-    return ctx.r.ctx.createPattern(c, 'repeat');
   }
 
   /**
@@ -362,8 +344,10 @@ export class TiltRacer implements Scene {
 
     // --- тяга ----------------------------------------------------------------
     const cs = Math.cos(this.heading), sn = Math.sin(this.heading);
-    this.vx += cs * throttle * TiltRacer.ENGINE * dt;
-    this.vy += sn * throttle * TiltRacer.ENGINE * dt;
+    const turbo = owns(ctx.save, 'race_turbo') ? 1.15 : 1;
+    const tires = owns(ctx.save, 'race_tires');
+    this.vx += cs * throttle * TiltRacer.ENGINE * turbo * dt;
+    this.vy += sn * throttle * TiltRacer.ENGINE * turbo * dt;
 
     this.braking = false;
     if (brake > 0.02) {
@@ -386,7 +370,7 @@ export class TiltRacer implements Scene {
     // Потолок скорости, отдельный для переднего и заднего хода.
     {
       const sp = Math.hypot(this.vx, this.vy);
-      const cap = fwdSpeed < -1 ? TiltRacer.MAX_REVERSE : TiltRacer.MAX_SPEED;
+      const cap = fwdSpeed < -1 ? TiltRacer.MAX_REVERSE : TiltRacer.MAX_SPEED * (turbo > 1 ? 1.12 : 1);
       if (sp > cap) { this.vx = this.vx / sp * cap; this.vy = this.vy / sp * cap; }
     }
 
@@ -394,7 +378,7 @@ export class TiltRacer implements Scene {
     let vForward = this.vx * cs + this.vy * sn;
     let vLateral = -this.vx * sn + this.vy * cs;
 
-    const gripSide = handbrake ? TiltRacer.GRIP_SIDE_DRIFT : TiltRacer.GRIP_SIDE;
+    const gripSide = handbrake ? TiltRacer.GRIP_SIDE_DRIFT : TiltRacer.GRIP_SIDE * (tires ? 1.3 : 1);
     vForward *= Math.exp(-(TiltRacer.ROLL_DRAG + (handbrake ? 0.5 : 0)) * dt);
     vLateral *= Math.exp(-gripSide * dt);  // вот здесь и рождается занос
 
@@ -415,7 +399,7 @@ export class TiltRacer implements Scene {
     if (this.offTrack) {
       // Съезд на обочину — резкая потеря скорости, а не мгновенный конец.
       const over = clamp((dist - t.width) / 100, 0.15, 1);
-      const k = Math.exp(-2.6 * over * dt);
+      const k = Math.exp(-(tires ? 1.5 : 2.6) * over * dt);
       this.vx *= k; this.vy *= k;
       this.combo = 0;
       if (speed > 120 && Math.random() < 0.5) {
@@ -502,15 +486,31 @@ export class TiltRacer implements Scene {
     const { r } = ctx;
     const g = r.ctx;
     const w = ctx.w, h = ctx.h;
-    r.clear('#12301a');
+    r.clear('#143a1e');
 
     r.camera();
 
     // трава: фактура в мировых координатах, едет и вращается вместе с миром
     const R = Math.hypot(w, h) / r.camZoom;
-    if (this.grass) {
-      g.fillStyle = this.grass;
-      g.fillRect(r.camX - R, r.camY - R, R * 2, R * 2);
+    // Трава: редкие тёмные и светлые пятна в мировой сетке — по ним
+    // чувствуется движение. Без текстур и паттернов: один путь, одна заливка.
+    {
+      const CELL = 110;
+      const x0 = Math.floor((r.camX - R) / CELL), x1 = Math.ceil((r.camX + R) / CELL);
+      const y0 = Math.floor((r.camY - R) / CELL), y1 = Math.ceil((r.camY + R) / CELL);
+      for (const [mod, color] of [[0, '#0d2613'], [1, '#1b4425']] as const) {
+        g.fillStyle = color;
+        g.beginPath();
+        for (let cx = x0; cx <= x1; cx++) {
+          for (let cy = y0; cy <= y1; cy++) {
+            const hsh = ((cx * 73856093) ^ (cy * 19349663)) >>> 0;
+            if ((hsh & 1) !== mod) continue;
+            const px = cx * CELL + (hsh % 70), py = cy * CELL + ((hsh >> 8) % 70);
+            g.rect(px, py, 16 + (hsh >> 4) % 22, 7 + (hsh >> 12) % 8);
+          }
+        }
+        g.fill();
+      }
     }
 
     // Трасса рисуется только там, где её видно. Раньше каждый кадр
@@ -605,22 +605,25 @@ export class TiltRacer implements Scene {
       }
     }
 
-    // следы шин ложатся на полотно, до конусов и ворот
+    // следы шин ложатся на полотно, до конусов и ворот.
+    // Три ступени яркости вместо сотни отдельных обводок со своим цветом.
     g.lineCap = 'round';
     g.lineWidth = 5;
-    for (let k = 0; k < this.skidCount; k++) {
-      const sk = this.skid[(this.skidHead - 1 - k + TiltRacer.MAX_SKID * 2) % TiltRacer.MAX_SKID];
-      if (!sk) continue;
-      const fade = (1 - k / TiltRacer.MAX_SKID) * 0.5;
-      g.strokeStyle = `rgba(12,12,16,${fade * sk.w})`;
-      const nx = Math.cos(sk.a + Math.PI / 2) * 9;
-      const ny = Math.sin(sk.a + Math.PI / 2) * 9;
-      const bx = Math.cos(sk.a) * 14, by = Math.sin(sk.a) * 14;
+    for (let bucket = 0; bucket < 3; bucket++) {
+      g.strokeStyle = `rgba(12,12,16,${0.14 + bucket * 0.13})`;
       g.beginPath();
-      g.moveTo(sk.x + nx - bx, sk.y + ny - by);
-      g.lineTo(sk.x + nx - bx * 1.7, sk.y + ny - by * 1.7);
-      g.moveTo(sk.x - nx - bx, sk.y - ny - by);
-      g.lineTo(sk.x - nx - bx * 1.7, sk.y - ny - by * 1.7);
+      for (let k = 0; k < this.skidCount; k++) {
+        if (Math.min(2, Math.floor((1 - k / TiltRacer.MAX_SKID) * 3)) !== bucket) continue;
+        const sk = this.skid[(this.skidHead - 1 - k + TiltRacer.MAX_SKID * 2) % TiltRacer.MAX_SKID];
+        if (!sk) continue;
+        const nx = Math.cos(sk.a + Math.PI / 2) * 9;
+        const ny = Math.sin(sk.a + Math.PI / 2) * 9;
+        const bx = Math.cos(sk.a) * 14, by = Math.sin(sk.a) * 14;
+        g.moveTo(sk.x + nx - bx, sk.y + ny - by);
+        g.lineTo(sk.x + nx - bx * 1.7, sk.y + ny - by * 1.7);
+        g.moveTo(sk.x - nx - bx, sk.y - ny - by);
+        g.lineTo(sk.x - nx - bx * 1.7, sk.y - ny - by * 1.7);
+      }
       g.stroke();
     }
     g.lineCap = 'butt';
@@ -671,13 +674,9 @@ export class TiltRacer implements Scene {
     g.fillStyle = 'rgba(0,0,0,0.32)';
     r.roundRect(-17, -9, 38, 24, 6, 'rgba(0,0,0,0.32)');
     // свет фар
-    g.globalCompositeOperation = 'lighter';
-    const beam = g.createLinearGradient(18, 0, 110, 0);
-    beam.addColorStop(0, 'rgba(255,240,190,0.22)');
-    beam.addColorStop(1, 'rgba(255,240,190,0)');
-    g.fillStyle = beam;
-    g.beginPath(); g.moveTo(18, -7); g.lineTo(110, -34); g.lineTo(110, 34); g.lineTo(18, 7); g.fill();
-    g.globalCompositeOperation = 'source-over';
+    g.fillStyle = 'rgba(255,240,190,0.09)';
+    g.beginPath(); g.moveTo(18, -7); g.lineTo(100, -30); g.lineTo(100, 30); g.lineTo(18, 7); g.fill();
+    g.beginPath(); g.moveTo(18, -6); g.lineTo(64, -18); g.lineTo(64, 18); g.lineTo(18, 6); g.fill();
     // колёса: передние доворачиваются вслед за рулём
     g.fillStyle = '#101116';
     g.fillRect(-15, -13.5, 9, 5);

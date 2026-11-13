@@ -13,6 +13,7 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var webView: WebView
     private lateinit var bridge: SPenBridge
+    private lateinit var games: PlayGamesBridge
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -47,6 +48,11 @@ class MainActivity : ComponentActivity() {
         // Имя ровно "SPenNative" — под него написан web/src/input/PenInput.ts
         webView.addJavascriptInterface(bridge, "SPenNative")
         HoverTiltTracker(bridge).attach(webView)
+
+        // Лидеры и облачное сохранение — отдельным объектом в JS.
+        games = PlayGamesBridge(this, webView)
+        webView.addJavascriptInterface(games, "PlayGamesNative")
+        games.start()
 
         bridge.connect { connected ->
             webView.post {

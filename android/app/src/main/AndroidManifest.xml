@@ -16,11 +16,17 @@
     </queries>
 
     <application
+        android:name=".App"
         android:label="S Pen Arcade"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:hardwareAccelerated="true"
         android:theme="@style/Theme.SPenArcade">
+        <!-- Play Games Services v2 читает ID проекта отсюда. -->
+        <meta-data
+            android:name="com.google.android.gms.games.APP_ID"
+            android:value="@string/game_services_project_id" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
