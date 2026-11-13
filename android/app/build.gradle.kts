@@ -12,8 +12,8 @@ android {
         // S Pen Remote SDK требует Android 10+ (Note10 и новее)
         minSdk = 29
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
     }
 
     buildTypes {
@@ -54,7 +54,7 @@ val copyWebBuild by tasks.registering(Copy::class) {
         if (!webDist.exists()) {
             throw GradleException(
                 "Не найдена сборка игры: ${webDist.path}\n" +
-                "Сначала выполни:  cd spen-arcade/web && npm ci && npm run build"
+                "Сначала выполни:  cd web && npm ci && npm run build"
             )
         }
     }

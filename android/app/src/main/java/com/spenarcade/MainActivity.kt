@@ -69,6 +69,12 @@ class MainActivity : ComponentActivity() {
             )
     }
 
+    // Шторка или системный диалог возвращают панели навигации — прячем снова.
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) goFullscreen()
+    }
+
     override fun onResume() {
         super.onResume()
         goFullscreen()

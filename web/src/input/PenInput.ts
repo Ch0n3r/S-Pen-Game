@@ -24,8 +24,14 @@ export interface PenState {
 
 type EventKind = 'button_tap' | 'button_long' | 'button_down';
 type Listener = (kind: EventKind, heldMs: number) => void;
-/** Касание экрана в нормированных координатах [0;1]. */
-type TapListener = (x: number, y: number) => void;
+/**
+ * Касание экрана в нормированных координатах [0;1].
+ *
+ * Верните true, если тап попал в элемент интерфейса. Тогда он НЕ считается
+ * ещё и кнопкой стилуса. Без этого в браузере клик по «В МЕНЮ» одновременно
+ * был «кнопкой» — и меню тут же запускало игру обратно.
+ */
+type TapListener = (x: number, y: number) => boolean | void;
 /** Системная кнопка «назад». Верните true, если обработали. */
 type BackListener = () => boolean;
 
@@ -82,6 +88,12 @@ export class PenInput {
   swapAxes = false;
   invertX = false;
   invertY = false;
+  /** Скорость указателя (канал дельт): прицел, перо, руль, ракетка. */
+  pointerSpeed = 1.0;
+  /** Отдельная инверсия вертикали указателя: «самолётная» инверсия наклона
+   *  и направление прицела — разные вкусы, одной галочкой их не покрыть. */
+  invertPointerY = false;
+  haptics = true;
 
   private listeners: Listener[] = [];
   private tapListeners: TapListener[] = [];
@@ -100,12 +112,7 @@ export class PenInput {
       onEvent: (kind, held) => this.emit(kind, held),
       onNativeReady: (ok) => { this.state.nativeReady = ok; },
       // Возвращаем 'exit' — тогда нативная часть закроет приложение.
-      onBack: () => {
-        for (let i = this.backListeners.length - 1; i >= 0; i--) {
-          if (this.backListeners[i]()) return 'handled';
-        }
-        return 'exit';
-      },
+      onBack: () => (this.back() ? 'handled' : 'exit'),
     };
     this.bindFallbacks();
   }
@@ -165,8 +172,19 @@ export class PenInput {
   }
 
   vibrate(ms: number) {
-    if (window.SPenNative) window.SPenNative.vibrate(ms);
-    else navigator.vibrate?.(ms);
+    if (!this.haptics) return;
+    try {
+      if (window.SPenNative) window.SPenNative.vibrate(ms);
+      else navigator.vibrate?.(ms);
+    } catch { /* вибрация — не повод ронять кадр */ }
+  }
+
+  /** Системная «назад» / Escape. Вызывается и из нативной части, и с клавиатуры. */
+  back(): boolean {
+    for (let i = this.backListeners.length - 1; i >= 0; i--) {
+      if (this.backListeners[i]()) return true;
+    }
+    return false;
   }
 
   private rawX = 0;
@@ -176,6 +194,11 @@ export class PenInput {
    * Относительное перемещение с прошлого кадра, в долях экрана
    * (1.0 — проход насквозь). Отдельный канал от наклона: наклон
    * самоцентрируется, а указателю это противопоказано.
+   *
+   * Всегда в ЭКРАННЫХ осях: +X вправо, +Y вниз. Нативный мост отдаёт
+   * вертикаль «вверх = плюс», она переворачивается в sample() — в одном
+   * месте, а не в каждой игре. Раньше игры сами вычитали dy, и с мышью
+   * (у которой Y уже экранный) прицел ездил вверх ногами.
    */
   private pendingDX = 0;
   private pendingDY = 0;
@@ -190,11 +213,19 @@ export class PenInput {
    * применять дельту на каждом шаге, прицел уедет кратно числу шагов.
    */
   consumeDelta(): { dx: number; dy: number } {
-    const d = { dx: this.pendingDX, dy: this.pendingDY };
+    const d = this.deltaOut;
+    let dx = this.pendingDX, dy = this.pendingDY;
     this.pendingDX = 0;
     this.pendingDY = 0;
+    if (this.swapAxes) { const t = dx; dx = dy; dy = t; }
+    if (this.invertX) dx = -dx;
+    if (this.invertPointerY) dy = -dy;
+    d.dx = dx * this.pointerSpeed;
+    d.dy = dy * this.pointerSpeed;
     return d;
   }
+  /** Один объект на все вызовы: consumeDelta зовётся каждый шаг симуляции. */
+  private deltaOut = { dx: 0, dy: 0 };
 
   /** Дёргается один раз за кадр из GameLoop до update() сцены. */
   sample(dt: number) {
@@ -202,21 +233,24 @@ export class PenInput {
     let rx = 0, ry = 0, btn = false;
 
     const native = window.SPenNative;
+    let nativeOk = false;
     if (native) {
       try {
         const j = JSON.parse(native.pollState());
         rx = j.tiltX; ry = j.tiltY; btn = !!j.button;
         this.pendingDX += j.dx ?? 0;
-        this.pendingDY += j.dy ?? 0;
+        // Мост считает вертикаль «вверх = плюс», экран — наоборот.
+        this.pendingDY -= j.dy ?? 0;
         s.hover = !!j.hover;
         s.hoverX = j.hx; s.hoverY = j.hy;
         s.hoverDistance = j.hdist; s.pressure = j.pressure;
         s.source = 'native';
         s.nativeReady = true;
+        nativeOk = true;
       } catch { /* мост отвалился — падаем на фолбэк ниже */ }
     }
 
-    if (s.source !== 'native') {
+    if (!nativeOk) {
       if (this.pointerTiltFresh) {
         rx = this.pointerTiltX; ry = this.pointerTiltY;
         s.source = 'pointer';
@@ -229,10 +263,21 @@ export class PenInput {
         rx = this.mouseX; ry = this.mouseY;
         s.source = 'mouse';
       }
-      btn = this.pointerButton || this.keySpace;
+      // Защёлка: нажатие и отпускание внутри одного кадра (быстрый клик)
+      // иначе не попало бы ни в один опрос и потерялось.
+      btn = this.pointerButton || this.keySpace || this.pressLatch;
+      this.pressLatch = false;
       // Для мыши и стилуса на экране перемещение курсора и есть дельта.
-      this.pendingDX += s.hoverX - this.prevHoverX;
-      this.pendingDY += s.hoverY - this.prevHoverY;
+      // Палец ставят в новое место — этот скачок перемещением не считается,
+      // иначе прицел телепортируется; дальше палец работает как тачпад.
+      if (this.skipHoverDelta) this.skipHoverDelta = false;
+      else {
+        this.pendingDX += s.hoverX - this.prevHoverX;
+        this.pendingDY += s.hoverY - this.prevHoverY;
+      }
+      // Стрелки/WASD — запасной указатель для десктопа.
+      this.pendingDX += this.keyX * 0.7 * dt;
+      this.pendingDY += this.keyY * 0.7 * dt;
     }
     this.prevHoverX = s.hoverX;
     this.prevHoverY = s.hoverY;
@@ -243,8 +288,10 @@ export class PenInput {
     // Порядок важен: сначала убираем смещение калибровки, потом фильтруем,
     // потом мёртвая зона, потом экспонента. Любая другая очередь даёт либо
     // рывок на выходе из дедзоны, либо неустранимый дрейф.
-    const cx = this.fx.filter(rx - this.biasX, dt);
-    const cy = this.fy.filter(ry - this.biasY, dt);
+    // Клавиши складываются уже после нейтрали: это «цифровой» наклон.
+    const kx = nativeOk ? 0 : this.keyX, ky = nativeOk ? 0 : this.keyY;
+    const cx = this.fx.filter(clamp(rx - this.biasX + kx, -1, 1), dt);
+    const cy = this.fy.filter(clamp(ry - this.biasY + ky, -1, 1), dt);
 
     let sx = this.shape(cx);
     let sy = this.shape(cy);
@@ -259,9 +306,9 @@ export class PenInput {
 
     if (btn && !this.prevButton) {
       this.buttonDownAt = performance.now();
-      if (!window.SPenNative) this.emit('button_down', 0);
+      if (!nativeOk) this.emit('button_down', 0);
     }
-    if (!btn && this.prevButton && !window.SPenNative) {
+    if (!btn && this.prevButton && !nativeOk) {
       const held = performance.now() - this.buttonDownAt;
       this.emit(held >= 420 ? 'button_long' : 'button_tap', held);
     }
@@ -284,14 +331,19 @@ export class PenInput {
   private pointerTiltX = 0; private pointerTiltY = 0;
   private pointerTiltFresh = false;
 
+  private skipHoverDelta = false;
+  private pressLatch = false;
+  private keyX = 0; private keyY = 0;
+  private keys = new Set<string>();
+
   private bindFallbacks() {
     const c = this.canvas;
 
-    c.addEventListener('pointermove', (e: PointerEvent) => {
+    const track = (e: PointerEvent) => {
       const r = c.getBoundingClientRect();
       this.state.hover = true;
-      this.state.hoverX = (e.clientX - r.left) / r.width;
-      this.state.hoverY = (e.clientY - r.top) / r.height;
+      this.state.hoverX = clamp((e.clientX - r.left) / r.width, 0, 1);
+      this.state.hoverY = clamp((e.clientY - r.top) / r.height, 0, 1);
       this.state.pressure = e.pressure;
 
       if (e.pointerType === 'pen' && (e.tiltX !== 0 || e.tiltY !== 0)) {
@@ -300,28 +352,60 @@ export class PenInput {
         this.pointerTiltY = clamp(e.tiltY / 35, -1, 1);
         this.pointerTiltFresh = true;
       } else {
-        this.mouseX = clamp(((e.clientX - r.left) / r.width) * 2 - 1, -1, 1);
-        this.mouseY = clamp(((e.clientY - r.top) / r.height) * 2 - 1, -1, 1);
+        this.mouseX = this.state.hoverX * 2 - 1;
+        this.mouseY = this.state.hoverY * 2 - 1;
       }
-    }, { passive: true });
+    };
+
+    c.addEventListener('pointermove', track, { passive: true });
 
     c.addEventListener('pointerdown', (e) => {
-      const r = c.getBoundingClientRect();
-      const nx = (e.clientX - r.left) / r.width;
-      const ny = (e.clientY - r.top) / r.height;
-      this.state.hoverX = nx;
-      this.state.hoverY = ny;
-      for (const l of this.tapListeners) l(nx, ny);
-
-      this.pointerButton = true;
-      // Кнопка стилуса в вебе приходит как button===5 / buttons&32 (barrel button)
-      if (e.pointerType === 'pen' && (e.buttons & 32) !== 0) this.pointerButton = true;
+      if (e.pointerType === 'touch') this.skipHoverDelta = true;
+      track(e);
+      const nx = this.state.hoverX, ny = this.state.hoverY;
+      let consumed = false;
+      // Первый, кто принял тап, забирает его целиком. Иначе «В МЕНЮ» в игре
+      // переключало сцену, и тем же тапом меню уже запускало карточку.
+      for (const l of this.tapListeners) {
+        if (l(nx, ny) === true) { consumed = true; break; }
+      }
+      // Тап по элементу интерфейса кнопкой стилуса не считается.
+      if (!consumed) { this.pointerButton = true; this.pressLatch = true; }
+      try { c.setPointerCapture(e.pointerId); } catch { /* не критично */ }
     });
-    c.addEventListener('pointerup', () => { this.pointerButton = false; });
+    const up = () => { this.pointerButton = false; };
+    c.addEventListener('pointerup', up);
+    c.addEventListener('pointercancel', up);
     c.addEventListener('pointerleave', () => { this.state.hover = false; });
+    c.addEventListener('contextmenu', (e) => e.preventDefault());
 
-    addEventListener('keydown', (e) => { if (e.code === 'Space') { e.preventDefault(); this.keySpace = true; } });
-    addEventListener('keyup', (e) => { if (e.code === 'Space') this.keySpace = false; });
+    const BUTTON_KEYS = ['Space', 'Enter'];
+    const AXIS: Record<string, [number, number]> = {
+      ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
+      KeyA: [-1, 0], KeyD: [1, 0], KeyW: [0, -1], KeyS: [0, 1],
+    };
+    const recalc = () => {
+      let x = 0, y = 0;
+      for (const k of this.keys) { const a = AXIS[k]; if (a) { x += a[0]; y += a[1]; } }
+      this.keyX = clamp(x, -1, 1);
+      this.keyY = clamp(y, -1, 1);
+      this.keySpace = BUTTON_KEYS.some(k => this.keys.has(k));
+    };
+    addEventListener('keydown', (e) => {
+      if (e.code === 'Escape' || e.code === 'Backspace') {
+        e.preventDefault();
+        if (!e.repeat) this.back();
+        return;
+      }
+      if (AXIS[e.code] || BUTTON_KEYS.includes(e.code)) {
+        e.preventDefault();
+        if (!e.repeat && BUTTON_KEYS.includes(e.code)) this.pressLatch = true;
+        this.keys.add(e.code);
+        recalc();
+      }
+    });
+    addEventListener('keyup', (e) => { this.keys.delete(e.code); recalc(); });
+    addEventListener('blur', () => { this.keys.clear(); recalc(); this.pointerButton = false; });
   }
 
   /** Вызывать по кнопке "Играть" — iOS требует жест пользователя. */

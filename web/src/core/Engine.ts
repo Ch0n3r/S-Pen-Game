@@ -26,6 +26,8 @@ export interface Scene {
   /** alpha — доля между прошлым и текущим шагом, для интерполяции отрисовки. */
   render(ctx: SceneContext, alpha: number): void;
   exit?(ctx: SceneContext): void;
+  /** Приложение свернули. Игра должна встать на паузу, а не доигрывать вслепую. */
+  suspend?(ctx: SceneContext): void;
 }
 
 export interface SaveData {
@@ -36,8 +38,15 @@ export interface SaveData {
   invertY: boolean;
   invertX: boolean;
   swapAxes: boolean;
+  /** Скорость указателя: прицел, перо рун, руль, ракетка. */
+  pointerSpeed: number;
+  invertPointerY: boolean;
+  sound: boolean;
+  haptics: boolean;
   /** Какую трассу выдать в следующем заезде. */
   trackIndex: number;
+  /** На какой карточке меню остановились. */
+  hubIndex: number;
   unlocked: string[];
 }
 
@@ -46,12 +55,37 @@ const SAVE_KEY = 'spen-arcade-v1';
 function loadSave(): SaveData {
   const fallback: SaveData = {
     best: {}, coins: 0, sensitivity: 1, deadzone: 0.07,
-    invertY: false, invertX: false, swapAxes: false, trackIndex: 0, unlocked: ['sky'],
+    invertY: false, invertX: false, swapAxes: false,
+    pointerSpeed: 1, invertPointerY: false, sound: true, haptics: true,
+    trackIndex: 0, hubIndex: 0, unlocked: ['sky'],
   };
   try {
     const raw = localStorage.getItem(SAVE_KEY);
-    return raw ? { ...fallback, ...JSON.parse(raw) } : fallback;
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    const out = { ...fallback, ...parsed };
+    // Битое сохранение не должно ронять игру на старте.
+    if (!out.best || typeof out.best !== 'object') out.best = {};
+    if (!Number.isFinite(out.coins)) out.coins = 0;
+    if (!Number.isFinite(out.sensitivity)) out.sensitivity = 1;
+    if (!Number.isFinite(out.pointerSpeed)) out.pointerSpeed = 1;
+    if (!Number.isFinite(out.deadzone)) out.deadzone = 0.07;
+    return out;
   } catch { return fallback; }
+}
+
+/** Применить настройки из сохранения к вводу и звуку. */
+export function applySettings(ctx: Pick<SceneContext, 'save' | 'input' | 'audio'>) {
+  const { save, input, audio } = ctx;
+  input.sensitivity = save.sensitivity;
+  input.deadzone = save.deadzone;
+  input.invertX = save.invertX;
+  input.invertY = save.invertY;
+  input.swapAxes = save.swapAxes;
+  input.pointerSpeed = save.pointerSpeed;
+  input.invertPointerY = save.invertPointerY;
+  input.haptics = save.haptics;
+  audio.muted = !save.sound;
 }
 
 export function persist(save: SaveData) {
@@ -95,11 +129,7 @@ export class Engine {
       h: renderer.height,
       go: (name, payload) => this.switchTo(name, payload),
     };
-    input.sensitivity = save.sensitivity;
-    input.deadzone = save.deadzone;
-    input.invertX = save.invertX;
-    input.invertY = save.invertY;
-    input.swapAxes = save.swapAxes;
+    applySettings(this.ctx);
   }
 
   register(scene: Scene) { this.scenes.set(scene.name, scene); return this; }
@@ -108,6 +138,7 @@ export class Engine {
     const next = this.scenes.get(name);
     if (!next) throw new Error(`Нет сцены "${name}"`);
     this.current?.exit?.(this.ctx);
+    this.renderer.reset();
     this.current = next;
     this.ctx.scene = name;
     this.acc = 0;
@@ -116,12 +147,31 @@ export class Engine {
 
   start(first: string) {
     this.switchTo(first);
-    this.running = true;
-    this.last = performance.now();
-    requestAnimationFrame(this.frame);
+    this.started = true;
+    this.resume();
   }
 
-  stop() { this.running = false; }
+  private started = false;
+
+  /** Свернули приложение: останавливаем цикл и ставим игру на паузу. */
+  suspend() {
+    if (!this.running) return;
+    this.running = false;
+    this.current?.suspend?.(this.ctx);
+    persist(this.ctx.save);
+  }
+
+  /**
+   * Вернулись. Раньше цикл после сворачивания не перезапускался вовсе —
+   * игра оставалась замершей картинкой до перезапуска приложения.
+   */
+  resume() {
+    if (this.running || !this.started) return;
+    this.running = true;
+    this.last = performance.now();
+    this.acc = 0;
+    requestAnimationFrame(this.frame);
+  }
 
   private frame = (now: number) => {
     if (!this.running) return;

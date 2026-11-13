@@ -25,8 +25,20 @@ export class GestureRecognizer {
   private static readonly ANGLE_PRECISION = (2 * Math.PI) / 180;
   private static readonly PHI = 0.5 * (-1 + Math.sqrt(5));
 
-  addTemplate(name: string, points: Pt[]) {
-    this.templates.push({ name, points: GestureRecognizer.normalize(points) });
+  /**
+   * rotations > 1 добавляет эталон в нескольких поворотах — уже ПОСЛЕ
+   * нормализации (до неё поворачивать бессмысленно: нормализация сама
+   * приводит жест к опорному углу). Нужно жестам, у которых первая точка
+   * лежит рядом с центроидом и опорный угол поэтому «гуляет».
+   */
+  addTemplate(name: string, points: Pt[], rotations = 1) {
+    const base = GestureRecognizer.normalize(points);
+    for (let k = 0; k < rotations; k++) {
+      this.templates.push({
+        name,
+        points: k === 0 ? base : GestureRecognizer.rotateBy(base, (k * TAU) / rotations),
+      });
+    }
   }
 
   /** Возвращает лучший матч; score в [0;1], где 1 — идеальное совпадение. */
@@ -184,25 +196,68 @@ export function buildRuneTemplates(): Record<string, Pt[]> {
     return out;
   };
 
-  return {
-    // Огонь: зигзаг-молния
-    fire: [...line(20, 10, 70, 40), ...line(70, 40, 35, 55), ...line(35, 55, 85, 92)],
-    // Лёд: треугольник вершиной вверх
-    ice: [...line(50, 10, 90, 88), ...line(90, 88, 10, 88), ...line(10, 88, 50, 10)],
-    // Щит: дуга-полукруг
-    shield: arc(50, 50, 40, Math.PI, TAU),
-    // Молния-цепь: горизонтальная змейка
-    chain: [...line(10, 50, 35, 25), ...line(35, 25, 60, 75), ...line(60, 75, 90, 45)],
-    // Воронка: спираль внутрь
-    vortex: (() => {
-      const out: Pt[] = [];
-      for (let i = 0; i <= 70; i++) {
-        const t = i / 70;
-        const a = t * TAU * 2.2;
-        const r = 45 * (1 - t * 0.85);
-        out.push({ x: 50 + Math.cos(a) * r, y: 50 + Math.sin(a) * r });
-      }
-      return out;
-    })(),
+  const spiral = (turns: number, n = 70): Pt[] => {
+    const out: Pt[] = [];
+    for (let i = 0; i <= n; i++) {
+      const t = i / n;
+      const a = t * TAU * turns;
+      const r = 45 * (1 - t * 0.85);
+      out.push({ x: 50 + Math.cos(a) * r, y: 50 + Math.sin(a) * r });
+    }
+    return out;
   };
+
+  // Набор подобран так, чтобы руны различались ФОРМОЙ, а не ориентацией:
+  // $1 сам нормирует поворот, и прежние «молния» с «змейкой» (обе — зигзаг
+  // из трёх отрезков) для него были одним и тем же жестом.
+  return {
+    // Огонь: галочка «V»
+    fire: [...line(12, 15, 50, 88), ...line(50, 88, 88, 15)],
+    // Лёд: треугольник
+    ice: [...line(50, 10, 90, 85), ...line(90, 85, 10, 85), ...line(10, 85, 50, 10)],
+    // Щит: замкнутый круг
+    shield: arc(50, 50, 40, -Math.PI / 2, -Math.PI / 2 + TAU, 40),
+    // Цепь: молния «Z»
+    chain: [...line(12, 15, 88, 15), ...line(88, 15, 12, 85), ...line(12, 85, 88, 85)],
+    // Воронка: спираль в два с лишним оборота
+    vortex: spiral(2.2),
+  };
+}
+
+/**
+ * Собирает распознаватель рун. $1 чувствителен к направлению росчерка,
+ * зеркальности и (для замкнутых фигур) к точке начала, а игрок не обязан
+ * помнить, с какого конца «правильно» рисовать круг. Поэтому каждый эталон
+ * добавляется во всех равноправных вариантах:
+ *   — в прямом и обратном порядке точек;
+ *   — в зеркальном отражении («Z» и «S», спираль в обе стороны);
+ *   — треугольник — с началом в каждой из трёх вершин;
+ *   — спираль от центра — в восьми поворотах: её первая точка лежит почти
+ *     в центроиде, и опорный угол $1 для неё не определён.
+ */
+export function buildRuneRecognizer(): GestureRecognizer {
+  const rec = new GestureRecognizer();
+  const mirror = (pts: Pt[]) => pts.map(p => ({ x: 100 - p.x, y: p.y }));
+  const add = (name: string, pts: Pt[]) => {
+    rec.addTemplate(name, pts);
+    rec.addTemplate(name, pts.slice().reverse());
+  };
+
+  const t = buildRuneTemplates();
+  add('fire', t.fire);
+  add('shield', t.shield);
+  add('chain', t.chain);
+  add('chain', mirror(t.chain));
+
+  // Треугольник: три отрезка по 13 точек, начало в каждой вершине.
+  const seg = t.ice.length / 3;
+  for (let k = 0; k < 3; k++) {
+    add('ice', [...t.ice.slice(k * seg), ...t.ice.slice(0, k * seg)]);
+  }
+
+  for (const sp of [t.vortex, mirror(t.vortex)]) {
+    rec.addTemplate('vortex', sp);
+    rec.addTemplate('vortex', sp.slice().reverse(), 8);
+  }
+  return rec;
 }

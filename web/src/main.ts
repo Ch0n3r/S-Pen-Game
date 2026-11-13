@@ -7,6 +7,9 @@ import { SkyDrifter } from './games/SkyDrifter';
 import { TiltRacer } from './games/TiltRacer';
 import { BirdHunt } from './games/BirdHunt';
 import { InkRunes } from './games/InkRunes';
+import { MarbleMaze } from './games/MarbleMaze';
+import { NeonBlocks } from './games/NeonBlocks';
+import { MoonCourier } from './games/MoonCourier';
 import { Calibrate } from './games/Calibrate';
 
 const canvas = document.getElementById('game') as HTMLCanvasElement;
@@ -23,6 +26,9 @@ const engine = new Engine(input, renderer, audio)
   .register(new TiltRacer())
   .register(new BirdHunt())
   .register(new InkRunes())
+  .register(new MarbleMaze())
+  .register(new NeonBlocks())
+  .register(new MoonCourier())
   .register(new Calibrate());
 
 /**
@@ -34,10 +40,14 @@ startBtn.addEventListener('click', async () => {
   await input.enableGyro();
   input.calibrate();
   gate.style.display = 'none';
-  engine.start('hub');
+  // Для отладки: index.html#scene=hunt открывает сцену сразу, минуя меню.
+  const wanted = /scene=(\w+)/.exec(location.hash)?.[1];
+  try { engine.start(wanted ?? 'hub'); } catch { engine.start('hub'); }
 }, { once: true });
 
-// Пауза при сворачивании — иначе накопитель кадров догоняет полсекунды физики.
+// Сворачивание: цикл останавливается, игра встаёт на паузу; при возврате
+// цикл запускается снова (накопитель кадров при этом сбрасывается).
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) engine.stop();
+  if (document.hidden) { engine.suspend(); audio.suspend(); }
+  else { audio.unlock(); engine.resume(); }
 });

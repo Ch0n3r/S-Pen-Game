@@ -71,7 +71,7 @@ export class SpatialHash<T extends { x: number; y: number; r: number }> {
     return ((cx & 0xffff) << 16) | (cy & 0xffff);
   }
 
-  clear() { this.cells.clear(); }
+  clear() { this.cells.clear(); this.marks.clear(); }
 
   insert(item: T) {
     const c = this.cell;
@@ -86,20 +86,24 @@ export class SpatialHash<T extends { x: number; y: number; r: number }> {
     }
   }
 
-  /** Вызывает fn для каждого кандидата рядом с (x,y,r). Дубли отсекаются через seen. */
+  private stamp = 0;
+  private marks = new Map<T, number>();
+
+  /** Вызывает fn для каждого кандидата рядом с (x,y,r). Дубли отсекаются
+   *  меткой запроса — без Set на каждый вызов, это горячий путь. */
   query(x: number, y: number, r: number, fn: (item: T) => void) {
     const c = this.cell;
     const x0 = Math.floor((x - r) / c), x1 = Math.floor((x + r) / c);
     const y0 = Math.floor((y - r) / c), y1 = Math.floor((y + r) / c);
-    const seen = new Set<T>();
+    const stamp = ++this.stamp;
     for (let cx = x0; cx <= x1; cx++) {
       for (let cy = y0; cy <= y1; cy++) {
         const bucket = this.cells.get(this.key(cx, cy));
         if (!bucket) continue;
         for (let i = 0; i < bucket.length; i++) {
           const it = bucket[i];
-          if (seen.has(it)) continue;
-          seen.add(it);
+          if (this.marks.get(it) === stamp) continue;
+          this.marks.set(it, stamp);
           fn(it);
         }
       }
@@ -125,4 +129,30 @@ export function segmentHitsCircle(
   const t1 = (-b - sq) / (2 * a);
   const t2 = (-b + sq) / (2 * a);
   return (t1 >= 0 && t1 <= 1) || (t2 >= 0 && t2 <= 1);
+}
+
+/** Кратчайшая разница углов b - a, в (-pi; pi]. */
+export function angleDiff(a: number, b: number) {
+  let d = (b - a) % TAU;
+  if (d > Math.PI) d -= TAU;
+  if (d <= -Math.PI) d += TAU;
+  return d;
+}
+
+/** Смешение двух hex-цветов (#rrggbb) в строку rgb(). */
+export function mixHex(a: string, b: string, t: number): string {
+  const pa = parseInt(a.slice(1), 16);
+  const pb = parseInt(b.slice(1), 16);
+  const ch = (sh: number) => Math.round(lerp((pa >> sh) & 255, (pb >> sh) & 255, t));
+  return `rgb(${ch(16)},${ch(8)},${ch(0)})`;
+}
+
+/** Удаление элементов на месте, без нового массива (в отличие от filter). */
+export function compact<T>(arr: T[], keep: (item: T) => boolean) {
+  let n = 0;
+  for (let i = 0; i < arr.length; i++) {
+    const it = arr[i];
+    if (keep(it)) arr[n++] = it;
+  }
+  arr.length = n;
 }

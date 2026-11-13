@@ -9,7 +9,7 @@ export class AudioBus {
 
   /** Обязательно вызвать из обработчика пользовательского жеста. */
   unlock() {
-    if (this.ac) { void this.ac.resume(); return; }
+    if (this.ac) { void this.ac.resume().catch(() => {}); return; }
     const AC = window.AudioContext ?? (window as any).webkitAudioContext;
     if (!AC) return;
     this.ac = new AC();
@@ -52,6 +52,9 @@ export class AudioBus {
     src.start(t);
   }
 
+  /** Приложение свернули — звук не должен доигрывать в фоне. */
+  suspend() { void this.ac?.suspend().catch(() => {}); }
+
   shot()      { this.env('square', 880, 120, 0.09, 0.25); this.noise(0.08, 0.2, 2400); }
   hit()       { this.env('triangle', 520, 180, 0.16, 0.3); }
   explode()   { this.noise(0.45, 0.45, 900); this.env('sawtooth', 160, 40, 0.4, 0.25); }
@@ -59,4 +62,15 @@ export class AudioBus {
   boost()     { this.env('sawtooth', 180, 520, 0.28, 0.16); }
   fail()      { this.env('sawtooth', 300, 60, 0.7, 0.3); }
   tick()      { this.env('square', 1400, 1400, 0.03, 0.1); }
+  /** Отсчёт: низкий «пип» на цифрах, высокий — на старте. */
+  beep(high = false) { this.env('sine', high ? 1175 : 587, high ? 1175 : 587, high ? 0.32 : 0.12, 0.22); }
+  bounce(pitch = 1) { this.env('triangle', 330 * pitch, 240 * pitch, 0.07, 0.22); }
+  thud()      { this.env('sine', 150, 55, 0.14, 0.4); }
+  thrust()    { this.noise(0.09, 0.1, 520); }
+  /** Победный аккорд: три ноты подряд. */
+  win() {
+    this.env('sine', 523, 523, 0.16, 0.2);
+    setTimeout(() => this.env('sine', 659, 659, 0.16, 0.2), 90);
+    setTimeout(() => this.env('sine', 784, 1568, 0.4, 0.22), 180);
+  }
 }

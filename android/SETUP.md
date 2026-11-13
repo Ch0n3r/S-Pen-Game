@@ -16,8 +16,8 @@ APK подписан debug-ключом — для личной установк
 Нужны JDK 17 и Android SDK (проще всего — Android Studio).
 
 ```bash
-cd spen-arcade/web
-npm ci && npm run build          # соберёт dist/index.html (~49 КБ)
+cd web
+npm ci && npm run build          # соберёт dist/index.html (~130 КБ)
 
 cd ../android
 ./gradlew assembleRelease
