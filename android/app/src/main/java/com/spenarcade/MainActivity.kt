@@ -103,7 +103,7 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
-    override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<String>, results: IntArray) {
         super.onRequestPermissionsResult(code, permissions, results)
         if (code == NearbyBridge.RC_PERMISSIONS) {
             nearby.onPermissions(results.isNotEmpty() && results.all { it == android.content.pm.PackageManager.PERMISSION_GRANTED })
