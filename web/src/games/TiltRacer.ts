@@ -332,6 +332,12 @@ export class TiltRacer implements Scene {
     this.steer = clamp(this.steer + d.dx * TiltRacer.STEER_GAIN, -1, 1);
     // Перо вниз (экранный +Y) — газ.
     this.pedal = clamp(this.pedal + d.dy * TiltRacer.PEDAL_GAIN, -1, 1);
+    // Кисть при повороте ведёт перо по дуге, и газ от этого понемногу
+    // сползает. Компенсируем: движение вбок чуть добавляет газа — но только
+    // когда педаль уже нажата, чтобы руль сам не трогал машину с места.
+    if (this.pedal > 0.05) {
+      this.pedal = clamp(this.pedal + Math.abs(d.dx) * TiltRacer.PEDAL_GAIN * 0.3, -1, 1);
+    }
 
     const throttle = clamp(this.pedal, 0, 1);
     const brake = clamp(-this.pedal, 0, 1);

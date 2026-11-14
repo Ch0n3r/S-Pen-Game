@@ -48,15 +48,18 @@ class NearbyBridge(
     private var wantStart = false
 
     private fun permissions(): Array<String> = when {
+        // Геолокация нужна Nearby на всех версиях Android, не только на старых.
         Build.VERSION.SDK_INT >= 33 -> arrayOf(
             Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_ADVERTISE,
-            Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.NEARBY_WIFI_DEVICES
+            Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.NEARBY_WIFI_DEVICES,
+            Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION
         )
         Build.VERSION.SDK_INT >= 31 -> arrayOf(
             Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_ADVERTISE,
-            Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.ACCESS_FINE_LOCATION
+            Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION
         )
-        else -> arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        else -> arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
     }
 
     @JavascriptInterface
@@ -66,7 +69,7 @@ class NearbyBridge(
             val missing = permissions().filter {
                 activity.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
             }
-            if (missing.isEmpty()) begin()
+            if (missing.isEmpty() || missing == listOf(Manifest.permission.ACCESS_FINE_LOCATION)) begin()
             else {
                 wantStart = true
                 activity.requestPermissions(missing.toTypedArray(), RC_PERMISSIONS)
@@ -78,7 +81,9 @@ class NearbyBridge(
     fun onPermissions(granted: Boolean) {
         if (!wantStart) return
         wantStart = false
-        if (granted) begin() else emit("error") { put("m", "нет разрешения на поиск устройств рядом") }
+        // Точную геолокацию пользователь может не дать — хватит и приблизительной.
+        val coarse = activity.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (granted || coarse) begin() else emit("error") { put("m", "нет разрешения на поиск устройств рядом") }
     }
 
     private fun begin() {

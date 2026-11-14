@@ -12,8 +12,8 @@ android {
         // S Pen Remote SDK требует Android 10+ (Note10 и новее)
         minSdk = 29
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.9.3"
+        versionCode = 8
+        versionName = "0.9.4"
     }
 
     // Подпись для Play: ключ приходит из переменных окружения (секреты CI).

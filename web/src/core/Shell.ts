@@ -124,9 +124,9 @@ export class Shell {
     }
     if (this.phase === 'over') this.overT += dt;
     if (this.phase === 'playing' && duel.connected) duel.reportScore(this.liveScore());
-    // Перо молчит десять секунд посреди раунда — скорее всего, разрядилось.
+    // Перо молчит три секунды посреди раунда — скорее всего, разрядилось.
     // Процент заряда SDK не отдаёт, так что судим по тишине: пауза и подсказка.
-    if (this.phase === 'playing' && ctx.input.penSilentFor() > 10) {
+    if (this.phase === 'playing' && ctx.input.penSilentFor() > 3) {
       this.penQuiet = true;
       this.pause(ctx);
     }
