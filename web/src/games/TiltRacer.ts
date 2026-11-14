@@ -68,6 +68,10 @@ export class TiltRacer implements Scene {
   private lap = 1;
   private wrongWay = 0;
   private offTrack = false;
+  private driftBank = 0;
+  private driftHold = 0;
+  /** Насколько далеко за кромку полотна пускает отбойник, px. */
+  private static readonly FENCE = 95;
   private braking = false;
 
   private time = 0;
@@ -154,7 +158,7 @@ export class TiltRacer implements Scene {
     this.heading = Math.atan2(this.track[1].y - p.y, this.track[1].x - p.x);
     this.angVel = 0; this.drift = 0; this.nearest = 0;
     this.progress = 0; this.nextGate = 0; this.lap = 1; this.wrongWay = 0;
-    this.offTrack = false; this.braking = false;
+    this.offTrack = false; this.braking = false; this.driftBank = 0; this.driftHold = 0;
     this.skidHead = 0; this.skidCount = 0;
     this.steer = 0; this.pedal = 0;
     this.time = 0; this.score = 0; this.combo = 0; this.finished = false;
@@ -396,6 +400,28 @@ export class TiltRacer implements Scene {
     const dist = this.updateNearest();
     const t = this.track[this.nearest];
     this.offTrack = dist > t.width + 6;
+    // Далеко в траву уехать нельзя: за обочиной — отбойник.
+    const limit = t.width + TiltRacer.FENCE;
+    if (dist > limit) {
+      const ox = (this.x - t.x) / dist, oy = (this.y - t.y) / dist;
+      this.x = t.x + ox * limit; this.y = t.y + oy * limit;
+      const vn = this.vx * ox + this.vy * oy;
+      if (vn > 0) {
+        this.vx -= ox * vn * 1.4; this.vy -= oy * vn * 1.4;
+        this.vx *= 0.75; this.vy *= 0.75;
+        if (vn > 90) { r.addShake(5); audio.thud(); ctx.input.vibrate(20); r.burst(this.x, this.y, 8, 140, '#ffffff', 0.3); }
+      }
+    }
+    if (this.driftHold > 0) {
+      this.driftHold -= dt;
+      if (this.driftHold <= 0) {
+        if (this.driftBank >= 30) {
+          r.popup(this.x, this.y - 30, `ДРИФТ +${Math.round(this.driftBank)}`, '#ffd166', this.driftBank > 400 ? 22 : 17);
+          if (this.driftBank > 400) { audio.win(); ctx.save.coins += 1; }
+        }
+        this.driftBank = 0;
+      }
+    }
     if (this.offTrack) {
       // Съезд на обочину — резкая потеря скорости, а не мгновенный конец.
       const over = clamp((dist - t.width) / 100, 0.15, 1);
@@ -423,7 +449,11 @@ export class TiltRacer implements Scene {
 
     // очки за дрифт: чем быстрее и боком — тем больше
     if (this.drift > 0.35 && speed > 180 && !this.offTrack) {
-      this.score += this.drift * speed * dt * 0.1 * (1 + this.combo * 0.1);
+      const gain = this.drift * speed * dt * 0.1 * (1 + this.combo * 0.1);
+      this.score += gain;
+      // очки заноса копятся на виду и «банкуются», когда занос кончился
+      this.driftBank += gain;
+      this.driftHold = 0.45;
       if (Math.random() < 0.7) {
         r.spawn(this.x - cs * 16, this.y - sn * 16,
           -this.vx * 0.12 + (Math.random() - 0.5) * 60,
@@ -545,6 +575,13 @@ export class TiltRacer implements Scene {
     for (let q = 0; q < runs.length; q += 2) {
       const a = runs[q], b = runs[q + 1];
       // обочина и полотно — два полигона «левый край туда, правый обратно»
+      // отбойник за обочиной
+      g.strokeStyle = '#e9edf5'; g.lineWidth = 4;
+      for (const side of [1, -1]) {
+        g.beginPath();
+        for (let i = a; i <= b; i++) edge(i, side, TiltRacer.FENCE + 14);
+        g.stroke();
+      }
       for (const [extra, color] of [[13, '#3d4a36'], [0, '#2a2d36']] as const) {
         g.fillStyle = color;
         g.beginPath();
@@ -728,7 +765,7 @@ export class TiltRacer implements Scene {
     const tw = 150;
     r.bar(w / 2 - tw / 2, 16, tw, 7, this.timeLeft / 60, low ? '#ff6b6b' : '#7dffb0', 'rgba(8,12,26,0.6)');
     r.label(`${this.timeLeft.toFixed(1)}`, w / 2, 40, low ? 24 : 20, low ? '#ff6b6b' : '#ffffff', 'center', 800);
-    if (this.combo > 1) r.label(`ворота ×${this.combo}`, w / 2, 62, 13, '#7dffb0', 'center');
+    if (this.combo > 1) r.juice(`×${this.combo}`, w / 2, 64, 14, '#7dffb0', clamp(this.combo / 12, 0, 1));
 
     const sp = Math.hypot(this.vx, this.vy) * 0.45;
     r.label(`${Math.round(sp)}`, w - 70, 28, 24, '#8fd6ff', 'right', 800);
@@ -745,7 +782,11 @@ export class TiltRacer implements Scene {
       g.beginPath(); g.moveTo(w / 2 + 12, cy - 16); g.lineTo(w / 2 - 2, cy - 25); g.lineTo(w / 2 - 2, cy - 7); g.fill();
       g.lineCap = 'butt'; g.globalAlpha = 1;
     } else if (fwd < -4) r.label('R', w / 2, cy, 22, '#ff9f6b', 'center', 800);
-    else if (this.drift > 0.4 && !this.offTrack) r.label('ДРИФТ', w / 2, cy, 22, '#ffd166', 'center', 800);
+    else if (this.driftBank > 4) {
+      const heat = clamp(this.driftBank / 500, 0, 1);
+      r.juice('ДРИФТ', w / 2, cy - 4, 20, heat > 0.6 ? '#ff9f43' : '#ffd166', heat);
+      r.juice(`+${Math.round(this.driftBank)}`, w / 2, cy + 24 + heat * 6, 17, '#ffffff', heat);
+    }
     if (this.shell.phase === 'playing' && this.time < 5 && Math.abs(this.pedal) < 0.1) {
       drawGesture(r, 'moveY', w / 2, h * 0.44, 46, '#7dffb0', this.t);
     }

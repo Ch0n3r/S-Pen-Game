@@ -1,6 +1,7 @@
 import { PenInput, PenState } from '../input/PenInput';
 import { Renderer } from './Renderer';
 import { AudioBus } from './AudioBus';
+import { GAME_PRICES, UNLOCKS_ENABLED } from './version';
 
 export interface SceneContext {
   pen: PenState;
@@ -42,6 +43,7 @@ export interface SaveData {
   pointerSpeed: number;
   invertPointerY: boolean;
   sound: boolean;
+  music: boolean;
   haptics: boolean;
   /** Какую трассу выдать в следующем заезде. */
   trackIndex: number;
@@ -58,6 +60,21 @@ export interface SaveData {
   equip: Record<string, string>;
 }
 
+/** Открыта ли мини-игра. Пока покупка игр выключена — открыты все. */
+export function gameUnlocked(save: SaveData, id: string): boolean {
+  if (!UNLOCKS_ENABLED) return true;
+  return !(id in GAME_PRICES) || save.unlocked.includes(id);
+}
+
+/** Купить мини-игру за монеты. false — не хватает. */
+export function unlockGame(save: SaveData, id: string): boolean {
+  const price = GAME_PRICES[id] ?? 0;
+  if (save.coins < price) return false;
+  save.coins -= price;
+  if (!save.unlocked.includes(id)) save.unlocked.push(id);
+  return true;
+}
+
 /** Куплен ли товар (перк или облик). */
 export const owns = (save: SaveData, id: string) => save.owned.includes(id);
 
@@ -67,7 +84,7 @@ function loadSave(): SaveData {
   const fallback: SaveData = {
     best: {}, coins: 0, sensitivity: 1, deadzone: 0.07,
     invertY: false, invertX: false, swapAxes: false,
-    pointerSpeed: 1, invertPointerY: false, sound: true, haptics: true,
+    pointerSpeed: 1, invertPointerY: false, sound: true, music: true, haptics: true,
     trackIndex: 0, hubIndex: 0, unlocked: ['sky'], owned: [], equip: {}, showFps: false, savedAt: 0,
   };
   try {
@@ -82,6 +99,7 @@ function loadSave(): SaveData {
     if (!Number.isFinite(out.pointerSpeed)) out.pointerSpeed = 1;
     if (!Number.isFinite(out.deadzone)) out.deadzone = 0.07;
     if (!Array.isArray(out.owned)) out.owned = [];
+    if (!Array.isArray(out.unlocked)) out.unlocked = [];
     if (!out.equip || typeof out.equip !== 'object') out.equip = {};
     // Старые общие усиления разошлись по магазинам отдельных игр.
     const split: Record<string, string[]> = {
@@ -114,6 +132,7 @@ export function applySettings(ctx: Pick<SceneContext, 'save' | 'input' | 'audio'
   input.invertPointerY = save.invertPointerY;
   input.haptics = save.haptics;
   audio.muted = !save.sound;
+  audio.setMusicOn(save.music);
 }
 
 let lastCloudPush = 0;
@@ -130,8 +149,8 @@ export function pushCloud(save: SaveData, force = false) {
   cloudDirty = false;
   try {
     // В облако идёт прогресс, а не настройки устройства.
-    const { best, coins, owned, equip, savedAt } = save;
-    pg.saveProgress(JSON.stringify({ best, coins, owned, equip, savedAt }));
+    const { best, coins, owned, equip, unlocked, savedAt } = save;
+    pg.saveProgress(JSON.stringify({ best, coins, owned, equip, unlocked, savedAt }));
   } catch { /* сервис недоступен */ }
 }
 
@@ -156,6 +175,9 @@ export function mergeCloud(save: SaveData, json: string) {
   }
   if (Array.isArray(cloud.owned)) {
     for (const id of cloud.owned) if (typeof id === 'string' && !save.owned.includes(id)) save.owned.push(id);
+  }
+  if (Array.isArray(cloud.unlocked)) {
+    for (const id of cloud.unlocked) if (typeof id === 'string' && !save.unlocked.includes(id)) save.unlocked.push(id);
   }
   if ((cloud.savedAt ?? 0) > save.savedAt) {
     if (Number.isFinite(cloud.coins)) save.coins = cloud.coins as number;
@@ -217,6 +239,9 @@ export class Engine {
     this.renderer.reset();
     this.current = next;
     this.ctx.scene = name;
+    // У меню одна тема на оба экрана, у каждой игры — своя.
+    this.ctx.audio.music(name === 'title' || name === 'hub' ? 'menu' : name);
+    this.ctx.audio.musicLevel(1);
     this.acc = 0;
     next.enter(this.ctx, payload);
   }

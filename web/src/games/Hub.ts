@@ -1,4 +1,5 @@
-import { Scene, SceneContext, persist } from '../core/Engine';
+import { Scene, SceneContext, gameUnlocked, persist, unlockGame } from '../core/Engine';
+import { GAME_PRICES } from '../core/version';
 import { drawGesture, drawHelpRow, HELP } from '../core/Gestures';
 import { buyOrEquip, Item, itemsOf } from '../core/Shop';
 import { clamp, damp, lerp, makeRng, TAU } from '../core/math';
@@ -243,6 +244,8 @@ export class Hub implements Scene {
     this.index = i;
     ctx.save.hubIndex = i;
     this.items = itemsOf(this.cards[i].id);
+    // Перелистнул на другую игру — отсчёт входа в магазин начинается заново.
+    this.holdT = 0;
     ctx.audio.tick();
     ctx.input.vibrate(8);
   }
@@ -250,7 +253,14 @@ export class Hub implements Scene {
   private launch() {
     const ctx = this.ctxRef;
     if (!ctx) return;
-    this.pendingLaunch = this.cards[this.index].id;
+    const id = this.cards[this.index].id;
+    if (!gameUnlocked(ctx.save, id)) {
+      // Закрытая игра: кнопка не запускает, а покупает её за монеты.
+      if (unlockGame(ctx.save, id)) { this.flash = 0.5; ctx.audio.win(); ctx.input.vibrate(25); persist(ctx.save); }
+      else { this.shake = 0.35; ctx.audio.fail(); ctx.input.vibrate(40); }
+      return;
+    }
+    this.pendingLaunch = id;
     this.launching = 0.32;
     ctx.audio.pickup();
     ctx.input.vibrate(18);
@@ -281,9 +291,12 @@ export class Hub implements Scene {
     const d = ctx.input.consumeNav();
     if (!this.dragging && !this.helpOpen) {
       // Вертикаль: рычаг копит смещение пера и медленно отпускает его.
-      this.vLever = clamp(this.vLever + d.dy * 5, -1, 1) * Math.exp(-0.7 * dt);
-      const want = this.shopOpen ? this.vLever < -0.5 : this.vLever > 0.5 && this.items.length > 0;
+      // Опускать нужно заметно: лёгкий нырок пера при листании не в счёт.
+      this.vLever = clamp(this.vLever + d.dy * 3, -1, 1) * Math.exp(-0.7 * dt);
+      const want = this.shopOpen ? this.vLever < -0.72 : this.vLever > 0.72 && this.items.length > 0;
       this.holdT = want ? this.holdT + dt : Math.max(0, this.holdT - dt * 3);
+      // Пока перо идёт вбок, отсчёт не копится — листание важнее.
+      if (!this.shopOpen && Math.abs(d.dx) > 0.0012 && Math.abs(d.dx) > Math.abs(d.dy)) this.holdT = 0;
       if (this.holdT >= Hub.HOLD) this.setShop(!this.shopOpen);
 
       const moving = Math.abs(d.dx) > 0.0006;
@@ -295,7 +308,7 @@ export class Hub implements Scene {
         if (i !== this.itemIndex) { this.itemIndex = i; ctx.audio.tick(); }
       } else {
         // Перо ведёт карусель напрямую; замерло — карусель доезжает до карточки.
-        if (moving) { this.scroll = clamp(this.scroll + d.dx * 7, -0.4, this.cards.length - 0.6); this.idle = 0; }
+        if (moving) { this.scroll = clamp(this.scroll + d.dx * 5.5, -0.4, this.cards.length - 0.6); this.idle = 0; }
         else this.idle += dt;
         this.select(clamp(Math.round(this.scroll), 0, this.cards.length - 1), ctx);
         if (this.idle > 0.16) this.scroll = damp(this.scroll, this.index, 0.06, dt);
@@ -376,6 +389,16 @@ export class Hub implements Scene {
       g.globalAlpha = alpha;
 
       r.text(c.title, 0, ch / 2 - ch * 0.14, Math.min(19, cw * 0.08), '#ffffff', 'center', 800);
+      if (!gameUnlocked(ctx.save, c.id)) {
+        // замок и цена поверх иллюстрации
+        r.roundRect(-cw / 2 + 2, -ch / 2 + 2, cw - 4, artH, 16, 'rgba(6,9,22,0.72)');
+        r.roundRect(-11, -ch * 0.2, 22, 18, 4, '#ffd166');
+        g.strokeStyle = '#ffd166'; g.lineWidth = 3.5;
+        g.beginPath(); g.arc(0, -ch * 0.2, 7, Math.PI, 0); g.stroke();
+        const price = `${GAME_PRICES[c.id] ?? 0}`;
+        r.circle(-r.textWidth(price, 15, 800) / 2 - 6, ch * 0.04, 6, '#ffd166');
+        r.text(price, 6, ch * 0.045, 15, '#ffd166', 'center', 800);
+      }
       const best = ctx.save.best[c.id] ?? 0;
       if (best > 0) {
         const label = `★ ${best}`;

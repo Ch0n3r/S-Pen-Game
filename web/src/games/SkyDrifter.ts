@@ -680,7 +680,7 @@ export class SkyDrifter implements Scene {
     r.label(`${Math.floor(this.score)}`, 18, 30, 28, '#ffffff', 'left', 800);
     r.label(`${(this.distance / 1000).toFixed(2)} км`, 18, 56, 13, '#a9bde8');
     if (this.combo > 1) {
-      r.label(`×${this.combo}`, 18, 78, 15, '#ffd166');
+      r.juice(`×${this.combo}`, 34, 78, 15, '#ffd166', clamp(this.combo / 10, 0, 1));
       r.bar(18, 90, 80, 4, this.comboTimer / 4, '#ffd166');
     }
     if (this.shield > 0) r.label('◈'.repeat(this.shield), 18, this.combo > 1 ? 108 : 78, 13, '#8fd6ff');

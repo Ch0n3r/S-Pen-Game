@@ -422,6 +422,7 @@ export class NeonBlocks implements Scene {
     r.label(`${Math.floor(this.score)}`, 18, 24, 24, '#ffffff', 'left', 800);
     r.label(`${this.level}`, w / 2, 24, 15, '#ffb3d6', 'center');
     r.ring(w / 2, 23.5, 13, 'rgba(255,179,214,0.6)', 1.5);
+    if (this.combo >= 3) r.juice(`комбо ×${this.combo}`, w / 2, h * 0.52, 16, '#ff7ab8', clamp(this.combo / 14, 0, 1));
     for (let i = 0; i < this.lives; i++) r.label('♥', w - 76 - i * 17, 24, 15, '#ff7ab8', 'right');
 
     if (this.balls.length > 0 && this.balls[0].stuck && this.clearT <= 0 && !this.over) {

@@ -28,23 +28,48 @@ interface Mods {
   dmg: number;
   /** Пуля не гаснет на первой птице, а летит дальше (винтовка). */
   through: boolean;
+  /** Минимальная пауза между выстрелами, сек. */
+  rate: number;
+  crit: number; coinBonus: number; hitPad: number;
+  /** Один раз вернуть 30 секунд, когда время вышло. */
+  secondWind: boolean;
 }
 interface Upgrade {
-  id: string; title: string; symbol: string; color: string; rare: boolean; max: number;
+  id: string; title: string; symbol: string; tier: number; max: number;
   apply(m: Mods, game: BirdHunt): void;
 }
 
+/** Редкость улучшения: от голубого «обычного» до золотого «легендарного». */
+const TIERS = [
+  { name: 'ОБЫЧНОЕ',     color: '#7fd4ff', weight: 50 },
+  { name: 'НЕОБЫЧНОЕ',   color: '#4a7dff', weight: 28 },
+  { name: 'РЕДКОЕ',      color: '#b388ff', weight: 14 },
+  { name: 'ЭПИЧЕСКОЕ',   color: '#ff5a5a', weight: 6 },
+  { name: 'ЛЕГЕНДАРНОЕ', color: '#ffd166', weight: 2 },
+] as const;
+
 const UPGRADES: Upgrade[] = [
-  { id: 'pellets', title: 'Картечь +3', symbol: '∴', color: '#ffd166', rare: false, max: 3, apply: (m) => { m.pellets += 3; } },
-  { id: 'mag', title: 'Магазин +2', symbol: '▮▮', color: '#ff8a6b', rare: false, max: 3, apply: (m) => { m.mag += 2; } },
-  { id: 'reload', title: 'Быстрая зарядка', symbol: '↻', color: '#7dffb0', rare: false, max: 2, apply: (m) => { m.reload *= 0.7; } },
-  { id: 'choke', title: 'Кучность', symbol: '◎', color: '#5ad2ff', rare: false, max: 2, apply: (m) => { m.spread *= 0.7; } },
-  { id: 'time', title: '+15 секунд', symbol: '+15', color: '#c9d6ff', rare: false, max: 99, apply: (_m, g) => { g.addTime(15); } },
-  { id: 'auto', title: 'Автомат', symbol: '⋙', color: '#ff7ab8', rare: false, max: 1, apply: (m) => { m.auto = true; m.mag += 4; } },
-  { id: 'explosive', title: 'Разрывная дробь', symbol: '✸', color: '#ff9f43', rare: true, max: 1, apply: (m) => { m.explosive = true; } },
-  { id: 'pierce', title: 'Пробивная: +1 птица', symbol: '➵', color: '#b388ff', rare: true, max: 3, apply: (m) => { m.pierce += 1; } },
-  { id: 'double', title: 'Очки ×2', symbol: '×2', color: '#ffd166', rare: true, max: 1, apply: (m) => { m.scoreMul *= 2; } },
-  { id: 'slow', title: 'Сонные птицы', symbol: '☾', color: '#8fd6ff', rare: true, max: 2, apply: (m) => { m.slow *= 0.78; } },
+  // обычные
+  { id: 'pellets', title: 'Картечь +2', symbol: '∴', tier: 0, max: 4, apply: (m) => { m.pellets += 2; } },
+  { id: 'mag', title: 'Магазин +2', symbol: '▮▮', tier: 0, max: 3, apply: (m) => { m.mag += 2; } },
+  { id: 'reload', title: 'Быстрая зарядка', symbol: '↻', tier: 0, max: 3, apply: (m) => { m.reload *= 0.78; } },
+  { id: 'choke', title: 'Кучность', symbol: '◎', tier: 0, max: 2, apply: (m) => { m.spread *= 0.7; } },
+  { id: 'time', title: '+10 секунд', symbol: '+10', tier: 0, max: 99, apply: (_m, g) => { g.addTime(10); } },
+  // необычные
+  { id: 'rate', title: 'Скорострельность', symbol: '»', tier: 1, max: 3, apply: (m) => { m.rate *= 0.8; } },
+  { id: 'bigshot', title: 'Крупная дробь', symbol: '●', tier: 1, max: 2, apply: (m) => { m.hitPad += 4; } },
+  { id: 'greed', title: 'Трофеи: +1 монета', symbol: '¤', tier: 1, max: 2, apply: (m) => { m.coinBonus += 1; } },
+  // редкие
+  { id: 'pierce', title: 'Пробивная: +1 птица', symbol: '➵', tier: 2, max: 3, apply: (m) => { m.pierce += 1; } },
+  { id: 'slow', title: 'Сонные птицы', symbol: '☾', tier: 2, max: 2, apply: (m) => { m.slow *= 0.8; } },
+  { id: 'crit', title: 'Меткий глаз: крит 25%', symbol: '✛', tier: 2, max: 2, apply: (m) => { m.crit += 0.25; } },
+  // эпические
+  { id: 'explosive', title: 'Разрывная дробь', symbol: '✸', tier: 3, max: 1, apply: (m) => { m.explosive = true; } },
+  { id: 'auto', title: 'Автомат', symbol: '⋙', tier: 3, max: 1, apply: (m) => { m.auto = true; m.mag += 4; m.rate = Math.min(m.rate, 0.16); } },
+  { id: 'dmg', title: 'Тяжёлый заряд: урон +1', symbol: '▲', tier: 3, max: 2, apply: (m) => { m.dmg += 1; } },
+  // легендарные
+  { id: 'double', title: 'Очки ×2', symbol: '×2', tier: 4, max: 1, apply: (m) => { m.scoreMul *= 2; } },
+  { id: 'wind', title: 'Второе дыхание: +30 с', symbol: '∞', tier: 4, max: 1, apply: (m) => { m.secondWind = true; } },
 ];
 
 const KINDS = [
@@ -90,6 +115,7 @@ export class BirdHunt implements Scene {
   /** Передышка между волнами, сек. Время раунда на ней стоит. */
   private intermission = 0;
   private choosing: { options: Upgrade[]; rare: boolean; t: number } | null = null;
+  private usedWind = false;
   private nextUpgradeAt = 1200;
   private prevUpgradeAt = 0;
   /** Цена следующего улучшения в очках; растёт после каждого. */
@@ -103,10 +129,11 @@ export class BirdHunt implements Scene {
   /** Стартовые параметры зависят от оружия, надетого в магазине. */
   private static baseMods(weapon = ''): Mods {
     const m: Mods = { pellets: 8, spread: 0.06, reload: 0.9, mag: 6, pierce: 0, auto: false,
-      explosive: false, scoreMul: 1, slow: 1, dmg: 1, through: false };
-    if (weapon === 'gun_double') { m.pellets = 16; m.spread = 0.1; m.mag = 2; m.reload = 0.7; }
-    else if (weapon === 'gun_rifle') { m.pellets = 1; m.spread = 0; m.mag = 5; m.reload = 0.8; m.dmg = 4; m.pierce = 2; m.through = true; }
-    else if (weapon === 'gun_smg') { m.pellets = 2; m.spread = 0.035; m.mag = 16; m.reload = 1.2; m.auto = true; }
+      explosive: false, scoreMul: 1, slow: 1, dmg: 1, through: false,
+      rate: 0.45, crit: 0, coinBonus: 0, hitPad: 0, secondWind: false };
+    if (weapon === 'gun_double') { m.pellets = 16; m.spread = 0.1; m.mag = 2; m.reload = 0.7; m.rate = 0.55; }
+    else if (weapon === 'gun_rifle') { m.pellets = 1; m.spread = 0; m.mag = 5; m.reload = 0.8; m.dmg = 4; m.pierce = 2; m.through = true; m.rate = 0.6; }
+    else if (weapon === 'gun_smg') { m.pellets = 2; m.spread = 0.035; m.mag = 16; m.reload = 1.2; m.auto = true; m.rate = 0.14; }
     return m;
   }
   addTime(sec: number) { this.timeLeft = Math.min(this.timeLeft + sec, 90); }
@@ -163,13 +190,24 @@ export class BirdHunt implements Scene {
     return clamp(Math.floor((this.aim.x / ctx.w) * n), 0, n - 1);
   }
 
+  /** rare — награда за золотую птицу или вожака: только редкие и выше. */
   private openChoice(rare: boolean) {
-    const pool = UPGRADES.filter(u => u.rare === rare && (this.taken[u.id] ?? 0) < u.max);
-    for (let i = pool.length - 1; i > 0; i--) {
-      const j = Math.floor(this.rng() * (i + 1));
-      const tmp = pool[i]; pool[i] = pool[j]; pool[j] = tmp;
-    }
+    const pool = UPGRADES.filter(u => (this.taken[u.id] ?? 0) < u.max && (!rare || u.tier >= 2));
     if (!pool.length) return false;
+    // Три разных варианта; чем реже улучшение, тем меньше шанс его увидеть.
+    const picks: Upgrade[] = [];
+    while (picks.length < 3 && pool.length) {
+      let total = 0;
+      for (const u of pool) total += TIERS[u.tier].weight;
+      let roll = this.rng() * total;
+      let i = 0;
+      for (; i < pool.length - 1; i++) { roll -= TIERS[pool[i].tier].weight; if (roll <= 0) break; }
+      picks.push(pool[i]);
+      pool.splice(i, 1);
+    }
+    picks.sort((x, y) => x.tier - y.tier);
+    pool.length = 0;
+    pool.push(...picks);
     this.choosing = { options: pool.slice(0, 3), rare, t: 0 };
     this.ctxRef?.audio.win();
     return true;
@@ -189,7 +227,7 @@ export class BirdHunt implements Scene {
     this.wantShot = false;
     ctx.audio.pickup();
     ctx.input.vibrate(25);
-    ctx.r.flash(u.color, 0.2);
+    ctx.r.flash(TIERS[u.tier].color, 0.2);
   }
   private muzzle = 0;
   private clouds: { x: number; y: number; s: number; v: number }[] = [];
@@ -220,7 +258,7 @@ export class BirdHunt implements Scene {
     // Автомат уже умеет очередь — улучшение «Автомат» ему не предлагаем.
     if (this.mods.auto) this.taken.auto = 1;
     this.maxAmmo = this.mods.mag;
-    this.intermission = 0; this.choosing = null; this.fireCd = 0;
+    this.intermission = 0; this.choosing = null; this.fireCd = 0; this.usedWind = false;
     this.nextUpgradeAt = 1200; this.prevUpgradeAt = 0; this.upgradeStep = 1200;
     this.upgradesDue = 0; this.rareDue = 0; this.boss = null; this.minionT = 0;
     this.ammo = this.maxAmmo; this.reloading = 0; this.emptyTimer = 0; this.holdTime = 0;
@@ -311,7 +349,15 @@ export class BirdHunt implements Scene {
     const before = this.timeLeft;
     if (!frozen) this.timeLeft -= dt;
     if (this.timeLeft <= 5 && Math.ceil(before) !== Math.ceil(this.timeLeft)) audio.beep(false);
-    if (this.timeLeft <= 0) { this.timeLeft = 0; this.over = true; audio.fail(); return; }
+    if (this.timeLeft <= 0) {
+      if (this.mods.secondWind && !this.usedWind) {
+        this.usedWind = true;
+        this.timeLeft = 30;
+        r.flash('#ffd166', 0.35);
+        r.popup(ctx.w / 2, ctx.h * 0.3, 'ВТОРОЕ ДЫХАНИЕ', '#ffd166', 22);
+        audio.win();
+      } else { this.timeLeft = 0; this.over = true; audio.fail(); return; }
+    }
 
     // --- прицел ---------------------------------------------------------------
     const d = ctx.input.consumeDelta();
@@ -353,7 +399,8 @@ export class BirdHunt implements Scene {
 
     if (this.wantShot) {
       this.wantShot = false;
-      if (this.reloading <= 0) {
+      // Темп стрельбы задаёт оружие: частые клики раньше срока не стреляют.
+      if (this.reloading <= 0 && this.fireCd <= 0) {
         if (this.ammo > 0) this.fire(ctx);
         else this.startReload(ctx);
       }
@@ -377,7 +424,7 @@ export class BirdHunt implements Scene {
       this.hash.query(mx, my, 60, (b) => {
         if (hit || !b.alive) return;
         if (this.mods.through && p.shot.birds.includes(b)) return;
-        if (segmentHitsCircle(p.px, p.py, p.x, p.y, b.x, b.y, b.r + BirdHunt.HIT_PAD)) hit = b;
+        if (segmentHitsCircle(p.px, p.py, p.x, p.y, b.x, b.y, b.r + BirdHunt.HIT_PAD + this.mods.hitPad)) hit = b;
       });
       if (hit) {
         const b: Bird = hit;
@@ -471,7 +518,7 @@ export class BirdHunt implements Scene {
     dx /= len; dy /= len;
     // Дробь вылетает из дульного среза — так читается перспектива.
     const ox = pivot.x + dx * 78, oy = pivot.y + dy * 78;
-    this.fireCd = 0.15;
+    this.fireCd = this.mods.rate;
     const shot: Shot = { birds: [] };
     for (let i = 0; i < this.mods.pellets; i++) {
       // Разлёт: центральная дробина точная, остальные по гауссоподобному конусу.
@@ -503,7 +550,9 @@ export class BirdHunt implements Scene {
   }
 
   private damage(ctx: SceneContext, b: Bird, chained: boolean) {
-    b.hp -= chained ? 1 : this.mods.dmg;
+    const crit = !chained && this.rng() < this.mods.crit;
+    b.hp -= chained ? 1 : this.mods.dmg * (crit ? 2 : 1);
+    if (crit) ctx.r.popup(b.x, b.y - b.r - 22, 'КРИТ', '#ff5a5a', 13);
     b.hurt = 0.15;
     this.hitMark = 0.18;
     for (let i = 0; i < 5; i++) {
@@ -522,7 +571,7 @@ export class BirdHunt implements Scene {
     const bonus = 1 + Math.min(this.streak, 10) * 0.15;
     const gain = Math.round(KINDS[b.kind].pts * bonus * this.mods.scoreMul);
     this.score += gain;
-    ctx.save.coins += 1;
+    ctx.save.coins += 1 + this.mods.coinBonus;
     ctx.r.popup(b.x, b.y - b.r - 10, `+${gain}`, this.streak >= 3 ? '#ffd166' : '#ffffff', b.kind === 2 ? 18 : 15);
     ctx.r.burst(b.x, b.y, 14, 200, '#fff0d0', 0.4, 300);
     ctx.audio.hit();
@@ -816,7 +865,7 @@ export class BirdHunt implements Scene {
       r.bar(38, 102, 116, 7, f, ready ? '#ffd166' : '#7dffb0', 'rgba(255,255,255,0.12)');
       r.text(ready ? 'улучшение после волны' : `ещё ${Math.max(0, Math.ceil(this.nextUpgradeAt - this.score))}`, 38, 118, 9.5, ready ? '#ffd166' : '#a9bde8', 'left', 600);
     }
-    if (this.streak > 1) r.label(`×${this.streak}`, 18, 78, 15, '#ffd166');
+    if (this.streak > 1) r.juice(`серия ×${this.streak}`, w / 2, 66, 14, '#ffd166', clamp(this.streak / 10, 0, 1));
 
     const low = this.timeLeft < 10;
     const tw = 150;
@@ -840,26 +889,35 @@ export class BirdHunt implements Scene {
     const ch = this.choosing!;
     const k = clamp(ch.t * 4, 0, 1);
     r.roundRect(0, 0, w, h, 0, `rgba(5,7,16,${0.72 * k})`);
-    r.label(ch.rare ? '★ РЕДКОЕ УЛУЧШЕНИЕ ★' : 'УЛУЧШЕНИЕ', w / 2, h * 0.17, 18, ch.rare ? '#ffd166' : '#ffffff', 'center', 800);
+    r.label(ch.rare ? '★ НАГРАДА ★' : 'УЛУЧШЕНИЕ', w / 2, h * 0.15, 18, ch.rare ? '#ffd166' : '#ffffff', 'center', 800);
     const n = ch.options.length;
-    const cw = Math.min(190, (w - 40) / 3 - 14), chh = Math.min(h * 0.52, 190);
+    const cw = Math.min(190, (w - 40) / 3 - 14), chh = Math.min(h * 0.56, 200);
     const hov = this.hovered();
     ch.options.forEach((u, i) => {
+      const tier = TIERS[u.tier];
+      const col = tier.color;
       const cx = w / 2 + (i - (n - 1) / 2) * (cw + 14);
       const sel = i === hov;
-      const y = h * 0.52 - chh / 2 - (sel ? 8 : 0) + (1 - k) * 30;
-      if (sel) r.glow(cx, y + chh / 2, cw, u.color, 0.4);
+      const y = h * 0.53 - chh / 2 - (sel ? 8 : 0) + (1 - k) * 30;
+      // чем реже, тем заметнее светится сама карточка
+      r.glow(cx, y + chh / 2, cw * (0.7 + u.tier * 0.1), col, (sel ? 0.4 : 0.12) + u.tier * 0.06);
       r.roundRect(cx - cw / 2, y, cw, chh, 16, sel ? '#1b2348' : '#12172f');
-      g.globalAlpha = sel ? 1 : 0.4;
+      // цветная шапка с названием редкости
+      g.save();
+      g.beginPath(); g.rect(cx - cw / 2, y, cw, 24); g.clip();
+      r.roundRect(cx - cw / 2, y, cw, 40, 16, col);
+      g.restore();
+      r.text(tier.name, cx, y + 12.5, 10, '#0a0f24', 'center', 800);
+      g.globalAlpha = sel ? 1 : 0.55;
       g.lineWidth = sel ? 3 : 2;
-      r.roundRect(cx - cw / 2, y, cw, chh, 16, u.color, true);
+      r.roundRect(cx - cw / 2, y, cw, chh, 16, col, true);
       g.globalAlpha = 1;
-      r.ring(cx, y + chh * 0.38, chh * 0.2, u.color, 3);
-      r.text(u.symbol, cx, y + chh * 0.38 + 1, u.symbol.length > 1 ? chh * 0.15 : chh * 0.22, u.color, 'center', 800);
-      r.text(u.title, cx, y + chh * 0.76, Math.min(14, cw * 0.085), '#ffffff', 'center', 700);
+      r.ring(cx, y + chh * 0.44, chh * 0.18, col, 3);
+      r.text(u.symbol, cx, y + chh * 0.44 + 1, u.symbol.length > 1 ? chh * 0.13 : chh * 0.2, col, 'center', 800);
+      r.text(u.title, cx, y + chh * 0.77, Math.min(13.5, cw * 0.08), '#ffffff', 'center', 700);
       const lvl = this.taken[u.id] ?? 0;
       if (u.max > 1 && u.max < 10) {
-        for (let q = 0; q < u.max; q++) r.circle(cx + (q - (u.max - 1) / 2) * 10, y + chh * 0.9, 3, q < lvl ? u.color : 'rgba(255,255,255,0.2)');
+        for (let q = 0; q < u.max; q++) r.circle(cx + (q - (u.max - 1) / 2) * 10, y + chh * 0.9, 3, q < lvl ? col : 'rgba(255,255,255,0.2)');
       }
     });
   }
@@ -911,12 +969,5 @@ export class BirdHunt implements Scene {
     g.moveTo(6, 0); g.quadraticCurveTo(-2, -4 - 24 * wing, -20, -2 - 26 * wing); g.quadraticCurveTo(-10, 2, -6, 4);
     g.fill();
     g.restore();
-    // запас прочности: точки над птицей, если ей мало одного попадания
-    if (b.alive && b.maxHp > 1 && b.kind !== 4) {
-      const n = Math.min(b.maxHp, 8);
-      for (let q = 0; q < n; q++) {
-        ctx.r.circle(b.x + (q - (n - 1) / 2) * 6, b.y - b.r - 9, 2.2, q < b.hp ? '#ffffff' : 'rgba(255,255,255,0.25)');
-      }
-    }
   }
 }

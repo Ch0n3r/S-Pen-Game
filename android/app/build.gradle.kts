@@ -12,8 +12,8 @@ android {
         // S Pen Remote SDK требует Android 10+ (Note10 и новее)
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.9.0"
+        versionCode = 5
+        versionName = "0.9.1"
     }
 
     // Подпись для Play: ключ приходит из переменных окружения (секреты CI).
@@ -73,7 +73,8 @@ val copyWebBuild by tasks.registering(Copy::class) {
             )
         }
     }
-    from(webDist)
+    // Вся сборка целиком: index.html и папка music/ рядом с ним.
+    from(webDist.parentFile)
     into(layout.projectDirectory.dir("src/main/assets/game"))
 }
 

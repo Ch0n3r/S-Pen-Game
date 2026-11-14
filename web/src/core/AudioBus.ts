@@ -9,6 +9,7 @@ export class AudioBus {
 
   /** Обязательно вызвать из обработчика пользовательского жеста. */
   unlock() {
+    this.resumeMusic();
     if (this.ac) { void this.ac.resume().catch(() => {}); return; }
     const AC = window.AudioContext ?? (window as any).webkitAudioContext;
     if (!AC) return;
@@ -34,6 +35,29 @@ export class AudioBus {
     osc.stop(t + dur + 0.02);
   }
 
+  /** Шум с полосовым фильтром, частота которого плавно едет от f0 к f1. */
+  private sweep(dur: number, vol: number, f0: number, f1: number) {
+    if (!this.ac || !this.master || this.muted) return;
+    const t = this.ac.currentTime;
+    const len = Math.floor(this.ac.sampleRate * dur);
+    const buf = this.ac.createBuffer(1, len, this.ac.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+    const src = this.ac.createBufferSource();
+    src.buffer = buf;
+    const bp = this.ac.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 1.2;
+    bp.frequency.setValueAtTime(f0, t);
+    bp.frequency.exponentialRampToValueAtTime(f1, t + dur);
+    const g = this.ac.createGain();
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(vol, t + dur * 0.25);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(bp).connect(g).connect(this.master);
+    src.start(t);
+  }
+
   private noise(dur: number, vol: number, cutoff: number) {
     if (!this.ac || !this.master || this.muted) return;
     const t = this.ac.currentTime;
@@ -53,13 +77,69 @@ export class AudioBus {
   }
 
   /** Приложение свернули — звук не должен доигрывать в фоне. */
-  suspend() { void this.ac?.suspend().catch(() => {}); }
+  suspend() {
+    void this.ac?.suspend().catch(() => {});
+    this.track?.pause();
+  }
+
+  // ---------------- музыка ----------------
+  //
+  // Треки лежат отдельными файлами рядом со страницей (music/<имя>.mp3) и
+  // играются обычным <audio>: декодировать минуты музыки в память через
+  // WebAudio на телефоне дорого и незачем.
+  musicOn = true;
+  private track: HTMLAudioElement | null = null;
+  private trackName = '';
+  private level = 1;
+  private static readonly MUSIC_VOLUME = 0.32;
+
+  /** Включить трек по имени (или '' — тишина). Тот же трек не перезапускается. */
+  music(name: string) {
+    if (name === this.trackName) { this.resumeMusic(); return; }
+    this.trackName = name;
+    const old = this.track;
+    this.track = null;
+    if (old) { old.pause(); old.src = ''; }
+    if (!name) return;
+    const el = new Audio(`music/${name}.mp3`);
+    el.loop = true;
+    el.preload = 'auto';
+    this.track = el;
+    this.applyMusicVolume();
+    this.resumeMusic();
+  }
+
+  /** 1 — в полный голос, меньше — приглушить (пауза, экран итога). */
+  musicLevel(level: number) {
+    if (level === this.level) return;
+    this.level = level;
+    this.applyMusicVolume();
+  }
+
+  setMusicOn(on: boolean) {
+    this.musicOn = on;
+    if (on) this.resumeMusic(); else this.track?.pause();
+  }
+
+  private applyMusicVolume() {
+    if (this.track) this.track.volume = AudioBus.MUSIC_VOLUME * this.level;
+  }
+
+  private resumeMusic() {
+    if (!this.track || !this.musicOn || !this.track.paused) return;
+    // До первого касания браузер может запретить автозапуск — тогда
+    // попробуем ещё раз из unlock().
+    void this.track.play().catch(() => {});
+  }
 
   shot()      { this.env('square', 880, 120, 0.09, 0.25); this.noise(0.08, 0.2, 2400); }
   hit()       { this.env('triangle', 520, 180, 0.16, 0.3); }
   explode()   { this.noise(0.45, 0.45, 900); this.env('sawtooth', 160, 40, 0.4, 0.25); }
   pickup()    { this.env('sine', 660, 1320, 0.14, 0.22); }
-  boost()     { this.env('sawtooth', 180, 520, 0.28, 0.16); }
+  /** Форсаж: шипящий «вжух» — шум через полосовой фильтр, уходящий вверх. */
+  boost()     { this.sweep(0.5, 0.22, 500, 3200); this.env('sine', 240, 620, 0.35, 0.07); }
+  /** Заклинание: мягкий восходящий аккорд. */
+  cast()      { this.env('triangle', 330, 660, 0.25, 0.14); this.env('sine', 495, 990, 0.3, 0.1); }
   fail()      { this.env('sawtooth', 300, 60, 0.7, 0.3); }
   tick()      { this.env('square', 1400, 1400, 0.03, 0.1); }
   /** Отсчёт: низкий «пип» на цифрах, высокий — на старте. */

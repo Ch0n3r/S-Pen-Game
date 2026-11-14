@@ -5,16 +5,62 @@ import { clamp, damp, fbm, lerp, makeNoise1D, makeRng, TAU } from '../core/math'
 
 interface Pad { x: number; w: number; y: number; }
 
+/** Локация: цвета, тяготение, ветер. Сменяется каждые три доставки. */
+interface World {
+  name: string;
+  sky: [string, string, string];
+  far: [string, string];
+  soil: [string, string];
+  rim: string;
+  planet: [string, string, string] | null;
+  gravity: number;
+  /** Сила ветра, px/с². 0 — безветрие. */
+  wind: number;
+  /** Пыльные бури, которые закрывают обзор. */
+  storm: boolean;
+  dust: string;
+}
+const WORLDS: World[] = [
+  { name: 'ЛУНА', sky: ['#04050d', '#0b1026', '#1b1d3a'], far: ['#141731', '#1c2040'], soil: ['#565d7c', '#1e2238'],
+    rim: '#aab3d6', planet: ['#9fd0ff', '#3b6fd0', '#152a66'], gravity: 62, wind: 0, storm: false, dust: '#9aa2c0' },
+  { name: 'МАРС', sky: ['#1a0806', '#5a2412', '#c06a3a'], far: ['#3a1810', '#4a2014'], soil: ['#9a5232', '#3a1a10'],
+    rim: '#f0a878', planet: null, gravity: 76, wind: 46, storm: false, dust: '#d08a5a' },
+  { name: 'ТИТАН', sky: ['#171003', '#4a3812', '#9a7a30'], far: ['#33280e', '#40330f'], soil: ['#75632e', '#2a2410'],
+    rim: '#e6c878', planet: ['#f0dca0', '#c9a250', '#6a5020'], gravity: 68, wind: 78, storm: true, dust: '#c9a85a' },
+];
+
+/** Корабль локации: чем дальше, тем крупнее, тяжелее и неповоротливее. */
+interface Ship {
+  name: string;
+  scale: number;
+  /** Предельная угловая скорость, рад/с. */
+  turn: number;
+  /** Насколько вяло корабль набирает и гасит вращение (сек, полупериод). */
+  lag: number;
+  thrust: number;
+  burn: number;
+  /** Расход маневровых двигателей на рад/с вращения. */
+  rcs: number;
+}
+const SHIPS: Ship[] = [
+  { name: 'СКАУТ',    scale: 1.0,  turn: 1.25, lag: 0.10, thrust: 200, burn: 8.5,  rcs: 1.6 },
+  { name: 'ГРУЗОВИК', scale: 1.35, turn: 0.9,  lag: 0.17, thrust: 188, burn: 9.5,  rcs: 2.2 },
+  { name: 'ТЯГАЧ',    scale: 1.75, turn: 0.65, lag: 0.26, thrust: 176, burn: 10.5, rcs: 2.8 },
+];
+
 /**
  * MOON COURIER — посадочный модуль возит посылки между площадками.
  *
  * Управление:
- *   наклон пера влево/вправо — крен модуля (наклон = угол корпуса)
- *   кнопка стилуса           — тяга двигателя
+ *   перо влево/вправо — задаёт крен; он ОСТАЁТСЯ там, куда его поставили
+ *   кнопка стилуса    — тяга главного двигателя
  *
- * Наклон здесь задаёт именно УГОЛ, а не скорость вращения: канал наклона
- * самоцентрируется, значит стоит вернуть перо в нейтраль — модуль сам
- * встаёт вертикально. Для посадки это ровно то, что нужно.
+ * Крен набирается движением пера (канал дельт), а не наклоном: наклон сам
+ * утекает к нулю, и в долгом перелёте корабль выпрямлялся без спроса.
+ * Поворачивают корабль маневровые двигатели — медленно и за топливо.
+ *
+ * Каждые три доставки — новая локация и новый корабль: Луна и «Скаут»,
+ * Марс с ветром и «Грузовик», Титан с пыльными бурями и «Тягач».
  */
 export class MoonCourier implements Scene {
   name = 'lander';
@@ -28,31 +74,47 @@ export class MoonCourier implements Scene {
   private px = 0; private py = 0;
   private vx = 0; private vy = 0;
   private angle = 0;
+  private angVel = 0;
+  /** Заданный крен [-1;1] — рычаг, который двигают пером. */
+  private lever = 0;
   private fuel = 100;
   private thrusting = false;
   private landed = true;
   private homePad = 0;
   private target = 1;
   private deliveries = 0;
+  private stage = 0;
   private lives = 3;
   private score = 0;
   private dead = 0;       // таймер после аварии
+  private warp = 0;       // таймер перелёта на новую локацию
   private over = false;
   private overT = 0;
   private t = 0;
   private thrustSnd = 0;
+  private wind = 0;
+  private gust = 0;
+  private gustT = 3;
+  private storm = 0;
   private note: { text: string; color: string; t: number } | null = null;
 
   private static readonly WORLD = 3200;
   private static readonly STEP = 20;
-  private static readonly THRUST = 200;
   private static readonly SAFE_VY = 80;
   private static readonly SAFE_VX = 48;
   private static readonly SAFE_ANGLE = 0.38;
   private static readonly FOOT = 13;
+  /** Сколько движения пера (в долях экрана) даёт полный крен. */
+  private static readonly LEVER_GAIN = 3.2;
+  private static readonly MAX_ANGLE = 1.1;
+  private static readonly PER_STAGE = 3;
 
   private shell = new Shell('lander', () => this.restart());
   private ctxRef: SceneContext | null = null;
+
+  private get world(): World { return WORLDS[this.stage % WORLDS.length]; }
+  private get ship(): Ship { return SHIPS[Math.min(this.stage, SHIPS.length - 1)]; }
+  private get foot() { return MoonCourier.FOOT * this.ship.scale; }
 
   enter(ctx: SceneContext) {
     this.ctxRef = ctx;
@@ -63,23 +125,35 @@ export class MoonCourier implements Scene {
 
   private restart() {
     const ctx = this.ctxRef!;
-    const seed = (Date.now() & 0xffff) | 11;
-    this.rng = makeRng(seed);
-    const noise = makeNoise1D(seed);
+    this.rng = makeRng((Date.now() & 0xffff) | 11);
+    this.deliveries = 0; this.stage = 0; this.score = 0;
+    this.lives = owns(ctx.save, 'lander_life') ? 4 : 3;
+    this.over = false; this.overT = 0; this.note = null; this.dead = 0; this.warp = 0;
+    this.fuel = 100;
+    this.buildWorld();
+    ctx.r.camX = this.x; ctx.r.camY = this.y - 60;
+    ctx.r.camZoom = 1; ctx.r.camRot = 0;
+    this.shell.begin(ctx);
+  }
 
-    // рельеф
+  /** Рельеф и площадки текущей локации. */
+  private buildWorld() {
+    const seed = Math.floor(this.rng() * 65535) | 1;
+    const noise = makeNoise1D(seed);
     const n = Math.floor(MoonCourier.WORLD / MoonCourier.STEP) + 1;
+    const rough = 1 + (this.stage % WORLDS.length) * 0.18;
     this.heights = [];
     for (let i = 0; i < n; i++) {
       const u = i * 0.035;
-      this.heights.push(fbm(noise, u, 4) * 230 + fbm(noise, u * 4 + 70, 2) * 40);
+      this.heights.push(fbm(noise, u, 4) * 230 * rough + fbm(noise, u * 4 + 70, 2) * 40);
     }
-    // площадки: ровные полки через равные промежутки
+    // площадки: ровные полки; под крупный корабль — шире
     this.pads = [];
     const count = 6;
+    const base = 104 * (0.72 + this.ship.scale * 0.38);
     for (let k = 0; k < count; k++) {
       const cx = ((k + 0.5) / count) * MoonCourier.WORLD + (this.rng() - 0.5) * 160;
-      const w = 110 - k % 3 * 12;
+      const w = base - (k % 3) * 10;
       const i0 = Math.floor((cx - w / 2) / MoonCourier.STEP) - 1;
       const i1 = Math.ceil((cx + w / 2) / MoonCourier.STEP) + 1;
       const y = this.heights[Math.round(cx / MoonCourier.STEP)];
@@ -88,23 +162,17 @@ export class MoonCourier implements Scene {
     }
     this.stars = [];
     for (let i = 0; i < 110; i++) this.stars.push({ x: this.rng(), y: this.rng(), s: 0.6 + this.rng() * 1.6 });
-
-    this.deliveries = 0; this.lives = owns(ctx.save, 'lander_life') ? 4 : 3; this.score = 0;
-    this.over = false; this.overT = 0; this.note = null; this.dead = 0;
     this.homePad = 2;
     this.target = 3;
-    this.fuel = 100;
+    this.wind = 0; this.gust = 0; this.gustT = 3; this.storm = 0;
     this.putOnPad();
-    ctx.r.camX = this.x; ctx.r.camY = this.y - 60;
-    ctx.r.camZoom = 1; ctx.r.camRot = 0;
-    this.shell.begin(ctx);
   }
 
   private putOnPad() {
     const p = this.pads[this.homePad];
     this.x = this.px = p.x;
-    this.y = this.py = p.y - MoonCourier.FOOT;
-    this.vx = 0; this.vy = 0; this.angle = 0;
+    this.y = this.py = p.y - this.foot;
+    this.vx = 0; this.vy = 0; this.angle = 0; this.angVel = 0; this.lever = 0;
     this.landed = true;
     this.thrusting = false;
   }
@@ -119,14 +187,13 @@ export class MoonCourier implements Scene {
   private safeVy(ctx: SceneContext) { return MoonCourier.SAFE_VY * (owns(ctx.save, 'lander_legs') ? 1.3 : 1); }
   private safeVx(ctx: SceneContext) { return MoonCourier.SAFE_VX * (owns(ctx.save, 'lander_legs') ? 1.3 : 1); }
 
-  private gravity() { return 62 + Math.min(this.deliveries, 10) * 4; }
+  private gravity() { return this.world.gravity + Math.min(this.deliveries, 12) * 1.5; }
 
-  private say(text: string, color: string) { this.note = { text, color, t: 1.8 }; }
+  private say(text: string, color: string, t = 1.8) { this.note = { text, color, t }; }
 
   private pickTarget() {
     let next = this.target;
-    // Чем больше доставок, тем дальше следующая площадка.
-    const far = this.deliveries >= 3;
+    const far = this.deliveries % MoonCourier.PER_STAGE === 2;
     for (let tries = 0; tries < 20; tries++) {
       next = Math.floor(this.rng() * this.pads.length);
       const gap = Math.abs(next - this.homePad);
@@ -142,11 +209,27 @@ export class MoonCourier implements Scene {
     const { pen, r, audio } = ctx;
     this.t += dt;
     if (this.note) { this.note.t -= dt; if (this.note.t <= 0) this.note = null; }
+    const d = ctx.input.consumeDelta();
 
     if (this.over) {
       this.overT += dt;
       if (this.overT > 1.1) {
-        this.shell.finish(ctx, { title: 'МОДУЛИ КОНЧИЛИСЬ', score: this.score, note: `доставок: ${this.deliveries}` });
+        this.shell.finish(ctx, { title: 'МОДУЛИ КОНЧИЛИСЬ', score: this.score, note: `доставок: ${this.deliveries} · ${this.world.name}` });
+      }
+      return;
+    }
+
+    if (this.warp > 0) {
+      // перелёт на следующую локацию: экран белеет, мир строится заново
+      const before = this.warp;
+      this.warp -= dt;
+      if (before > 0.6 && this.warp <= 0.6) {
+        this.stage++;
+        this.buildWorld();
+        this.fuel = 100;
+        r.camX = this.x; r.camY = this.y - 60;
+        this.say(`${this.world.name} · ${this.ship.name}`, this.world.rim, 3);
+        audio.win();
       }
       return;
     }
@@ -161,31 +244,66 @@ export class MoonCourier implements Scene {
       return;
     }
 
+    const ship = this.ship, world = this.world;
     this.px = this.x; this.py = this.y;
     const wantThrust = pen.button && this.fuel > 0;
     this.thrusting = wantThrust;
 
+    // --- ветер и буря ------------------------------------------------------------
+    if (world.wind > 0) {
+      this.gustT -= dt;
+      if (this.gustT <= 0) { this.gustT = 2.5 + this.rng() * 4; this.gust = (this.rng() * 2 - 1) * 1.3; }
+      this.gust = damp(this.gust, 0, 1.6, dt);
+      const stormBoost = 1 + this.storm * 0.9;
+      const targetWind = world.wind * (Math.sin(this.t * 0.3) * 0.6 + this.gust) * stormBoost;
+      this.wind = damp(this.wind, targetWind, 0.5, dt);
+      this.storm = world.storm ? damp(this.storm, clamp(Math.sin(this.t * 0.13) * 1.6 - 0.5, 0, 1), 1.2, dt) : 0;
+    }
+
     if (this.landed) {
       this.angle = damp(this.angle, 0, 0.05, dt);
+      this.angVel = 0; this.lever = 0;
       if (wantThrust) { this.landed = false; this.vy = -25; }
     }
 
     if (!this.landed) {
-      // крен: наклон пера = угол корпуса
-      this.angle = damp(this.angle, clamp(pen.tiltX, -1, 1) * 1.05, 0.09, dt);
+      // --- крен: перо двигает рычаг, маневровые доворачивают корпус -------------
+      this.lever = clamp(this.lever + d.dx * MoonCourier.LEVER_GAIN, -1, 1);
+      const want = this.lever * MoonCourier.MAX_ANGLE;
+      const hasRcs = this.fuel > 0;
+      const targetVel = hasRcs ? clamp((want - this.angle) * 3.2, -ship.turn, ship.turn) : 0;
+      const prevVel = this.angVel;
+      this.angVel = damp(this.angVel, targetVel, ship.lag, dt);
+      this.angle += this.angVel * dt;
+      // Маневровые работают, когда меняют вращение, — за это и платим топливом.
+      const push = Math.abs(this.angVel - prevVel) / dt;
+      if (push > 0.25 && hasRcs) {
+        this.fuel = Math.max(0, this.fuel - push * ship.rcs * 0.35 * dt);
+        if (this.rng() < Math.min(1, push * 0.5)) {
+          // струйка бьёт из носа в сторону, противоположную развороту
+          const dir = Math.sign(this.angVel - prevVel);
+          const ca = Math.cos(this.angle), sa = Math.sin(this.angle);
+          const nose = 13 * ship.scale;
+          const nx = this.x + sa * nose - ca * dir * 8 * ship.scale;
+          const ny = this.y - ca * nose - sa * dir * 8 * ship.scale;
+          r.spawn(nx, ny, -ca * dir * 90 + this.vx, -sa * dir * 90 + this.vy, 0.22, 2.2, '#e6f2ff', { drag: 3 });
+        }
+      }
+
       this.vy += this.gravity() * dt;
+      this.vx += this.wind * 0.55 * dt;
       if (wantThrust) {
-        this.vx += Math.sin(this.angle) * MoonCourier.THRUST * dt;
-        this.vy -= Math.cos(this.angle) * MoonCourier.THRUST * dt;
-        this.fuel = Math.max(0, this.fuel - (owns(ctx.save, 'lander_tank') ? 6.4 : 8.5) * dt);
+        this.vx += Math.sin(this.angle) * ship.thrust * dt;
+        this.vy -= Math.cos(this.angle) * ship.thrust * dt;
+        this.fuel = Math.max(0, this.fuel - ship.burn * (owns(ctx.save, 'lander_tank') ? 0.75 : 1) * dt);
         this.thrustSnd -= dt;
         if (this.thrustSnd <= 0) { this.thrustSnd = 0.07; audio.thrust(); }
-        const ex = this.x - Math.sin(this.angle) * 14, ey = this.y + Math.cos(this.angle) * 14;
+        const ex = this.x - Math.sin(this.angle) * 14 * ship.scale, ey = this.y + Math.cos(this.angle) * 14 * ship.scale;
         for (let i = 0; i < 2; i++) {
           r.spawn(ex, ey,
             -Math.sin(this.angle) * 200 + (this.rng() - 0.5) * 70 + this.vx,
             Math.cos(this.angle) * 200 + (this.rng() - 0.5) * 70 + this.vy,
-            0.35, 4, this.rng() < 0.5 ? '#ffb347' : '#ffe9a8', { drag: 2 });
+            0.35, 4 * ship.scale, this.rng() < 0.5 ? '#ffb347' : '#ffe9a8', { drag: 2 });
         }
         if (this.fuel <= 0) { this.say('ТОПЛИВО КОНЧИЛОСЬ', '#ff8080'); audio.fail(); }
       }
@@ -199,13 +317,13 @@ export class MoonCourier implements Scene {
       if (this.ground(this.x) - this.y > 430 && this.vy < 0) this.vy *= Math.exp(-4 * dt);
 
       // --- касание грунта -----------------------------------------------------
-      const F = MoonCourier.FOOT;
-      const gl = this.ground(this.x - 11), gc = this.ground(this.x), gr = this.ground(this.x + 11);
+      const F = this.foot, spread = 11 * ship.scale;
+      const gl = this.ground(this.x - spread), gc = this.ground(this.x), gr = this.ground(this.x + spread);
       if (this.y + F >= Math.min(gl, gc, gr)) {
         let pad = -1;
         for (let i = 0; i < this.pads.length; i++) {
           const p = this.pads[i];
-          if (Math.abs(this.x - p.x) < p.w / 2 - 8) pad = i;
+          if (Math.abs(this.x - p.x) < p.w / 2 - spread * 0.7) pad = i;
         }
         const soft = Math.abs(this.vy) < this.safeVy(ctx) && Math.abs(this.vx) < this.safeVx(ctx)
                   && Math.abs(this.angle) < MoonCourier.SAFE_ANGLE;
@@ -214,6 +332,13 @@ export class MoonCourier implements Scene {
         else this.crash(ctx, pad < 0 ? 'МИМО ПЛОЩАДКИ'
           : Math.abs(this.angle) >= MoonCourier.SAFE_ANGLE ? 'СЛИШКОМ КРИВО' : 'СЛИШКОМ БЫСТРО');
       }
+    }
+
+    // ветер виден: пыль несётся мимо корабля
+    if (Math.abs(this.wind) > 8 && this.rng() < Math.min(0.9, Math.abs(this.wind) / 70 + this.storm)) {
+      const side = this.wind > 0 ? -1 : 1;
+      r.spawn(r.camX + side * (ctx.w * 0.55 / r.camZoom), r.camY + (this.rng() - 0.5) * ctx.h / r.camZoom,
+        this.wind * 5, (this.rng() - 0.5) * 30, 1.6, 2 + this.rng() * 3, world.dust, { additive: false, drag: 0.1 });
     }
 
     // --- камера -----------------------------------------------------------------
@@ -225,7 +350,7 @@ export class MoonCourier implements Scene {
     // В кадре всегда и модуль, и грунт под ним: камера смотрит между ними,
     // а масштаб подбирается под высоту.
     r.camY = damp(r.camY, this.y + alt * 0.42 - 18, 0.22, dt);
-    r.camZoom = damp(r.camZoom, clamp((ctx.h * 0.6) / (alt + 70), 0.48, 1.15), 0.35, dt);
+    r.camZoom = damp(r.camZoom, clamp((ctx.h * 0.6) / (alt + 70 * ship.scale), 0.48, 1.15 / Math.sqrt(ship.scale)), 0.35, dt);
   }
 
   private touchdown(ctx: SceneContext, pad: number) {
@@ -233,27 +358,34 @@ export class MoonCourier implements Scene {
     const p = this.pads[pad];
     const impact = Math.abs(this.vy);
     this.landed = true;
-    this.y = p.y - MoonCourier.FOOT;
+    this.y = p.y - this.foot;
     this.vx = 0; this.vy = 0;
     audio.thud();
     ctx.input.vibrate(20);
     for (let i = 0; i < 12; i++) {
-      r.spawn(this.x + (this.rng() - 0.5) * 30, p.y, (this.rng() - 0.5) * 160, -this.rng() * 40,
-        0.7, 4, '#9aa2c0', { additive: false, drag: 2 });
+      r.spawn(this.x + (this.rng() - 0.5) * 30 * this.ship.scale, p.y, (this.rng() - 0.5) * 160, -this.rng() * 40,
+        0.7, 4, this.world.dust, { additive: false, drag: 2 });
     }
     if (pad === this.target) {
       this.deliveries++;
       const softBonus = Math.round((1 - impact / this.safeVy(ctx)) * 200);
-      const gain = 400 + softBonus + Math.round(this.fuel) * 2 + this.deliveries * 50;
+      const gain = 400 + softBonus + Math.round(this.fuel) * 2 + this.deliveries * 50 + this.stage * 150;
       this.score += gain;
       this.fuel = Math.min(100, this.fuel + 45);
-      ctx.save.coins += 3;
+      ctx.save.coins += 3 + this.stage;
       this.homePad = pad;
-      this.pickTarget();
       audio.win();
       r.popup(this.x, this.y - 40, `+${gain}`, '#7dffb0', 20);
       r.burst(this.x, this.y, 30, 240, '#7dffb0', 0.8);
       if (softBonus > 140) this.say('МЯГКАЯ ПОСАДКА', '#7dffb0');
+      if (this.deliveries % MoonCourier.PER_STAGE === 0) {
+        // три доставки — летим на следующую локацию
+        this.warp = 1.4;
+        this.score += 500;
+        r.flash('#ffffff', 0.9);
+      } else {
+        this.pickTarget();
+      }
     } else if (pad !== this.homePad) {
       this.homePad = pad;
       ctx.audio.tick();
@@ -277,28 +409,37 @@ export class MoonCourier implements Scene {
     const { r } = ctx;
     const g = r.ctx;
     const w = ctx.w, h = ctx.h;
-    r.gradient([[0, '#04050d'], [0.7, '#0b1026'], [1, '#1b1d3a']]);
+    const world = this.world, ship = this.ship;
+    r.gradient([[0, world.sky[0]], [0.7, world.sky[1]], [1, world.sky[2]]]);
 
     r.ui();
+    const starA = world.wind > 0 ? 0.35 : 1;
     for (const s of this.stars) {
       const sx = ((s.x * w - r.camX * 0.03 * s.s) % w + w) % w;
-      g.globalAlpha = 0.35 + 0.4 * Math.abs(Math.sin(this.t * 0.8 + s.x * 40));
+      g.globalAlpha = (0.35 + 0.4 * Math.abs(Math.sin(this.t * 0.8 + s.x * 40))) * starA;
       g.fillStyle = '#ffffff';
       g.fillRect(sx, s.y * h * 0.85, s.s, s.s);
     }
     g.globalAlpha = 1;
     // планета на горизонте
-    const ex = w * 0.8 - r.camX * 0.02, ey = h * 0.24;
-    r.glow(ex, ey, 110, '#5a9bff', 0.35);
-    const planet = g.createRadialGradient(ex - 12, ey - 12, 4, ex, ey, 38);
-    planet.addColorStop(0, '#9fd0ff');
-    planet.addColorStop(0.6, '#3b6fd0');
-    planet.addColorStop(1, '#152a66');
-    g.fillStyle = planet;
-    g.beginPath(); g.arc(ex, ey, 36, 0, TAU); g.fill();
+    if (world.planet) {
+      const ex = w * 0.8 - r.camX * 0.02, ey = h * 0.24;
+      r.glow(ex, ey, 110, world.planet[1], 0.35);
+      const planet = g.createRadialGradient(ex - 12, ey - 12, 4, ex, ey, 38);
+      planet.addColorStop(0, world.planet[0]);
+      planet.addColorStop(0.6, world.planet[1]);
+      planet.addColorStop(1, world.planet[2]);
+      g.fillStyle = planet;
+      g.beginPath(); g.arc(ex, ey, 36, 0, TAU); g.fill();
+      if (this.stage % WORLDS.length === 2) {
+        // у гиганта над Титаном — кольца
+        g.strokeStyle = 'rgba(240,220,160,0.6)'; g.lineWidth = 4;
+        g.beginPath(); g.ellipse(ex, ey, 62, 12, -0.3, 0, TAU); g.stroke();
+      }
+    }
     // дальние горы
     for (let layer = 0; layer < 2; layer++) {
-      g.fillStyle = layer === 0 ? '#141731' : '#1c2040';
+      g.fillStyle = world.far[layer];
       const k = 0.12 + layer * 0.14;
       g.beginPath();
       g.moveTo(0, h);
@@ -330,8 +471,8 @@ export class MoonCourier implements Scene {
     // грунт
     if (i1 > i0) {
       const soil = g.createLinearGradient(0, r.camY - 100, 0, bottom);
-      soil.addColorStop(0, '#565d7c');
-      soil.addColorStop(1, '#1e2238');
+      soil.addColorStop(0, world.soil[0]);
+      soil.addColorStop(1, world.soil[1]);
       g.fillStyle = soil;
       g.beginPath();
       g.moveTo(i0 * STEP - (i0 === 0 ? 2000 : 0), bottom);
@@ -341,7 +482,7 @@ export class MoonCourier implements Scene {
       g.lineTo(i1 * STEP + (i1 === this.heights.length - 1 ? 2000 : 0), bottom);
       g.closePath();
       g.fill();
-      g.strokeStyle = '#aab3d6';
+      g.strokeStyle = world.rim;
       g.lineWidth = 2.5;
       g.lineJoin = 'round';
       g.beginPath();
@@ -376,22 +517,22 @@ export class MoonCourier implements Scene {
         if (isTarget && blink) r.glow(lx, p.y - 6, 16, '#7dffb0', 0.9);
         r.circle(lx, p.y - 6, 2.5, isTarget ? (blink ? '#eafff3' : '#3f8a60') : '#59607e');
       }
-      if (isTarget) r.label('ЦЕЛЬ', p.x, p.y + 26, 11 / r.camZoom, '#7dffb0', 'center');
     }
 
     r.drawParticles();
 
-    // модуль
+    // ---- корабль -------------------------------------------------------------
     if (this.dead <= 0 && !this.over) {
       const ix = lerp(this.px, this.x, alpha), iy = lerp(this.py, this.y, alpha);
       g.save();
       g.translate(ix, iy);
       g.rotate(this.angle);
-      // На общем плане модуль рисуется крупнее, чтобы не превращаться в точку.
-      const big = Math.max(1, 0.8 / r.camZoom);
-      g.translate(0, MoonCourier.FOOT);
+      // На общем плане корабль рисуется крупнее, чтобы не превращаться в точку.
+      const big = Math.max(1, 0.8 / (r.camZoom * ship.scale)) * ship.scale;
+      g.translate(0, this.foot);
       g.scale(big, big);
       g.translate(0, -MoonCourier.FOOT);
+      const kind = Math.min(this.stage, SHIPS.length - 1);
       if (this.thrusting) {
         const fl = 16 + Math.sin(this.t * 50) * 5;
         r.glow(0, 16, 30, '#ffb347', 0.8);
@@ -410,28 +551,59 @@ export class MoonCourier implements Scene {
       // сопло
       g.fillStyle = '#6b7396';
       g.beginPath(); g.moveTo(-4, 6); g.lineTo(-6, 11); g.lineTo(6, 11); g.lineTo(4, 6); g.fill();
+      // боковые баки у грузовика и тягача
+      if (kind >= 1) {
+        r.roundRect(-14.5, -6, 5, 12, 2.5, kind === 2 ? '#e0a45a' : '#9fb0d8');
+        r.roundRect(9.5, -6, 5, 12, 2.5, kind === 2 ? '#e0a45a' : '#9fb0d8');
+      }
       // корпус
-      r.roundRect(-10, -11, 20, 18, 6, '#e6ecff');
-      r.roundRect(-10, 1, 20, 6, 3, '#b3bfe6');
-      r.circle(0, -3, 4.5, '#1b2a55');
-      r.circle(-1.2, -4.2, 1.5, '#7fb6ff');
+      const hull = kind === 0 ? '#e6ecff' : kind === 1 ? '#dfe6f5' : '#f0e2c4';
+      r.roundRect(-10, kind === 2 ? -15 : -11, 20, kind === 2 ? 22 : 18, 6, hull);
+      r.roundRect(-10, 1, 20, 6, 3, kind === 2 ? '#c9a878' : '#b3bfe6');
+      r.circle(0, kind === 2 ? -6 : -3, 4.5, '#1b2a55');
+      r.circle(-1.2, kind === 2 ? -7.2 : -4.2, 1.5, '#7fb6ff');
+      // сопла маневровых — точки у «плеч»
+      r.circle(-10, -9, 1.3, '#56607f'); r.circle(10, -9, 1.3, '#56607f');
       // посылка на крыше
-      r.roundRect(-4, -16, 8, 6, 1.5, '#ffb347');
+      r.roundRect(-4, kind === 2 ? -20 : -16, 8, 6, 1.5, '#ffb347');
       g.restore();
     }
 
     r.drawPopups();
     r.restore();
 
-    // ---- HUD -----------------------------------------------------------------
+    // ---- буря и перелёт --------------------------------------------------------
     r.ui();
+    if (this.storm > 0.02) {
+      // пылевая буря: сплошная дымка и бегущие по ветру полосы
+      g.fillStyle = world.dust;
+      g.globalAlpha = this.storm * 0.42;
+      g.fillRect(0, 0, w, h);
+      g.globalAlpha = this.storm * 0.22;
+      const dir = this.wind >= 0 ? 1 : -1;
+      for (let i = 0; i < 7; i++) {
+        const bw = w * (0.5 + (i % 3) * 0.25);
+        const bx = ((this.t * (130 + i * 37) * dir + i * 313) % (w + bw) + (w + bw)) % (w + bw) - bw;
+        g.fillRect(bx, (i / 7) * h + Math.sin(this.t + i) * 12, bw, 16 + (i % 3) * 14);
+      }
+      g.globalAlpha = 1;
+    }
+    if (this.warp > 0) {
+      g.globalAlpha = clamp(1 - Math.abs(this.warp - 0.6) / 0.6, 0, 1);
+      g.fillStyle = '#ffffff';
+      g.fillRect(0, 0, w, h);
+      g.globalAlpha = 1;
+    }
+
+    // ---- HUD -----------------------------------------------------------------
     r.vignette(0.4);
     r.label(`${Math.floor(this.score)}`, 18, 28, 26, '#ffffff', 'left', 800);
-    r.roundRect(18, 46, 10, 9, 2, '#ffb347');
-    r.label(`${this.deliveries}`, 34, 51, 13, '#ffd9a0');
-    for (let i = 0; i < this.lives; i++) {
-      r.roundRect(18 + i * 16, 64, 11, 11, 3, '#e6ecff');
+    r.label(`${world.name} · ${ship.name}`, 18, 51, 11, world.rim);
+    // посылки до следующей локации
+    for (let i = 0; i < MoonCourier.PER_STAGE; i++) {
+      r.roundRect(18 + i * 15, 60, 11, 10, 2, i < this.deliveries % MoonCourier.PER_STAGE ? '#ffb347' : 'rgba(255,255,255,0.18)');
     }
+    for (let i = 0; i < this.lives; i++) r.roundRect(18 + i * 15, 76, 10, 10, 3, '#e6ecff');
 
     // топливо и приборы
     const bx = w / 2 - 80;
@@ -443,6 +615,28 @@ export class MoonCourier implements Scene {
     r.text(`↓ ${Math.abs(this.vy).toFixed(0)}`, bx, 44, 12.5, okV ? good : bad, 'left', 700);
     r.text(`↔ ${Math.abs(this.vx).toFixed(0)}`, bx + 58, 44, 12.5, okH ? good : bad, 'left', 700);
     r.text(`∠ ${Math.abs(this.angle * 57.3).toFixed(0)}°`, bx + 116, 44, 12.5, okA ? good : bad, 'left', 700);
+
+    // рычаг крена: где он стоит и где сейчас корпус
+    {
+      const gx = w / 2 - 60, gy = 68, gw = 120;
+      r.roundRect(gx, gy, gw, 5, 2.5, 'rgba(255,255,255,0.16)');
+      r.roundRect(gx + gw / 2 - 0.5, gy - 2, 1, 9, 0, 'rgba(255,255,255,0.4)');
+      r.roundRect(gx + gw / 2 - 2 + (this.angle / MoonCourier.MAX_ANGLE) * (gw / 2 - 2), gy - 1, 4, 7, 2, 'rgba(255,255,255,0.55)');
+      r.roundRect(gx + gw / 2 - 3 + this.lever * (gw / 2 - 3), gy - 3, 6, 11, 3, '#5ad2ff');
+    }
+
+    // ветер: стрелка тем длиннее, чем он сильнее
+    if (world.wind > 0) {
+      const wx = w - 96, wy = 76;
+      const len = clamp(this.wind / 90, -1, 1) * 30;
+      r.panel(wx - 40, wy - 13, 80, 26, 13, 0.5);
+      g.strokeStyle = Math.abs(len) > 18 ? '#ff9f6b' : '#cfe0ff'; g.fillStyle = g.strokeStyle;
+      g.lineWidth = 3; g.lineCap = 'round';
+      g.beginPath(); g.moveTo(wx - len, wy); g.lineTo(wx + len, wy); g.stroke();
+      const s = Math.sign(len) || 1;
+      g.beginPath(); g.moveTo(wx + len + s * 7, wy); g.lineTo(wx + len - s * 2, wy - 6); g.lineTo(wx + len - s * 2, wy + 6); g.fill();
+      g.lineCap = 'butt';
+    }
 
     // стрелка к цели, если она за краем экрана
     const sx = (tp.x - r.camX) * r.camZoom + w / 2;
@@ -457,14 +651,12 @@ export class MoonCourier implements Scene {
       r.label(`${Math.round(Math.abs(tp.x - this.x) / 10)} м`, ax - dir * 14, ay, 12, '#7dffb0', dir < 0 ? 'left' : 'right');
     }
 
-    if (this.landed && this.dead <= 0 && !this.over) {
-      g.globalAlpha = 0.6 + Math.sin(this.t * 5) * 0.4;
-      drawGesture(r, 'hold', w / 2, h * 0.32, 46, '#ffb347', this.t);
-      g.globalAlpha = 1;
+    if (this.landed && this.dead <= 0 && !this.over && this.warp <= 0) {
+      drawGesture(r, 'hold', w / 2, h * 0.36, 46, '#ffb347', this.t);
     }
     if (this.note) {
       g.globalAlpha = clamp(this.note.t * 2.5, 0, 1);
-      r.label(this.note.text, w / 2, h * 0.22, 17, this.note.color, 'center', 800);
+      r.juice(this.note.text, w / 2, h * 0.24, 17, this.note.color, 0.3);
       g.globalAlpha = 1;
     }
     r.restore();

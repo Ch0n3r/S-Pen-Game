@@ -388,6 +388,22 @@ class SPenBridge(
     @JavascriptInterface
     fun vibrate(ms: Int) = Haptics.buzz(activity, ms)
 
+    /** Открыть ссылку во внешнем браузере. Только https — игра не должна
+     *  уметь запускать произвольные схемы. */
+    @JavascriptInterface
+    fun openUrl(url: String) {
+        if (!url.startsWith("https://")) return
+        activity.runOnUiThread {
+            try {
+                activity.startActivity(
+                    android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                )
+            } catch (e: Throwable) {
+                Log.w(TAG, "openUrl: ${e.message}")
+            }
+        }
+    }
+
     /** Дискретные события кнопки пушим в JS, чтобы не терять быстрые тапы между кадрами. */
     private fun emitDiscrete(kind: String, held: Long) {
         val js = "window.__spen && window.__spen.onEvent('$kind', $held);"

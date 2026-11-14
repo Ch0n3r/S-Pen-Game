@@ -4,7 +4,17 @@ import { buildRuneRecognizer, buildRuneTemplates, Pt } from '../core/GestureReco
 import { PointerCursor } from '../input/PointerCursor';
 import { clamp, compact, makeRng, TAU } from '../core/math';
 
-type FoeType = 'imp' | 'knight' | 'bat' | 'golem' | 'boss';
+type FoeType = 'imp' | 'knight' | 'bat' | 'golem' | 'frost' | 'shaman' | 'boss';
+
+/** Стихия урона. У каждого врага своя слабость и своя неуязвимость. */
+type Elem = 'fire' | 'ice' | 'elec' | 'air' | 'steam';
+const ELEM: Record<Elem, { name: string; color: string; symbol: string }> = {
+  fire:  { name: 'огонь',  color: '#ff8a4a', symbol: '▲' },
+  ice:   { name: 'лёд',    color: '#8fe0ff', symbol: '✱' },
+  elec:  { name: 'молния', color: '#d8c8ff', symbol: 'ϟ' },
+  air:   { name: 'вихрь',  color: '#b388ff', symbol: '◎' },
+  steam: { name: 'пар',    color: '#f2f6ff', symbol: '≋' },
+};
 interface Foe {
   x: number; y: number; r: number; hp: number; maxHp: number;
   speed: number; type: FoeType;
@@ -13,6 +23,12 @@ interface Foe {
   mark: number;
   /** Таймеры босса: призыв и огненный шар. */
   t1: number; t2: number;
+  /** Щит-оберег шамана и босса: пробивается только этой стихией. */
+  ward: Elem | null;
+  /** Оберег сбит: враг оглушён и уязвим, сек. */
+  stun: number;
+  /** Чтобы «иммунитет» и «×2» не сыпались каждый кадр. */
+  msgT: number;
 }
 interface Bolt { x: number; y: number; vx: number; vy: number; life: number; }
 
@@ -43,12 +59,19 @@ const COMBOS: Combo[] = [
 ];
 const COMBO_WINDOW = 5;
 
-const FOE: Record<FoeType, { r: number; pts: number; dmg: number }> = {
-  imp:    { r: 14, pts: 60,   dmg: 7 },
-  bat:    { r: 17, pts: 120,  dmg: 10 },
-  knight: { r: 20, pts: 140,  dmg: 12 },
-  golem:  { r: 28, pts: 260,  dmg: 22 },
-  boss:   { r: 44, pts: 2000, dmg: 60 },
+/**
+ * Бестиарий. weak — стихия, от которой урон вдвое; immune — та, что не берёт
+ * вовсе. Огненного беса бесполезно жечь, голема — бить током, а рыцаря в
+ * латах не утащить вихрем.
+ */
+const FOE: Record<FoeType, { r: number; pts: number; dmg: number; weak: Elem | null; immune: Elem | null }> = {
+  imp:    { r: 14, pts: 60,   dmg: 7,  weak: 'ice',   immune: 'fire' },
+  bat:    { r: 17, pts: 120,  dmg: 10, weak: 'air',   immune: null },
+  knight: { r: 20, pts: 140,  dmg: 12, weak: 'elec',  immune: 'air' },
+  golem:  { r: 28, pts: 260,  dmg: 22, weak: 'steam', immune: 'elec' },
+  frost:  { r: 16, pts: 150,  dmg: 12, weak: 'fire',  immune: 'ice' },
+  shaman: { r: 24, pts: 700,  dmg: 30, weak: null,    immune: null },
+  boss:   { r: 44, pts: 2000, dmg: 60, weak: null,    immune: null },
 };
 
 /** Короткоживущий рисованный эффект заклинания. */
@@ -227,13 +250,13 @@ export class InkRunes implements Scene {
     this.ghostColor = info.color;
     this.say(info.name, info.color);
     ctx.input.vibrate(35);
-    ctx.audio.boost();
+    ctx.audio.cast();
     const { r } = ctx;
 
     switch (rune) {
       case 'fire': {
         // Огненный шар: урон по площади + горение
-        this.blast(ctx, x, y, 140, 48, (f) => { f.burn = 3; });
+        this.blast(ctx, x, y, 140, 48, 'fire', (f) => { f.burn = 3; });
         r.burst(x, y, 46, 420, '#ff7a3c', 0.8);
         r.burst(x, y, 16, 200, '#ffe08a', 0.5);
         this.addFx('ring', x, y, 140, info.color, 0.4);
@@ -244,7 +267,7 @@ export class InkRunes implements Scene {
       }
       case 'ice': {
         // Ледяная волна: заморозка всех вокруг точки
-        this.blast(ctx, x, y, 200, 12, (f) => { f.frozen = 3; r.burst(f.x, f.y, 8, 120, '#9fe8ff', 0.5); }, true);
+        this.blast(ctx, x, y, 200, 12, 'ice', (f) => { f.frozen = 3; r.burst(f.x, f.y, 8, 120, '#9fe8ff', 0.5); }, true);
         this.addFx('ring', x, y, 200, info.color, 0.5);
         r.flash('#9fe8ff', 0.12);
         break;
@@ -282,19 +305,19 @@ export class InkRunes implements Scene {
   }
 
   /** Урон по площади с линейным спадом; each — добавка для каждого задетого. */
-  private blast(_ctx: SceneContext, x: number, y: number, radius: number, dmg: number,
-                each?: (f: Foe) => void, flat = false) {
+  private blast(_ctx: SceneContext, x: number, y: number, radius: number, dmg: number, elem: Elem,
+                each?: (f: Foe) => void, flat = false, combo = false) {
     for (const f of this.foes) {
       if (!f.alive) continue;
       const d = Math.hypot(f.x - x, f.y - y);
       if (d > radius + f.r) continue;
-      this.hurt(f, flat ? dmg : dmg * (1 - clamp(d / (radius * 1.6), 0, 0.7)));
-      each?.(f);
+      this.hurt(f, flat ? dmg : dmg * (1 - clamp(d / (radius * 1.6), 0, 0.7)), elem, combo);
+      if (this.affects(f, elem)) each?.(f);
     }
   }
 
   /** Цепная молния от точки. Возвращает false, если бить некого. */
-  private lightning(ctx: SceneContext, x: number, y: number, jumps: number, dmg: number, color: string): boolean {
+  private lightning(ctx: SceneContext, x: number, y: number, jumps: number, dmg: number, color: string, combo = false): boolean {
     const stamp = ++this.stamp;
     let sx = x, sy = y;
     let range = 420;
@@ -309,7 +332,7 @@ export class InkRunes implements Scene {
       }
       if (!best) break;
       best.mark = stamp;
-      this.hurt(best, Math.max(12, dmg - jump * 4));
+      this.hurt(best, Math.max(12, dmg - jump * 4), 'elec', combo);
       ctx.r.burst(best.x, best.y, 8, 160, '#e0d6ff', 0.3);
       pts.push(best.x, best.y);
       sx = best.x; sy = best.y;
@@ -334,7 +357,7 @@ export class InkRunes implements Scene {
     switch (c.id) {
       case 'steam':
         // Огонь по льду — взрыв пара втрое шире огненного шара.
-        this.blast(ctx, x, y, 250, 75, (f) => { f.frozen = 0; });
+        this.blast(ctx, x, y, 250, 75, 'steam', (f) => { f.frozen = 0; }, false, true);
         this.addFx('ring', x, y, 250, '#ffffff', 0.6);
         for (let i = 0; i < 50; i++) {
           const a = this.rng() * TAU, sp = 80 + this.rng() * 320;
@@ -345,6 +368,8 @@ export class InkRunes implements Scene {
       case 'ring':
         // Кольцо огня держится вокруг ядра и жжёт всех, кто подошёл.
         this.fireRing = 7;
+        // сам взмах кольца — комбо-удар огнём по всем, кто уже внутри
+        this.blast(ctx, core.x, core.y, 170, 40, 'fire', (f) => { f.burn = 3; }, true, true);
         this.addFx('ring', core.x, core.y, 170, c.color, 0.6);
         break;
       case 'shatter': {
@@ -354,10 +379,10 @@ export class InkRunes implements Scene {
           if (!f.alive || f.frozen <= 0) continue;
           n++;
           f.frozen = 0;
-          this.hurt(f, 95);
+          this.hurt(f, 95, 'ice', true);
           r.burst(f.x, f.y, 22, 300, '#cfefff', 0.6);
         }
-        if (n === 0) this.lightning(ctx, x, y, 4, 34, c.color);
+        if (n === 0) this.lightning(ctx, x, y, 4, 34, c.color, true);
         else r.addShake(12);
         break;
       }
@@ -367,8 +392,8 @@ export class InkRunes implements Scene {
         for (const f of this.foes) {
           if (!f.alive || n >= 8) continue;
           n++;
-          this.hurt(f, 48);
-          f.burn = 3;
+          this.hurt(f, 48, 'elec', true);
+          if (this.affects(f, 'fire')) f.burn = 3;
           const b = this.addFx('bolt', f.x, 0, 0, c.color, 0.35);
           b.pts = [f.x + (this.rng() - 0.5) * 80, -20, f.x, f.y];
           r.burst(f.x, f.y, 10, 200, '#ffd166', 0.4);
@@ -384,7 +409,8 @@ export class InkRunes implements Scene {
           const dx = f.x - core.x, dy = f.y - core.y;
           const d = Math.hypot(dx, dy) || 1;
           if (d > 300) continue;
-          f.frozen = 4.5;
+          this.hurt(f, 20, 'ice', true);
+          if (this.affects(f, 'ice')) f.frozen = 4.5;
           if (f.type !== 'boss') { f.x += (dx / d) * 70; f.y += (dy / d) * 70; }
           r.burst(f.x, f.y, 8, 120, '#9fe8ff', 0.5);
         }
@@ -396,6 +422,7 @@ export class InkRunes implements Scene {
         if (this.vortexTimer <= 0) { this.vortexX = x; this.vortexY = y; }
         this.vortexTimer = Math.max(this.vortexTimer, 0) + 2.4;
         this.vortexFire = true;
+        this.blast(ctx, this.vortexX, this.vortexY, 300, 45, 'air', undefined, true, true);
         break;
     }
   }
@@ -406,9 +433,57 @@ export class InkRunes implements Scene {
     return f;
   }
 
-  private hurt(f: Foe, dmg: number) {
-    f.hp -= dmg;
-    f.hurt = 0.15;
+  /**
+   * Урон с учётом стихии. combo — удар пришёл от комбо-заклинания: только
+   * такие пробивают оберег босса. silent — урон «по тикам» (горение, вихрь),
+   * без надписей.
+   */
+  private hurt(f: Foe, dmg: number, elem: Elem, combo = false, silent = false) {
+    const info = FOE[f.type];
+    const r = this.ctxRef?.r;
+    let mult = 1;
+    if (info.immune === elem) mult = 0;
+    else if (info.weak === elem) mult = 2;
+    if (f.ward) {
+      // Оберег: всё, кроме нужной стихии, почти не проходит. Боссу нужна
+      // именно комбо-атака этой стихии, шаману хватит и простой руны.
+      const breaks = f.ward === elem && (f.type !== 'boss' || combo);
+      if (breaks) {
+        mult = 3;
+        f.stun = f.type === 'boss' ? 3.5 : 5;
+        f.ward = null;
+        r?.burst(f.x, f.y, 30, 320, ELEM[elem].color, 0.7);
+        r?.popup(f.x, f.y - f.r - 26, 'ОБЕРЕГ СБИТ', ELEM[elem].color, 16);
+        this.ctxRef?.audio.explode();
+      } else if (f.stun <= 0) mult *= f.type === 'boss' ? 0.35 : 0.15;
+    }
+    if (f.stun > 0) mult *= 1.5;
+    if (!silent && f.msgT <= 0 && r) {
+      if (mult === 0) { r.popup(f.x, f.y - f.r - 14, 'иммунитет', '#9aa6c8', 11); f.msgT = 0.8; }
+      else if (info.weak === elem) { r.popup(f.x, f.y - f.r - 14, '×2', ELEM[elem].color, 15); f.msgT = 0.5; }
+      else if (f.ward && f.stun <= 0) { r.popup(f.x, f.y - f.r - 14, `нужен ${ELEM[f.ward].name}`, ELEM[f.ward].color, 11); f.msgT = 1; }
+    }
+    f.hp -= dmg * mult;
+    if (mult > 0) f.hurt = silent ? Math.max(f.hurt, 0.04) : 0.15;
+  }
+
+  /** Можно ли поджечь/заморозить: неуязвимых к стихии её эффекты не берут. */
+  private affects(f: Foe, elem: Elem) { return FOE[f.type].immune !== elem; }
+
+  /** Какими стихиями сейчас может быть оберег: теми, что игроку доступны. */
+  private wardPool(boss: boolean): Elem[] {
+    if (!boss) return ['fire', 'ice', 'elec', 'air'];
+    const pool: Elem[] = [];
+    const add = (e: Elem) => { if (!pool.includes(e)) pool.push(e); };
+    for (const c of COMBOS) {
+      if (!this.unlocked.includes(c.id)) continue;
+      if (c.id === 'steam') add('steam');
+      if (c.id === 'ring') add('fire');
+      if (c.id === 'shatter' || c.id === 'wall') add('ice');
+      if (c.id === 'storm') add('elec');
+      if (c.id === 'tornado') add('air');
+    }
+    return pool.length ? pool : ['steam'];
   }
 
   update(ctx: SceneContext, dt: number) {
@@ -505,13 +580,14 @@ export class InkRunes implements Scene {
         const dx = this.vortexX - f.x, dy = this.vortexY - f.y;
         const dist = Math.hypot(dx, dy) || 1;
         if (dist < 300) {
-          if (f.type !== 'boss') {
+          // тяжёлых (рыцарь в латах, шаман под оберегом, босс) вихрь не утащит
+          if (this.affects(f, 'air') && f.type !== 'boss' && !(f.ward && f.stun <= 0)) {
             const pull = Math.min(dist, 240 * dt);
             f.x += (dx / dist) * pull;
             f.y += (dy / dist) * pull;
           }
-          f.hp -= dps * dt;
-          if (this.vortexFire) f.burn = Math.max(f.burn, 1);
+          this.hurt(f, dps * dt, 'air', false, true);
+          if (this.vortexFire && this.affects(f, 'fire')) f.burn = Math.max(f.burn, 1);
         }
       }
       for (let i = 0; i < 3; i++) {
@@ -528,7 +604,10 @@ export class InkRunes implements Scene {
       this.fireRing -= dt;
       for (const f of this.foes) {
         if (!f.alive) continue;
-        if (Math.hypot(f.x - core.x, f.y - core.y) < 170 + f.r) { f.hp -= 32 * dt; f.burn = Math.max(f.burn, 0.6); }
+        if (Math.hypot(f.x - core.x, f.y - core.y) < 170 + f.r) {
+          this.hurt(f, 32 * dt, 'fire', false, true);
+          if (this.affects(f, 'fire')) f.burn = Math.max(f.burn, 0.6);
+        }
       }
       const a = this.rng() * TAU;
       r.spawn(core.x + Math.cos(a) * 170, core.y + Math.sin(a) * 170 * 0.6, 0, -90, 0.5, 4, '#ff9a3c');
@@ -549,17 +628,27 @@ export class InkRunes implements Scene {
     for (const f of this.foes) {
       if (!f.alive) continue;
       f.hurt = Math.max(0, f.hurt - dt);
+      f.msgT = Math.max(0, f.msgT - dt);
+      if (f.stun > 0) {
+        f.stun -= dt;
+        // оглушение прошло — оберег возвращается, уже другой стихии
+        if (f.stun <= 0 && (f.type === 'boss' || f.type === 'shaman')) {
+          const pool = this.wardPool(f.type === 'boss');
+          f.ward = pool[Math.floor(this.rng() * pool.length)];
+        }
+      }
 
       if (f.burn > 0) {
-        f.burn -= dt; f.hp -= 14 * dt;
+        f.burn -= dt; this.hurt(f, 14 * dt, 'fire', false, true);
         if (this.rng() < 0.4) r.spawn(f.x + (this.rng() - 0.5) * f.r, f.y, (this.rng() - 0.5) * 40, -70, 0.4, 3, '#ff9a4a');
       }
       const boss = f.type === 'boss';
       // Босса лёд только притормаживает.
-      const slow = f.frozen > 0 ? (boss ? 0.55 : 0.2) : 1;
+      const slow = f.stun > 0 ? 0 : f.frozen > 0 ? (boss ? 0.55 : 0.2) : 1;
       if (f.frozen > 0) f.frozen -= dt;
       // В воронке враг к ядру не идёт — она его держит.
-      const held = !boss && this.vortexTimer > 0 && Math.hypot(this.vortexX - f.x, this.vortexY - f.y) < 300;
+      const held = !boss && this.affects(f, 'air') && !(f.ward && f.stun <= 0)
+        && this.vortexTimer > 0 && Math.hypot(this.vortexX - f.x, this.vortexY - f.y) < 300;
 
       const dx = core.x - f.x, dy = core.y - f.y;
       const dist = Math.hypot(dx, dy) || 1;
@@ -586,6 +675,13 @@ export class InkRunes implements Scene {
         f.x += (dx / dist) * f.speed * slow * dt;
         f.y += (dy / dist) * f.speed * slow * dt;
         if (f.type === 'bat') f.x += Math.sin(this.t * 3 + f.wob) * 70 * slow * dt;
+        if (f.type === 'shaman' && slow > 0) {
+          // шаман лечит свиту вокруг себя — его стоит выбить первым
+          for (const o of this.foes) {
+            if (o === f || !o.alive || o.hp >= o.maxHp) continue;
+            if (Math.hypot(o.x - f.x, o.y - f.y) < 150) o.hp = Math.min(o.maxHp, o.hp + 9 * dt);
+          }
+        }
       }
 
       if (f.hp <= 0) {
@@ -636,6 +732,8 @@ export class InkRunes implements Scene {
              : type === 'imp' ? 24 + w
              : type === 'bat' ? 40 + w * 4
              : type === 'boss' ? 520 + w * 70
+             : type === 'shaman' ? 240 + w * 28
+             : type === 'frost' ? 46 + w * 5
              : 50 + w * 5;
     this.foes.push({
       x: clamp(x, 24, ctx.w - 24), y,
@@ -643,10 +741,16 @@ export class InkRunes implements Scene {
       speed: type === 'imp' ? 70 + w * 2.5
            : type === 'golem' ? 26 + w * 0.5
            : type === 'boss' ? 20
+           : type === 'shaman' ? 24
            : type === 'bat' ? 50 + w * 1.6
            : 42 + w * 1.6,
       type, frozen: 0, burn: 0, alive: true, wob: this.rng() * TAU, hurt: 0, mark: 0, t1: 3, t2: 4.5,
+      ward: null, stun: 0, msgT: 0,
     });
+    if (type === 'boss' || type === 'shaman') {
+      const pool = this.wardPool(type === 'boss');
+      this.foes[this.foes.length - 1].ward = pool[Math.floor(this.rng() * pool.length)];
+    }
   }
 
   private spawnWave(ctx: SceneContext) {
@@ -657,13 +761,16 @@ export class InkRunes implements Scene {
       for (let i = 0; i < 4; i++) this.addFoe(ctx, 'imp', ctx.w * (0.15 + i * 0.23), -40 - i * 30);
       return;
     }
+    // За две волны до босса приходит шаман с оберегом.
+    if (this.wave % 5 === 3) this.addFoe(ctx, 'shaman', ctx.w * (0.3 + this.rng() * 0.4), -60);
     const n = Math.min(3 + Math.floor(this.wave * 1.5), 16);
     for (let i = 0; i < n; i++) {
       const roll = this.rng();
       const type: FoeType =
         this.wave > 3 && roll < 0.16 ? 'golem'
-        : roll < 0.42 ? 'imp'
-        : roll < 0.66 ? 'bat'
+        : roll < 0.4 ? 'imp'
+        : roll < 0.6 ? 'bat'
+        : this.wave > 1 && roll < 0.78 ? 'frost'
         : 'knight';
       // Держим дистанцию от ядра по горизонтали: иначе первая же волна
       // падает прямо на него и отнимает здоровье до первого заклинания.
@@ -885,8 +992,8 @@ export class InkRunes implements Scene {
     const frozen = f.frozen > 0;
     const R = f.r;
     const walk = frozen ? 0 : Math.sin(this.t * 8 + f.wob);
-    const bob = f.type === 'bat' || f.type === 'boss' ? (frozen ? 0 : Math.sin(this.t * 5 + f.wob) * 3) : Math.abs(walk) * -2;
-    const flying = f.type === 'bat' || f.type === 'imp' || f.type === 'boss';
+    const bob = f.type === 'bat' || f.type === 'boss' || f.type === 'frost' ? (frozen ? 0 : Math.sin(this.t * 5 + f.wob) * 3) : Math.abs(walk) * -2;
+    const flying = f.type === 'bat' || f.type === 'imp' || f.type === 'boss' || f.type === 'frost';
 
     // тень на полу
     g.fillStyle = 'rgba(0,0,0,0.35)';
@@ -1033,6 +1140,47 @@ export class InkRunes implements Scene {
         g.fillRect(-R * 0.24, -R * 0.9, R * 0.16, R * 0.1); g.fillRect(R * 0.08, -R * 0.9, R * 0.16, R * 0.1);
         break;
       }
+      case 'frost': {
+        // ледяной дух: парящий кристалл с осколками вокруг
+        r.glow(0, 0, R * 1.8, '#8fe0ff', 0.45);
+        g.fillStyle = '#bfeeff';
+        g.beginPath(); g.moveTo(0, -R * 1.3); g.lineTo(R * 0.75, -R * 0.1); g.lineTo(R * 0.35, R * 1.0); g.lineTo(-R * 0.35, R * 1.0); g.lineTo(-R * 0.75, -R * 0.1); g.closePath(); g.fill();
+        g.fillStyle = '#6fc4ee';
+        g.beginPath(); g.moveTo(0, -R * 1.3); g.lineTo(R * 0.75, -R * 0.1); g.lineTo(0, R * 0.2); g.closePath(); g.fill();
+        g.fillStyle = '#e8fbff';
+        g.beginPath(); g.moveTo(0, -R * 1.3); g.lineTo(0, R * 0.2); g.lineTo(-R * 0.75, -R * 0.1); g.closePath(); g.fill();
+        for (let k = 0; k < 3; k++) {
+          const a = this.t * 2 + f.wob + k * (TAU / 3);
+          const sx = Math.cos(a) * R * 1.35, sy = Math.sin(a) * R * 0.5 + R * 0.1;
+          g.fillStyle = '#d6f6ff';
+          g.beginPath(); g.moveTo(sx, sy - R * 0.3); g.lineTo(sx + R * 0.16, sy); g.lineTo(sx, sy + R * 0.3); g.lineTo(sx - R * 0.16, sy); g.fill();
+        }
+        g.fillStyle = '#1b3a5c';
+        g.beginPath(); g.arc(-R * 0.22, -R * 0.25, R * 0.1, 0, TAU); g.arc(R * 0.22, -R * 0.25, R * 0.1, 0, TAU); g.fill();
+        break;
+      }
+      case 'shaman': {
+        // шаман: балахон, рогатая маска, посох с шаром стихии оберега
+        const wc = f.ward ? ELEM[f.ward].color : '#8a8fa8';
+        g.fillStyle = '#2f2a4a';
+        g.beginPath(); g.moveTo(-R * 0.75, R * 1.05); g.lineTo(-R * 0.5, -R * 0.4); g.lineTo(R * 0.5, -R * 0.4); g.lineTo(R * 0.75, R * 1.05); g.closePath(); g.fill();
+        g.fillStyle = '#4a4274';
+        g.beginPath(); g.moveTo(-R * 0.3, R * 1.05); g.lineTo(-R * 0.14, -R * 0.2); g.lineTo(R * 0.14, -R * 0.2); g.lineTo(R * 0.3, R * 1.05); g.fill();
+        // маска
+        g.fillStyle = '#e8dcc0';
+        g.beginPath(); g.ellipse(0, -R * 0.75, R * 0.42, R * 0.5, 0, 0, TAU); g.fill();
+        g.fillStyle = '#2a1c1c';
+        g.beginPath(); g.ellipse(-R * 0.17, -R * 0.82, R * 0.1, R * 0.14, 0.3, 0, TAU); g.ellipse(R * 0.17, -R * 0.82, R * 0.1, R * 0.14, -0.3, 0, TAU); g.fill();
+        g.fillRect(-R * 0.12, -R * 0.52, R * 0.24, R * 0.05);
+        g.fillStyle = '#c9b48a';
+        for (const s of [-1, 1]) { g.beginPath(); g.moveTo(s * R * 0.3, -R * 1.1); g.lineTo(s * R * 0.7, -R * 1.7); g.lineTo(s * R * 0.42, -R * 0.95); g.fill(); }
+        // посох
+        g.strokeStyle = '#7a5a3a'; g.lineWidth = 3;
+        g.beginPath(); g.moveTo(R * 0.95, R * 1.05); g.lineTo(R * 0.95, -R * 1.2); g.stroke();
+        r.glow(R * 0.95, -R * 1.4, R * 0.9, wc, 0.8);
+        r.circle(R * 0.95, -R * 1.4, R * 0.24, wc);
+        break;
+      }
       case 'boss': {
         const flap = Math.sin(this.t * 4 + f.wob);
         r.glow(0, 0, R * 2.6, '#ff3a4a', 0.3);
@@ -1094,6 +1242,24 @@ export class InkRunes implements Scene {
       }
       g.stroke();
     }
+    if (f.ward && f.stun <= 0) {
+      // оберег: пузырь цвета стихии, которой его можно сбить
+      const wc = ELEM[f.ward].color;
+      g.strokeStyle = wc; g.lineWidth = 2.5;
+      g.globalAlpha = 0.55 + Math.sin(this.t * 5) * 0.2;
+      g.beginPath(); g.arc(0, -R * 0.15, R * (f.type === 'boss' ? 2.0 : 1.75), 0, TAU); g.stroke();
+      g.globalAlpha = 0.1;
+      g.fillStyle = wc; g.fill();
+      g.globalAlpha = 1;
+    }
+    if (f.stun > 0) {
+      // оглушён: звёздочки по кругу над головой
+      g.fillStyle = '#ffd166';
+      for (let k = 0; k < 3; k++) {
+        const a = this.t * 6 + k * (TAU / 3);
+        g.beginPath(); g.arc(Math.cos(a) * R * 0.7, -R * 1.5 + Math.sin(a) * R * 0.2, 2.5, 0, TAU); g.fill();
+      }
+    }
     if (f.hurt > 0.03) {
       g.globalAlpha = clamp(f.hurt * 5, 0, 0.7);
       g.fillStyle = '#ffffff';
@@ -1102,6 +1268,16 @@ export class InkRunes implements Scene {
     }
     g.restore();
 
+    // Значок над врагом: чем его бить. У обычных — слабость, у шамана и
+    // босса — стихия, которой сбивается оберег.
+    const hint = f.ward && f.stun <= 0 ? f.ward : FOE[f.type].weak;
+    if (hint) {
+      const e = ELEM[hint];
+      const hy = f.y - R * (f.type === 'boss' ? 2.5 : f.type === 'knight' || f.type === 'shaman' ? 2.25 : 1.95) - 6;
+      r.circle(f.x, hy, f.ward ? 9 : 6.5, 'rgba(8,10,26,0.8)');
+      r.ring(f.x, hy, f.ward ? 9 : 6.5, e.color, 1.5);
+      r.text(e.symbol, f.x, hy + 0.5, f.ward ? 11 : 8, e.color, 'center', 800);
+    }
     if (f.type !== 'boss' && f.hp < f.maxHp) {
       r.bar(f.x - R, f.y - R * (f.type === 'knight' ? 1.9 : 1.6) - 6, R * 2, 3.5, f.hp / f.maxHp, '#7dffb0', 'rgba(0,0,0,0.55)');
     }
@@ -1145,7 +1321,8 @@ export class InkRunes implements Scene {
     const boss = this.foes.find(f => f.type === 'boss');
     if (boss) {
       const bw = Math.min(320, w * 0.38);
-      r.label('АРХИДЕМОН', w / 2, 20, 11, '#ff9aa5', 'center', 800);
+      const need = boss.ward && boss.stun <= 0 ? ` · бей комбо: ${ELEM[boss.ward].name}` : boss.stun > 0 ? ' · оглушён!' : '';
+      r.label(`АРХИДЕМОН${need}`, w / 2, 20, 11, boss.ward && boss.stun <= 0 ? ELEM[boss.ward].color : '#ff9aa5', 'center', 800);
       r.bar(w / 2 - bw / 2, 29, bw, 9, boss.hp / boss.maxHp, '#ff4d5e', 'rgba(8,12,26,0.6)');
     }
 

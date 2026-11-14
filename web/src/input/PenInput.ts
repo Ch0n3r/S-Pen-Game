@@ -47,6 +47,8 @@ declare global {
       calibrate(): void;
       vibrate(ms: number): void;
       debugState?(): string;
+      /** Открыть https-ссылку во внешнем браузере. */
+      openUrl?(url: string): void;
     };
     /** Google Play Игры: лидеры и облачное сохранение. Есть только в APK. */
     PlayGamesNative?: {
@@ -202,6 +204,14 @@ export class PenInput {
   get hasLeaderboards() { return !!window.PlayGamesNative; }
   submitScore(game: string, score: number) {
     try { window.PlayGamesNative?.submitScore(game, Math.floor(score)); } catch { /* нет сервиса */ }
+  }
+
+  /** Открыть ссылку вне игры (в APK — системным браузером). */
+  openUrl(url: string) {
+    try {
+      if (window.SPenNative?.openUrl) window.SPenNative.openUrl(url);
+      else window.open(url, '_blank', 'noopener');
+    } catch { /* не открылось — не страшно */ }
   }
 
   /** Системная «назад» / Escape. Вызывается и из нативной части, и с клавиатуры. */

@@ -15,7 +15,7 @@ export const HELP: Record<string, GameHelp> = {
   runes:  { title: 'INK RUNES',    color: '#b388ff', rows: [{ g: 'move', label: 'курсор' }, { g: 'draw', label: 'руна' }, { g: 'press', label: 'две руны — комбо' }] },
   maze:   { title: 'MARBLE MAZE',  color: '#ff9f6b', rows: [{ g: 'move', label: 'наклон доски' }, { g: 'hold', label: 'тормоз · ровно' }] },
   blocks: { title: 'NEON BLOCKS',  color: '#ff7ab8', rows: [{ g: 'moveX', label: 'ракетка' }, { g: 'press', label: 'запуск' }, { g: 'hold', label: 'ускорение' }] },
-  lander: { title: 'MOON COURIER', color: '#c9d6ff', rows: [{ g: 'tiltX', label: 'крен' }, { g: 'hold', label: 'тяга' }] },
+  lander: { title: 'MOON COURIER', color: '#c9d6ff', rows: [{ g: 'moveX', label: 'крен — держится' }, { g: 'hold', label: 'тяга' }] },
 };
 
 /**

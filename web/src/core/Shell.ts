@@ -90,6 +90,8 @@ export class Shell {
   update(ctx: SceneContext, dt: number): boolean {
     this.t += dt;
     ctx.r.frozen = this.phase === 'paused';
+    // На паузе и экране итога музыка уходит на задний план.
+    ctx.audio.musicLevel(this.phase === 'paused' ? 0.25 : this.phase === 'over' ? 0.45 : 1);
 
     // Пока раунд не идёт, перемещение пера выбрасываем. Иначе всё, что
     // игрок намахал за отсчёт или паузу, применилось бы одним рывком.

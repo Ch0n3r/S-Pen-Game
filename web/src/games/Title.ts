@@ -1,6 +1,6 @@
 import { Scene, SceneContext, applySettings, persist } from '../core/Engine';
 import { HELP } from '../core/Gestures';
-import { VERSION } from '../core/version';
+import { DONATE_URL, VERSION } from '../core/version';
 import { clamp, damp, makeRng, TAU } from '../core/math';
 
 type Panel = 'settings' | 'records' | 'about' | null;
@@ -15,6 +15,11 @@ const SLIDERS: { key: SliderKey; label: string }[] = [
   { key: 'pointerSpeed', label: 'Скорость указателя' },
 ];
 const S_MIN = 0.4, S_MAX = 2.5;
+const TOGGLES: { key: 'music' | 'sound' | 'haptics'; label: string }[] = [
+  { key: 'music', label: 'Музыка' },
+  { key: 'sound', label: 'Звуки' },
+  { key: 'haptics', label: 'Вибрация' },
+];
 
 /**
  * ГЛАВНЫЙ ЭКРАН.
@@ -43,7 +48,7 @@ export class Title implements Scene {
   private icons: { id: string; label: string; box: Box }[] = [
     { id: 'settings', label: 'настройки', box: { x: 0, y: 0, w: 0, h: 0 } },
     { id: 'records', label: 'лидеры', box: { x: 0, y: 0, w: 0, h: 0 } },
-    { id: 'shop', label: 'магазин', box: { x: 0, y: 0, w: 0, h: 0 } },
+    { id: 'donate', label: 'поддержать', box: { x: 0, y: 0, w: 0, h: 0 } },
     { id: 'sound', label: 'звук', box: { x: 0, y: 0, w: 0, h: 0 } },
     { id: 'about', label: 'об игре', box: { x: 0, y: 0, w: 0, h: 0 } },
   ];
@@ -69,7 +74,7 @@ export class Title implements Scene {
     applySettings(ctx);
   }
 
-  private toggle(ctx: SceneContext, key: 'sound' | 'haptics' | 'showFps') {
+  private toggle(ctx: SceneContext, key: 'sound' | 'music' | 'haptics' | 'showFps') {
     ctx.save[key] = !ctx.save[key];
     applySettings(ctx);
     persist(ctx.save);
@@ -98,7 +103,7 @@ export class Title implements Scene {
         for (let i = 0; i < this.rowBoxes.length; i++) {
           if (!hit(this.rowBoxes[i], px, py, 0)) continue;
           if (i < SLIDERS.length) { this.dragSlider = i; this.setSlider(ctx, i, px); }
-          else this.toggle(ctx, i === SLIDERS.length ? 'sound' : 'haptics');
+          else this.toggle(ctx, TOGGLES[i - SLIDERS.length].key);
         }
       } else if (this.panel === 'records') {
         if (hit(this.actionBox, px, py)) {
@@ -114,8 +119,16 @@ export class Title implements Scene {
     for (const ic of this.icons) {
       if (!hit(ic.box, px, py, 4)) continue;
       ctx.audio.tick();
-      if (ic.id === 'shop') ctx.go('hub', 'shop');
-      else if (ic.id === 'sound') this.toggle(ctx, 'sound');
+      if (ic.id === 'donate') {
+        if (DONATE_URL) ctx.input.openUrl(DONATE_URL);
+        else this.say('Спасибо! Ссылка для поддержки появится позже');
+      }
+      else if (ic.id === 'sound') {
+        // быстрый выключатель: глушит и музыку, и звуки разом
+        const on = !(ctx.save.sound || ctx.save.music);
+        ctx.save.sound = on; ctx.save.music = on;
+        applySettings(ctx); persist(ctx.save);
+      }
       else this.panel = ic.id as Panel;
       return;
     }
@@ -257,7 +270,7 @@ export class Title implements Scene {
       ic.box = { x: cx - is / 2, y: iy - is / 2, w: is, h: is + 18 };
       r.circle(cx, iy, is / 2, 'rgba(14,20,46,0.85)');
       r.ring(cx, iy, is / 2, 'rgba(150,180,235,0.35)', 1.5);
-      drawIcon(g, ic.id === 'sound' && !ctx.save.sound ? 'mute' : ic.id, cx, iy, is * 0.26, '#dbe6ff');
+      drawIcon(g, ic.id === 'sound' && !(ctx.save.sound || ctx.save.music) ? 'mute' : ic.id, cx, iy, is * 0.26, '#dbe6ff');
       r.text(ic.label, cx, iy + is / 2 + 11, 10, '#9db0d6', 'center', 600);
     });
 
@@ -311,7 +324,7 @@ export class Title implements Scene {
     const bodyH = ph - 58 - 14;
 
     if (which === 'settings') {
-      const rh = Math.min(62, bodyH / 4);
+      const rh = Math.min(62, bodyH / (SLIDERS.length + TOGGLES.length));
       this.rowBoxes = [];
       SLIDERS.forEach((sl, i) => {
         const b = { x: px + 14, y: top + i * rh, w: pw - 28, h: rh };
@@ -327,12 +340,12 @@ export class Title implements Scene {
         if (this.dragSlider === i) r.glow(tx + tw * f, ty, 22, '#5ad2ff', 0.7);
         r.circle(tx + tw * f, ty, this.dragSlider === i ? 11 : 9, '#ffffff');
       });
-      (['sound', 'haptics'] as const).forEach((key, j) => {
+      TOGGLES.forEach(({ key, label }, j) => {
         const i = SLIDERS.length + j;
         const b = { x: px + 14, y: top + i * rh, w: pw - 28, h: rh };
         this.rowBoxes.push(b);
         const cy = b.y + rh / 2;
-        r.text(key === 'sound' ? 'Звук' : 'Вибрация', b.x + 16, cy, 14.5, '#dbe6ff', 'left', 600);
+        r.text(label, b.x + 16, cy, 14.5, '#dbe6ff', 'left', 600);
         drawSwitch(r, b.x + b.w - 16 - 52, cy, ctx.save[key]);
       });
     } else if (which === 'records') {
@@ -366,10 +379,13 @@ export class Title implements Scene {
         'Семь мини-игр, которыми управляют стилусом в воздухе.',
         'Игра не собирает и не передаёт личные данные:',
         'рекорды, монеты и настройки хранятся на устройстве.',
-        'Таблицы лидеров работают через Google Play Игры.',
+        'Таблицы лидеров и облачное сохранение — Google Play Игры.',
+        '',
+        'Музыка: Kevin MacLeod (incompetech.com),',
+        'лицензия Creative Commons Attribution 4.0.',
       ];
       lines.forEach((line, i) => {
-        r.text(line, px + 24, top + 8 + i * 21, i === 0 ? 14 : 12.5, i === 0 ? '#ffffff' : '#b7c6e8', 'left', i === 0 ? 700 : 500);
+        r.text(line, px + 24, top + 4 + i * 19, i === 0 ? 14 : 12.5, i === 0 ? '#ffffff' : '#b7c6e8', 'left', i === 0 ? 700 : 500);
       });
       const b = { x: px + 14, y: py + ph - 62, w: pw - 28, h: 48 };
       this.actionBox = b;
@@ -413,13 +429,14 @@ function drawIcon(g: G, id: string, x: number, y: number, s: number, color: stri
       g.beginPath(); g.arc(s * 0.72, -s * 0.5, s * 0.34, -Math.PI * 0.5, Math.PI * 0.5); g.stroke();
       break;
     }
-    case 'shop': {
-      // стопка монет
-      for (let i = 0; i < 3; i++) {
-        g.beginPath(); g.ellipse(0, s * 0.7 - i * s * 0.62, s * 0.95, s * 0.36, 0, 0, TAU);
-        g.fillStyle = i === 2 ? '#ffd166' : color; g.fill();
-        g.strokeStyle = 'rgba(14,20,46,0.9)'; g.lineWidth = 1.2; g.stroke();
-      }
+    case 'donate': {
+      // сердце
+      g.fillStyle = '#ff7ab8';
+      g.beginPath();
+      g.moveTo(0, s * 0.95);
+      g.bezierCurveTo(-s * 1.5, -s * 0.1, -s * 0.8, -s * 1.2, 0, -s * 0.45);
+      g.bezierCurveTo(s * 0.8, -s * 1.2, s * 1.5, -s * 0.1, 0, s * 0.95);
+      g.fill();
       break;
     }
     case 'sound':

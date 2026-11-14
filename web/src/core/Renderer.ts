@@ -372,6 +372,18 @@ export class Renderer {
     g.fillText(s, x, y);
   }
 
+  /**
+   * «Сочная» надпись: пульсирует и светится тем сильнее, чем выше heat [0;1].
+   * Для серий, комбо и набегающих очков — чтобы успех был виден боковым зрением.
+   */
+  juice(s: string, x: number, y: number, size: number, color: string, heat = 0.5,
+        align: CanvasTextAlign = 'center') {
+    const h = clamp(heat, 0, 1);
+    const k = 1 + (0.06 + h * 0.14) * Math.sin(this.time * (9 + h * 9));
+    this.glow(x, y, size * (1.6 + h * 1.6), color, 0.25 + h * 0.35);
+    this.label(s, x, y, size * (1 + h * 0.35) * k, color, align, 800);
+  }
+
   textWidth(s: string, size = 16, weight = 600) {
     const g = this.ctx;
     g.font = `${weight} ${size}px ${FONT}`;
