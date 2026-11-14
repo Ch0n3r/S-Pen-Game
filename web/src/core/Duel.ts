@@ -44,6 +44,11 @@ class Duel {
   /** Соперник запустил игру — меню должно запустить её и у нас. */
   wantStart = '';
   private game = '';
+  /** Общее зерно раунда: у обоих одна и та же трасса и те же пещеры. */
+  seed = 1;
+  /** Где сейчас соперник (для «призрака» в гонке и полёте). */
+  opp: { x: number; y: number; a: number; at: number } | null = null;
+  private lastPos = 0;
   private lastSent = 0;
 
   readonly myName: string;
@@ -99,8 +104,11 @@ class Duel {
   /** Я запускаю игру: зовём соперника в неё же и обнуляем счёт раунда. */
   startRound(game: string, announce: boolean) {
     this.game = game;
-    this.oppScore = 0; this.oppDone = false; this.wantStart = '';
-    if (announce) this.send({ t: 'start', game });
+    this.oppScore = 0; this.oppDone = false; this.wantStart = ''; this.opp = null;
+    if (announce) {
+      this.seed = 1 + Math.floor(Math.random() * 60000);
+      this.send({ t: 'start', game, seed: this.seed });
+    }
   }
 
   /** Текущий счёт — не чаще четырёх раз в секунду. */
@@ -109,6 +117,14 @@ class Duel {
     if (now - this.lastSent < 250) return;
     this.lastSent = now;
     this.send({ t: 'score', game: this.game, s: Math.floor(score) });
+  }
+
+  /** Моё положение — десять раз в секунду, сопернику для призрака. */
+  reportPos(x: number, y: number, a: number) {
+    const now = performance.now();
+    if (now - this.lastPos < 100) return;
+    this.lastPos = now;
+    this.send({ t: 'pos', game: this.game, x: Math.round(x), y: Math.round(y), a: Math.round(a * 100) / 100 });
   }
 
   reportDone(score: number) { this.send({ t: 'done', game: this.game, s: Math.floor(score) }); }
@@ -149,7 +165,10 @@ class Duel {
         let m: Record<string, unknown>;
         try { m = JSON.parse(String(e.d)); } catch { return; }
         const s = Number(m.s);
-        if (m.t === 'start' && typeof m.game === 'string' && /^[a-z]{1,16}$/.test(m.game)) this.wantStart = m.game;
+        if (m.t === 'start' && typeof m.game === 'string' && /^[a-z]{1,16}$/.test(m.game)) { this.wantStart = m.game; const sd = Number(m.seed); if (Number.isFinite(sd) && sd > 0) this.seed = Math.floor(sd); }
+        else if (m.t === 'pos' && m.game === this.game && Number.isFinite(Number(m.x)) && Number.isFinite(Number(m.y))) {
+          this.opp = { x: Number(m.x), y: Number(m.y), a: Number(m.a) || 0, at: performance.now() };
+        }
         else if (m.t === 'score' && Number.isFinite(s)) this.oppScore = s;
         else if (m.t === 'done' && Number.isFinite(s)) { this.oppScore = s; this.oppDone = true; }
         break;

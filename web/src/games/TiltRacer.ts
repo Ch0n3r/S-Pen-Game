@@ -1,3 +1,4 @@
+import { duel } from '../core/Duel';
 import { Scene, SceneContext, owns, persist } from '../core/Engine';
 import { drawGesture } from '../core/Gestures';
 import { skinColor } from '../core/Shop';
@@ -20,6 +21,9 @@ interface TrackPreset {
   cones: number;    // плотность конусов
 }
 interface Cone { x: number; y: number; hit: boolean; }
+/** Сооружения на трассе: мост, разводной мост-трамплин, ж/д переезд. */
+interface Feat { kind: 'bridge' | 'jump' | 'cross'; i: number; len: number; }
+interface Decor { x: number; y: number; a: number; kind: number; s: number; }
 interface Gate { i: number; x: number; y: number; nx: number; ny: number; w: number; }
 
 /**
@@ -44,6 +48,14 @@ export class TiltRacer implements Scene {
   private track: TrackPoint[] = [];
   private cones: Cone[] = [];
   private gates: Gate[] = [];
+  private feats: Feat[] = [];
+  private decor: Decor[] = [];
+  /** В прыжке через разведённый мост: колёса не касаются дороги. */
+  private air: Feat | null = null;
+  private airT = 0;
+  private narrow = false;
+  private ghost: { x: number; y: number; a: number } | null = null;
+  private static readonly JUMP_SPEED = 230;
   private noise = makeNoise1D(11);
   private rng = makeRng(11);
 
@@ -142,7 +154,8 @@ export class TiltRacer implements Scene {
     const ctx = this.ctxRef!;
     // Трассы идут по кругу: каждый заезд — следующая, выбор запоминается.
     const count = TiltRacer.TRACKS.length;
-    const idx = (((ctx.save.trackIndex ?? 0) % count) + count) % count;
+    // В игре вдвоём трасса общая — её выбирает зерно раунда.
+    const idx = duel.connected ? duel.seed % count : (((ctx.save.trackIndex ?? 0) % count) + count) % count;
     this.preset = TiltRacer.TRACKS[idx];
     ctx.save.trackIndex = (idx + 1) % count;
     persist(ctx.save);
@@ -151,16 +164,19 @@ export class TiltRacer implements Scene {
     this.rng = makeRng(this.preset.seed);
     this.buildTrack();
 
-    const p = this.track[0];
+    // Отладка: #scene=race&feat=N ставит машину перед N-м сооружением.
+    const dbg = typeof location !== 'undefined' ? /feat=(\d)/.exec(location.hash) : null;
+    const startI = dbg && this.feats[+dbg[1]] ? this.feats[+dbg[1]].i - 30 : 0;
+    const p = this.track[startI];
     this.x = p.x; this.y = p.y;
     this.prevX = p.x; this.prevY = p.y;
     this.vx = 0; this.vy = 0;
-    this.heading = Math.atan2(this.track[1].y - p.y, this.track[1].x - p.x);
-    this.angVel = 0; this.drift = 0; this.nearest = 0;
-    this.progress = 0; this.nextGate = 0; this.lap = 1; this.wrongWay = 0;
+    this.heading = Math.atan2(this.track[startI + 1].y - p.y, this.track[startI + 1].x - p.x);
+    this.angVel = 0; this.drift = 0; this.nearest = startI;
+    this.progress = startI; this.nextGate = 0; this.lap = 1; this.wrongWay = 0;
     this.offTrack = false; this.braking = false; this.driftBank = 0; this.driftHold = 0;
     this.skidHead = 0; this.skidCount = 0;
-    this.steer = 0; this.pedal = 0;
+    this.steer = 0; this.pedal = 0; this.air = null; this.airT = 0; this.ghost = null;
     this.time = 0; this.score = 0; this.combo = 0; this.finished = false;
     this.timeLeft = owns(ctx.save, 'race_time') ? 50 : 40;
     ctx.r.camZoom = 0.8;
@@ -179,6 +195,8 @@ export class TiltRacer implements Scene {
     this.track = [];
     this.cones = [];
     this.gates = [];
+    this.feats = [];
+    this.decor = [];
     const n = TiltRacer.SEGMENTS;
     const pts: { x: number; y: number; width: number }[] = [];
 
@@ -258,12 +276,49 @@ export class TiltRacer implements Scene {
       this.mapScale = ms;
     }
 
+    // Сооружения ставим на самых прямых участках возле четверти, половины
+    // и трёх четвертей круга: прыгать через реку в повороте — лотерея.
+    const tang = (i: number) => { const t = this.track[((i % n) + n) % n]; return { x: t.ny, y: -t.nx }; };
+    const straightest = (target: number) => {
+      let best = target, bestV = -Infinity;
+      for (let i = target - 50; i <= target + 50; i++) {
+        const a = tang(i - 26), b2 = tang(i + 26), c = tang(i);
+        const v = a.x * b2.x + a.y * b2.y + a.x * c.x + a.y * c.y;
+        if (v > bestV) { bestV = v; best = i; }
+      }
+      return best;
+    };
+    this.feats.push({ kind: 'bridge', i: straightest(Math.floor(n * 0.24)), len: 11 });
+    this.feats.push({ kind: 'jump', i: straightest(Math.floor(n * 0.52)), len: 6 });
+    this.feats.push({ kind: 'cross', i: straightest(Math.floor(n * 0.79)), len: 2 });
+    const nearFeat = (i: number, pad: number) => this.feats.some(f => Math.abs(this.rel(i, f.i)) < f.len + pad);
+
+    // Застройка за отбойником: дома и деревья. Не ставим туда, где рядом
+    // проходит другая часть петли или течёт река.
+    for (let i = 0; i < n; i += 11) {
+      if (nearFeat(i, 30)) continue;
+      const t = this.track[i];
+      for (const side of [1, -1]) {
+        if (this.rng() < 0.42) continue;
+        const off = (t.width + TiltRacer.FENCE + 60 + this.rng() * 130) * side;
+        const x = t.x + t.nx * off, y = t.y + t.ny * off;
+        let ok = true;
+        for (let k = 0; k < n && ok; k += 5) {
+          const q = this.track[k];
+          if ((q.x - x) ** 2 + (q.y - y) ** 2 < (q.width + TiltRacer.FENCE + 45) ** 2) ok = false;
+        }
+        if (!ok) continue;
+        this.decor.push({ x, y, a: Math.atan2(-t.nx, t.ny), kind: this.rng() < 0.45 ? 0 : 1 + Math.floor(this.rng() * 3), s: 0.8 + this.rng() * 0.6 });
+      }
+    }
+
     for (let i = 0; i < n; i += 9) {
+      if (nearFeat(i, 26)) continue;
       // Первые сегменты оставляем чистыми: машина стартует в track[0],
       // и конус рядом означал бы штраф ещё до первого поворота.
       if (i < 50 || i > n - 12) continue;
       const t = this.track[i];
-      if (this.rng() < this.preset.cones) {
+      if (this.rng() < this.preset.cones * 0.35) {
         const off = (this.rng() * 2 - 1) * (t.width * 0.7);
         this.cones.push({ x: t.x + t.nx * off, y: t.y + t.ny * off, hit: false });
       }
@@ -273,6 +328,21 @@ export class TiltRacer implements Scene {
       const t = this.track[i % n];
       this.gates.push({ i, x: t.x, y: t.y, nx: t.nx, ny: t.ny, w: t.width });
     }
+  }
+
+  /** Знаковое расстояние в сегментах от точки b до точки a по кругу. */
+  private rel(a: number, b: number) {
+    const n = TiltRacer.SEGMENTS;
+    let d = (a - b) % n;
+    if (d > n / 2) d -= n;
+    if (d < -n / 2) d += n;
+    return d;
+  }
+
+  /** Переезд: 0 — открыт, 1 — мигает предупреждение, 2 — закрыт, идёт поезд. */
+  private crossState() {
+    const ph = this.t % 11;
+    return ph < 6.6 ? 0 : ph < 8 ? 1 : 2;
   }
 
   /** Ищем ближайшую точку трассы инкрементально — полный поиск по 900 точкам
@@ -330,23 +400,22 @@ export class TiltRacer implements Scene {
     // --- рычаги ---------------------------------------------------------------
     const d = ctx.input.consumeDelta();
     this.steer = clamp(this.steer + d.dx * TiltRacer.STEER_GAIN, -1, 1);
-    // Перо вниз (экранный +Y) — газ.
-    this.pedal = clamp(this.pedal + d.dy * TiltRacer.PEDAL_GAIN, -1, 1);
-    // Кисть при повороте ведёт перо по дуге, и газ от этого понемногу
-    // сползает. Компенсируем: движение вбок чуть добавляет газа — но только
-    // когда педаль уже нажата, чтобы руль сам не трогал машину с места.
-    if (this.pedal > 0.05) {
-      this.pedal = clamp(this.pedal + Math.abs(d.dx) * TiltRacer.PEDAL_GAIN * 0.3, -1, 1);
-    }
+    // Газ — кнопка пера. Перо на себя (экранный −Y) — тормоз и задний ход;
+    // стоит снова нажать газ, тормоз отпускается сам.
+    const gas = pen.button;
+    this.pedal = gas ? 1 : clamp(Math.min(0, this.pedal) + Math.min(0, d.dy) * TiltRacer.PEDAL_GAIN + Math.max(0, d.dy) * TiltRacer.PEDAL_GAIN, -1, 0);
 
-    const throttle = clamp(this.pedal, 0, 1);
+    const throttle = gas ? 1 : 0;
     const brake = clamp(-this.pedal, 0, 1);
-    const handbrake = pen.button;
+    const inAir = this.air !== null;
+    // Ручник теперь не на кнопке: руль до упора на скорости сам срывает зад.
+    const sp0 = Math.hypot(this.vx, this.vy);
+    const handbrake = !inAir && Math.abs(this.steer) > 0.86 && sp0 > 230;
 
     // --- ориентация ---------------------------------------------------------
     const fwdSpeed = this.vx * Math.cos(this.heading) + this.vy * Math.sin(this.heading);
     // Руль работает только на ходу: стоящая машина не вращается на месте.
-    const steerAuth = clamp(Math.abs(fwdSpeed) / 160, 0, 1);
+    const steerAuth = inAir ? 0 : clamp(Math.abs(fwdSpeed) / 160, 0, 1);
     // На большой скорости руль чуть «тяжелеет» — меньше срывов на прямой.
     const highSpeed = 1 - clamp((Math.abs(fwdSpeed) - 260) / 400, 0, 0.3);
     const steerTarget = this.steer * TiltRacer.STEER * steerAuth * highSpeed * Math.sign(fwdSpeed || 1);
@@ -357,11 +426,13 @@ export class TiltRacer implements Scene {
     const cs = Math.cos(this.heading), sn = Math.sin(this.heading);
     const turbo = owns(ctx.save, 'race_turbo') ? 1.15 : 1;
     const tires = owns(ctx.save, 'race_tires');
-    this.vx += cs * throttle * TiltRacer.ENGINE * turbo * dt;
-    this.vy += sn * throttle * TiltRacer.ENGINE * turbo * dt;
+    if (!inAir) {
+      this.vx += cs * throttle * TiltRacer.ENGINE * turbo * dt;
+      this.vy += sn * throttle * TiltRacer.ENGINE * turbo * dt;
+    }
 
     this.braking = false;
-    if (brake > 0.02) {
+    if (brake > 0.02 && !inAir) {
       if (fwdSpeed > TiltRacer.REVERSE_THRESHOLD) {
         // Пока катимся вперёд — это тормоз.
         this.braking = true;
@@ -391,7 +462,7 @@ export class TiltRacer implements Scene {
 
     const gripSide = handbrake ? TiltRacer.GRIP_SIDE_DRIFT : TiltRacer.GRIP_SIDE * (tires ? 1.3 : 1);
     vForward *= Math.exp(-(TiltRacer.ROLL_DRAG + (handbrake ? 0.5 : 0)) * dt);
-    vLateral *= Math.exp(-gripSide * dt);  // вот здесь и рождается занос
+    if (!inAir) vLateral *= Math.exp(-gripSide * dt);  // вот здесь и рождается занос
 
     this.vx = vForward * cs - vLateral * sn;
     this.vy = vForward * sn + vLateral * cs;
@@ -406,9 +477,58 @@ export class TiltRacer implements Scene {
     const progressBefore = this.progress;
     const dist = this.updateNearest();
     const t = this.track[this.nearest];
-    this.offTrack = dist > t.width + 6;
+    this.offTrack = dist > t.width + 6 && !this.air;
     // Далеко в траву уехать нельзя: за обочиной — отбойник.
-    const limit = t.width + TiltRacer.FENCE;
+    // --- сооружения ---------------------------------------------------------
+    this.narrow = false;
+    for (const f of this.feats) {
+      const sgn = this.rel(this.nearest, f.i);
+      if (f.kind === 'bridge' || f.kind === 'jump') {
+        if (Math.abs(sgn) <= f.len + 5) this.narrow = true;
+      }
+      if (f.kind === 'jump') {
+        if (!this.air && sgn >= -f.len && sgn < f.len) {
+          if (vForward >= TiltRacer.JUMP_SPEED) {
+            this.air = f; this.airT = 0;
+            audio.pickup(); ctx.input.vibrate(15);
+          } else {
+            // не хватило разгона — в воду; машину ставят перед трамплином
+            r.burst(this.x, this.y, 26, 260, '#8fd6ff', 0.7);
+            r.popup(this.x, this.y - 30, 'В ВОДУ  −3 с', '#8fd6ff', 18);
+            r.addShake(10); audio.fail(); ctx.input.vibrate(60);
+            this.timeLeft = Math.max(1, this.timeLeft - 3);
+            this.combo = 0;
+            const n2 = this.track.length;
+            const back = ((f.i - f.len - 16) % n2 + n2) % n2;
+            this.progress += this.rel(back, this.nearest);
+            this.nearest = back;
+            const q = this.track[back];
+            this.x = q.x; this.y = q.y; this.prevX = q.x; this.prevY = q.y;
+            this.vx = 0; this.vy = 0; this.angVel = 0; this.steer = 0;
+            this.heading = Math.atan2(-q.nx, q.ny);
+            return;
+          }
+        } else if (this.air === f && (sgn >= f.len || sgn < -f.len - 2)) {
+          this.air = null;
+          this.score += 300; ctx.save.coins += 2;
+          r.popup(this.x, this.y - 30, 'ПРЫЖОК +300', '#ffd166', 19);
+          r.addShake(9); audio.thud(); ctx.input.vibrate(30);
+          r.burst(this.x, this.y, 14, 160, '#b9bcc6', 0.5);
+        }
+      }
+      if (f.kind === 'cross' && this.crossState() === 2 && sgn >= -3 && sgn <= 1 && vForward > 0) {
+        // шлагбаум опущен: машина отлетает назад
+        const q = this.track[f.i];
+        const tx = q.ny, ty = -q.nx;
+        this.vx = -tx * 130; this.vy = -ty * 130;
+        this.x -= tx * 14; this.y -= ty * 14;
+        this.score = Math.max(0, this.score - 150); this.combo = 0;
+        r.popup(this.x, this.y - 26, 'ПЕРЕЕЗД ЗАКРЫТ  −150', '#ff8a5c', 15);
+        r.addShake(9); audio.hit(); ctx.input.vibrate(40);
+      }
+    }
+    if (this.air) this.airT += dt;
+    const limit = t.width + (this.narrow ? 4 : TiltRacer.FENCE);
     if (dist > limit) {
       const ox = (this.x - t.x) / dist, oy = (this.y - t.y) / dist;
       this.x = t.x + ox * limit; this.y = t.y + oy * limit;
@@ -512,6 +632,18 @@ export class TiltRacer implements Scene {
       }
     }
 
+    // --- соперник-призрак -----------------------------------------------------
+    if (duel.connected) {
+      duel.reportPos(this.x, this.y, this.heading);
+      const o = duel.opp;
+      if (o) {
+        if (!this.ghost) this.ghost = { x: o.x, y: o.y, a: o.a };
+        this.ghost.x = damp(this.ghost.x, o.x, 0.08, dt);
+        this.ghost.y = damp(this.ghost.y, o.y, 0.08, dt);
+        this.ghost.a += angleDiff(this.ghost.a, o.a) * (1 - Math.pow(2, -dt / 0.08));
+      }
+    }
+
     // --- камера за машиной -----------------------------------------------------
     r.camZoom = damp(r.camZoom, clamp(0.82 - speed / 2200, 0.62, 0.82), 0.4, dt);
     const targetRot = -(this.heading + Math.PI / 2);
@@ -546,6 +678,43 @@ export class TiltRacer implements Scene {
             g.rect(px, py, 16 + (hsh >> 4) % 22, 7 + (hsh >> 12) % 8);
           }
         }
+        g.fill();
+      }
+    }
+
+    // застройка: дома и деревья за отбойником
+    for (const d of this.decor) {
+      if (Math.abs(d.x - r.camX) > R + 60 || Math.abs(d.y - r.camY) > R + 60) continue;
+      if (d.kind === 0) {
+        r.circle(d.x + 5, d.y + 6, 24 * d.s, 'rgba(0,0,0,0.28)');
+        r.circle(d.x, d.y, 24 * d.s, '#1f5a2c');
+        r.circle(d.x - 5 * d.s, d.y - 6 * d.s, 14 * d.s, '#2f7a3c');
+      } else {
+        const hw = 34 * d.s, hh = 24 * d.s;
+        g.save(); g.translate(d.x, d.y); g.rotate(d.a);
+        g.fillStyle = 'rgba(0,0,0,0.3)'; g.fillRect(-hw + 6, -hh + 7, hw * 2, hh * 2);
+        g.fillStyle = ['#b5523a', '#6a7890', '#b89a5a'][d.kind - 1]; g.fillRect(-hw, -hh, hw * 2, hh * 2);
+        g.fillStyle = 'rgba(0,0,0,0.22)'; g.fillRect(-hw, 0, hw * 2, hh);
+        g.fillStyle = 'rgba(255,255,255,0.35)'; g.fillRect(-hw, -1, hw * 2, 2);
+        g.fillStyle = '#3a3038'; g.fillRect(hw * 0.4, -hh * 0.7, 7, 7);
+        g.restore();
+      }
+    }
+
+    // река под мостами
+    for (const f of this.feats) {
+      if (f.kind === 'cross') continue;
+      const q = this.track[f.i];
+      if (Math.abs(q.x - r.camX) > R + 700 || Math.abs(q.y - r.camY) > R + 700) continue;
+      const tx = q.ny, ty = -q.nx;
+      const hl = f.len * 9.5 - 8, ext = q.width + TiltRacer.FENCE + 330;
+      for (const [k, color] of [[1, '#c2b280'], [0.86, '#1c5f9c'], [0.5, '#2a78b8']] as const) {
+        g.fillStyle = color;
+        g.beginPath();
+        g.moveTo(q.x + q.nx * ext + tx * hl * k, q.y + q.ny * ext + ty * hl * k);
+        g.lineTo(q.x - q.nx * ext + tx * hl * k, q.y - q.ny * ext + ty * hl * k);
+        g.lineTo(q.x - q.nx * ext - tx * hl * k, q.y - q.ny * ext - ty * hl * k);
+        g.lineTo(q.x + q.nx * ext - tx * hl * k, q.y + q.ny * ext - ty * hl * k);
         g.fill();
       }
     }
@@ -628,6 +797,8 @@ export class TiltRacer implements Scene {
       g.stroke();
     }
 
+    this.drawFeats(ctx, R);
+
     // линия старта — шахматка поперёк полотна
     {
       const t0 = this.track[0];
@@ -707,13 +878,25 @@ export class TiltRacer implements Scene {
 
     r.drawParticles();
 
+    if (this.ghost && duel.connected) {
+      const gh = this.ghost;
+      g.save(); g.translate(gh.x, gh.y); g.rotate(gh.a); g.scale(1.35, 1.35);
+      g.globalAlpha = 0.6;
+      r.roundRect(-19, -10.5, 38, 21, 6, '#5ad2ff');
+      r.roundRect(-5, -8, 13, 16, 3.5, '#101a30');
+      g.globalAlpha = 1;
+      g.restore();
+      r.glow(gh.x, gh.y, 40, '#5ad2ff', 0.35);
+    }
+
     // ---- машина ----------------------------------------------------------------
     const ix = lerp(this.prevX, this.x, alpha);
     const iy = lerp(this.prevY, this.y, alpha);
     g.save();
     g.translate(ix, iy);
     g.rotate(this.heading);
-    g.scale(1.35, 1.35);
+    const lift = this.air ? Math.sin(Math.min(1, this.airT / 0.5) * Math.PI) : 0;
+    g.scale(1.35 + lift * 0.5, 1.35 + lift * 0.5);
     // тень
     g.fillStyle = 'rgba(0,0,0,0.32)';
     r.roundRect(-17, -9, 38, 24, 6, 'rgba(0,0,0,0.32)');
@@ -757,6 +940,110 @@ export class TiltRacer implements Scene {
     this.hud(ctx);
   }
 
+  /** Мосты, разведённый пролёт и переезд — поверх полотна. */
+  private drawFeats(ctx: SceneContext, R: number) {
+    const { r } = ctx;
+    const g = r.ctx;
+    const n = this.track.length;
+    const at = (i: number) => this.track[((i % n) + n) % n];
+    for (const f of this.feats) {
+      const q = at(f.i);
+      if (Math.abs(q.x - r.camX) > R + 300 || Math.abs(q.y - r.camY) > R + 300) continue;
+      const tx = q.ny, ty = -q.nx;
+      if (f.kind !== 'cross') {
+        // перила моста по самой кромке
+        g.strokeStyle = '#d8b25a'; g.lineWidth = 6; g.lineJoin = 'round';
+        for (const side of [1, -1]) {
+          g.beginPath();
+          for (let i = f.i - f.len - 5; i <= f.i + f.len + 5; i++) {
+            const t = at(i);
+            g.lineTo(t.x + t.nx * (t.width + 6) * side, t.y + t.ny * (t.width + 6) * side);
+          }
+          g.stroke();
+        }
+      }
+      if (f.kind === 'jump') {
+        // разведённый пролёт: вода в разрыве и поднятые створки-трамплины
+        const hl = f.len * 9.5 - 14, ext = q.width + 3;
+        g.fillStyle = '#1c5f9c';
+        g.beginPath();
+        g.moveTo(q.x + q.nx * ext + tx * hl, q.y + q.ny * ext + ty * hl);
+        g.lineTo(q.x - q.nx * ext + tx * hl, q.y - q.ny * ext + ty * hl);
+        g.lineTo(q.x - q.nx * ext - tx * hl, q.y - q.ny * ext - ty * hl);
+        g.lineTo(q.x + q.nx * ext - tx * hl, q.y + q.ny * ext - ty * hl);
+        g.fill();
+        const fwd = this.vx * Math.cos(this.heading) + this.vy * Math.sin(this.heading);
+        const ok = fwd >= TiltRacer.JUMP_SPEED;
+        for (const dir of [-1, 1]) {
+          const cx = q.x + tx * hl * dir, cy = q.y + ty * hl * dir;
+          g.strokeStyle = '#f2c94c'; g.lineWidth = 9;
+          g.beginPath();
+          g.moveTo(cx + q.nx * ext, cy + q.ny * ext); g.lineTo(cx - q.nx * ext, cy - q.ny * ext);
+          g.stroke();
+        }
+        // шевроны разгона: зелёные — скорости хватает, красные — нет
+        g.strokeStyle = ok ? '#7dffb0' : '#ff6b6b'; g.lineWidth = 6; g.lineCap = 'round';
+        g.globalAlpha = 0.55 + Math.sin(this.t * 9) * 0.35;
+        g.beginPath();
+        for (let k = 0; k < 4; k++) {
+          const dd = -hl - 34 - k * 34;
+          const cx = q.x + tx * dd, cy = q.y + ty * dd;
+          const wv = q.width * 0.45;
+          g.moveTo(cx + q.nx * wv - tx * 14, cy + q.ny * wv - ty * 14);
+          g.lineTo(cx + tx * 12, cy + ty * 12);
+          g.lineTo(cx - q.nx * wv - tx * 14, cy - q.ny * wv - ty * 14);
+        }
+        g.stroke();
+        g.globalAlpha = 1; g.lineCap = 'butt';
+      }
+      if (f.kind === 'cross') {
+        const st = this.crossState();
+        const ext = q.width + TiltRacer.FENCE + 260;
+        // насыпь и рельсы поперёк дороги
+        g.strokeStyle = '#4a4038'; g.lineWidth = 30;
+        g.beginPath(); g.moveTo(q.x + q.nx * ext, q.y + q.ny * ext); g.lineTo(q.x - q.nx * ext, q.y - q.ny * ext); g.stroke();
+        g.strokeStyle = '#c8ccd6'; g.lineWidth = 3;
+        g.beginPath();
+        for (const o of [-8, 8]) {
+          g.moveTo(q.x + q.nx * ext + tx * o, q.y + q.ny * ext + ty * o);
+          g.lineTo(q.x - q.nx * ext + tx * o, q.y - q.ny * ext + ty * o);
+        }
+        g.stroke();
+        // поезд идёт, пока шлагбаум опущен
+        if (st === 2) {
+          const k = ((this.t % 11) - 8) / 3;
+          for (let c = 0; c < 4; c++) {
+            const u = lerp(-ext - 300, ext + 300, k) - c * 112;
+            const cx = q.x + q.nx * u, cy = q.y + q.ny * u;
+            g.save(); g.translate(cx, cy); g.rotate(Math.atan2(q.ny, q.nx));
+            r.roundRect(-52, -14, 104, 28, 5, c === 0 ? '#d04a3a' : '#3d5a8a');
+            g.fillStyle = 'rgba(255,255,255,0.25)'; g.fillRect(-46, -3, 92, 6);
+            g.restore();
+          }
+        }
+        // шлагбаумы и светофоры перед путями
+        const bx = q.x - tx * 34, by = q.y - ty * 34;
+        const arm = st === 2 ? q.width * 0.96 : st === 1 ? q.width * 0.55 : 16;
+        for (const side of [1, -1]) {
+          const px = bx + q.nx * (q.width + 8) * side, py = by + q.ny * (q.width + 8) * side;
+          g.strokeStyle = '#f2f4f8'; g.lineWidth = 6;
+          g.beginPath(); g.moveTo(px, py); g.lineTo(px - q.nx * arm * side, py - q.ny * arm * side); g.stroke();
+          g.strokeStyle = '#e0453a'; g.lineWidth = 6;
+          g.beginPath();
+          for (let u = 10; u < arm; u += 28) {
+            g.moveTo(px - q.nx * u * side, py - q.ny * u * side);
+            g.lineTo(px - q.nx * Math.min(arm, u + 12) * side, py - q.ny * Math.min(arm, u + 12) * side);
+          }
+          g.stroke();
+          const on = st > 0 && Math.floor(this.t * 5) % 2 === (side > 0 ? 0 : 1);
+          r.circle(px, py, 9, '#20232b');
+          r.circle(px, py, 6, on ? '#ff3030' : '#5a1c1c');
+          if (on) r.glow(px, py, 26, '#ff3030', 0.7);
+        }
+      }
+    }
+  }
+
   private hud(ctx: SceneContext) {
     const { r } = ctx;
     const g = r.ctx;
@@ -794,8 +1081,8 @@ export class TiltRacer implements Scene {
       r.juice('ДРИФТ', w / 2, cy - 4, 20, heat > 0.6 ? '#ff9f43' : '#ffd166', heat);
       r.juice(`+${Math.round(this.driftBank)}`, w / 2, cy + 24 + heat * 6, 17, '#ffffff', heat);
     }
-    if (this.shell.phase === 'playing' && this.time < 5 && Math.abs(this.pedal) < 0.1) {
-      drawGesture(r, 'moveY', w / 2, h * 0.44, 46, '#7dffb0', this.t);
+    if (this.shell.phase === 'playing' && this.time < 5 && this.pedal < 0.1) {
+      drawGesture(r, 'hold', w / 2, h * 0.44, 46, '#7dffb0', this.t);
     }
 
     // Положение рычагов: они не самоцентрируются, поэтому игрок должен
@@ -808,7 +1095,7 @@ export class TiltRacer implements Scene {
     r.roundRect(gx, gy + 16, gw, 6, 3, 'rgba(255,255,255,0.16)');
     r.roundRect(gx + gw / 2 - 0.5, gy + 14, 1, 10, 0, 'rgba(255,255,255,0.4)');
     r.roundRect(gx + gw / 2 - 3 + this.pedal * (gw / 2 - 3), gy + 13, 6, 12, 3,
-      this.pedal >= 0 ? '#7dffb0' : '#ff8a5c');
+      this.pedal > 0 ? '#7dffb0' : this.pedal < 0 ? '#ff8a5c' : '#9db0d6');
 
     // мини-карта
     if (this.mapCanvas) {
@@ -819,6 +1106,7 @@ export class TiltRacer implements Scene {
       g.drawImage(this.mapCanvas, mx - 2, my - 2, this.mapCanvas.width / 2, this.mapCanvas.height / 2);
       const gate = this.gates[this.nextGate];
       r.circle(mx + (gate.x - b.minX) * ms, my + (gate.y - b.minY) * ms, 3, '#7dffb0');
+      if (this.ghost && duel.connected) r.circle(mx + (this.ghost.x - b.minX) * ms, my + (this.ghost.y - b.minY) * ms, 3, '#5ad2ff');
       r.circle(mx + (this.x - b.minX) * ms, my + (this.y - b.minY) * ms, 3.5, '#ff5a5a');
     }
 

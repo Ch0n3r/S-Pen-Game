@@ -1,3 +1,4 @@
+import { duel } from '../core/Duel';
 import { Scene, SceneContext, owns } from '../core/Engine';
 import { skinColor } from '../core/Shop';
 import { Shell } from '../core/Shell';
@@ -103,7 +104,8 @@ export class SkyDrifter implements Scene {
 
   private restart() {
     const ctx = this.ctxRef!;
-    const seed = (Date.now() & 0xffff) || 7;
+    // В игре вдвоём пещера общая: оба летят по одному и тому же зерну.
+    const seed = duel.connected ? duel.seed : (Date.now() & 0xffff) || 7;
     this.noiseTop = makeNoise1D(seed);
     this.noiseBot = makeNoise1D(seed ^ 0x9e37);
     this.rng = makeRng(seed);
@@ -694,6 +696,19 @@ export class SkyDrifter implements Scene {
         r.ring(ix, iy, 27 + (this.shield > 0 ? 0 : (0.5 - this.shieldFlash) * 60), '#aee4ff', 2);
         if (this.shield > 1) r.ring(ix, iy, 32, '#aee4ff', 1.5);
         g.globalAlpha = 1;
+      }
+    }
+
+    if (duel.connected) {
+      duel.reportPos(this.px, this.py, 0);
+      const o = duel.opp;
+      if (o) {
+        // призрак соперника: силуэт самолёта там, где он сейчас летит
+        g.globalAlpha = 0.6;
+        g.fillStyle = '#ffd166';
+        g.beginPath(); g.moveTo(o.x + 20, o.y); g.lineTo(o.x - 14, o.y - 9); g.lineTo(o.x - 8, o.y); g.lineTo(o.x - 14, o.y + 9); g.fill();
+        g.globalAlpha = 1;
+        r.glow(o.x, o.y, 34, '#ffd166', 0.35);
       }
     }
 

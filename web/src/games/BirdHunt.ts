@@ -1,5 +1,6 @@
 import { Scene, SceneContext, owns } from '../core/Engine';
 import { equipped } from '../core/Shop';
+import { drawIcon, IconId } from '../core/Icons';
 import { Shell } from '../core/Shell';
 import { PointerCursor } from '../input/PointerCursor';
 import { clamp, compact, damp, lerp, makeRng, segmentHitsCircle, SpatialHash, TAU } from '../core/math';
@@ -35,9 +36,13 @@ interface Mods {
   crit: number; coinBonus: number; hitPad: number;
   /** Один раз вернуть 30 секунд, когда время вышло. */
   secondWind: boolean;
+  /** Какое оружие в руках: от него зависят вид, звук и рисунок патронов. */
+  weapon: string;
+  /** Оружие бьёт пулями, а не дробью: один снаряд, яркий трассер. */
+  bullet: boolean;
 }
 interface Upgrade {
-  id: string; title: string; symbol: string; tier: number; max: number;
+  id: string; title: string; /** ключ значка */ symbol: IconId; tier: number; max: number;
   apply(m: Mods, game: BirdHunt): void;
 }
 
@@ -52,26 +57,26 @@ const TIERS = [
 
 const UPGRADES: Upgrade[] = [
   // обычные
-  { id: 'pellets', title: 'Картечь +2', symbol: '∴', tier: 0, max: 4, apply: (m) => { m.pellets += 2; } },
-  { id: 'mag', title: 'Магазин +2', symbol: '▮▮', tier: 0, max: 3, apply: (m) => { m.mag += 2; } },
-  { id: 'reload', title: 'Быстрая зарядка', symbol: '↻', tier: 0, max: 3, apply: (m) => { m.reload *= 0.78; } },
-  { id: 'choke', title: 'Кучность', symbol: '◎', tier: 0, max: 2, apply: (m) => { m.spread *= 0.7; } },
-  { id: 'time', title: '+10 секунд', symbol: '+10', tier: 0, max: 99, apply: (_m, g) => { g.addTime(10); } },
+  { id: 'pellets', title: 'Картечь +2', symbol: 'pellets', tier: 0, max: 4, apply: (m) => { m.pellets += 2; } },
+  { id: 'mag', title: 'Магазин +2', symbol: 'mag', tier: 0, max: 3, apply: (m) => { m.mag += 2; } },
+  { id: 'reload', title: 'Быстрая зарядка', symbol: 'reload', tier: 0, max: 3, apply: (m) => { m.reload *= 0.78; } },
+  { id: 'choke', title: 'Кучность', symbol: 'choke', tier: 0, max: 2, apply: (m) => { m.spread *= 0.7; } },
+  { id: 'time', title: '+10 секунд', symbol: 'time', tier: 0, max: 99, apply: (_m, g) => { g.addTime(10); } },
   // необычные
-  { id: 'rate', title: 'Скорострельность', symbol: '»', tier: 1, max: 3, apply: (m) => { m.rate *= 0.8; } },
-  { id: 'bigshot', title: 'Крупная дробь', symbol: '●', tier: 1, max: 2, apply: (m) => { m.hitPad += 4; } },
-  { id: 'greed', title: 'Трофеи: +1 монета', symbol: '¤', tier: 1, max: 2, apply: (m) => { m.coinBonus += 1; } },
+  { id: 'rate', title: 'Скорострельность', symbol: 'rate', tier: 1, max: 3, apply: (m) => { m.rate *= 0.8; } },
+  { id: 'bigshot', title: 'Крупная дробь', symbol: 'bigshot', tier: 1, max: 2, apply: (m) => { m.hitPad += 4; } },
+  { id: 'greed', title: 'Трофеи: +1 монета', symbol: 'coin', tier: 1, max: 2, apply: (m) => { m.coinBonus += 1; } },
   // редкие
-  { id: 'pierce', title: 'Пробивная: +1 птица', symbol: '➵', tier: 2, max: 3, apply: (m) => { m.pierce += 1; } },
-  { id: 'slow', title: 'Сонные птицы', symbol: '☾', tier: 2, max: 2, apply: (m) => { m.slow *= 0.8; } },
-  { id: 'crit', title: 'Меткий глаз: крит 25%', symbol: '✛', tier: 2, max: 2, apply: (m) => { m.crit += 0.25; } },
+  { id: 'pierce', title: 'Пробивная: +1 птица', symbol: 'pierce', tier: 2, max: 3, apply: (m) => { m.pierce += 1; } },
+  { id: 'slow', title: 'Сонные птицы', symbol: 'slow', tier: 2, max: 2, apply: (m) => { m.slow *= 0.8; } },
+  { id: 'crit', title: 'Меткий глаз: крит 25%', symbol: 'crit', tier: 2, max: 2, apply: (m) => { m.crit += 0.25; } },
   // эпические
-  { id: 'explosive', title: 'Разрывная дробь', symbol: '✸', tier: 3, max: 1, apply: (m) => { m.explosive = true; } },
-  { id: 'auto', title: 'Автомат', symbol: '⋙', tier: 3, max: 1, apply: (m) => { m.auto = true; m.mag += 4; m.rate = Math.min(m.rate, 0.16); } },
-  { id: 'dmg', title: 'Тяжёлый заряд: урон +1', symbol: '▲', tier: 3, max: 2, apply: (m) => { m.dmg += 1; } },
+  { id: 'explosive', title: 'Разрывная дробь', symbol: 'explosive', tier: 3, max: 1, apply: (m) => { m.explosive = true; } },
+  { id: 'auto', title: 'Автомат', symbol: 'auto', tier: 3, max: 1, apply: (m) => { m.auto = true; m.mag += 4; m.rate = Math.min(m.rate, 0.16); } },
+  { id: 'dmg', title: 'Тяжёлый заряд: урон +1', symbol: 'dmg', tier: 3, max: 2, apply: (m) => { m.dmg += 1; } },
   // легендарные
-  { id: 'double', title: 'Очки ×2', symbol: '×2', tier: 4, max: 1, apply: (m) => { m.scoreMul *= 2; } },
-  { id: 'wind', title: 'Второе дыхание: +30 с', symbol: '∞', tier: 4, max: 1, apply: (m) => { m.secondWind = true; } },
+  { id: 'double', title: 'Очки ×2', symbol: 'double', tier: 4, max: 1, apply: (m) => { m.scoreMul *= 2; } },
+  { id: 'wind', title: 'Второе дыхание: +30 с', symbol: 'wind', tier: 4, max: 1, apply: (m) => { m.secondWind = true; } },
 ];
 
 const KINDS = [
@@ -125,6 +130,18 @@ export class BirdHunt implements Scene {
   private boss: Bird | null = null;
   private minionT = 0;
   private raidT = 6;
+  /** Тип вожака: 0 — зовёт стаю, 1 — крикун (обнуляет магазин), 2 — бомбардир (клинит ружьё). */
+  private bossKind = 0;
+  private abilT = 5;
+  /** Крик набирает силу: пока > 0, его можно сорвать попаданиями. */
+  private screamT = 0;
+  private screamHits = 0;
+  /** «Снаряды» бомбардира: летят в ружьё, их можно сбить. */
+  private poops: { x: number; y: number; vx: number; vy: number; alive: boolean }[] = [];
+  /** Ружьё заклинило, сек. */
+  private jamT = 0;
+  /** Раскрутка стволов минигана. */
+  private spin = 0;
   private grain = 0;       // сколько зерна унесли за раунд
   private upgradesDue = 0;
   private rareDue = 0;
@@ -134,10 +151,11 @@ export class BirdHunt implements Scene {
   private static baseMods(weapon = ''): Mods {
     const m: Mods = { pellets: 8, spread: 0.06, reload: 0.9, mag: 6, pierce: 0, auto: false,
       explosive: false, scoreMul: 1, slow: 1, dmg: 1, through: false,
-      rate: 0.45, crit: 0, coinBonus: 0, hitPad: 0, secondWind: false };
+      rate: 0.45, crit: 0, coinBonus: 0, hitPad: 0, secondWind: false, weapon, bullet: false };
     if (weapon === 'gun_double') { m.pellets = 16; m.spread = 0.1; m.mag = 2; m.reload = 0.7; m.rate = 0.55; }
-    else if (weapon === 'gun_rifle') { m.pellets = 1; m.spread = 0; m.mag = 5; m.reload = 0.8; m.dmg = 4; m.pierce = 2; m.through = true; m.rate = 0.6; }
-    else if (weapon === 'gun_smg') { m.pellets = 2; m.spread = 0.035; m.mag = 16; m.reload = 1.2; m.auto = true; m.rate = 0.14; }
+    else if (weapon === 'gun_rifle') { m.pellets = 1; m.spread = 0; m.mag = 5; m.reload = 0.8; m.dmg = 4; m.pierce = 2; m.through = true; m.rate = 0.6; m.bullet = true; }
+    else if (weapon === 'gun_smg') { m.pellets = 1; m.spread = 0.03; m.mag = 18; m.reload = 1.2; m.auto = true; m.rate = 0.13; m.bullet = true; m.dmg = 1; }
+    else if (weapon === 'gun_mini') { m.pellets = 1; m.spread = 0.05; m.mag = 60; m.reload = 2.4; m.auto = true; m.rate = 0.055; m.bullet = true; m.dmg = 0.6; }
     return m;
   }
   addTime(sec: number) { this.timeLeft = Math.min(this.timeLeft + sec, 90); }
@@ -261,6 +279,9 @@ export class BirdHunt implements Scene {
     this.mods = BirdHunt.baseMods(equipped(ctx.save, 'weapon')); this.taken = {};
     // Автомат уже умеет очередь — улучшение «Автомат» ему не предлагаем.
     if (this.mods.auto) this.taken.auto = 1;
+    // Пулевому оружию «картечь» и «крупная дробь» ни к чему.
+    if (this.mods.bullet) { this.taken.pellets = 99; this.taken.bigshot = 99; }
+    this.poops.length = 0; this.jamT = 0; this.bossKind = 0; this.screamT = 0; this.abilT = 5; this.screamHits = 0; this.spin = 0;
     this.maxAmmo = this.mods.mag;
     this.intermission = 0; this.choosing = null; this.fireCd = 0; this.usedWind = false;
     this.nextUpgradeAt = 1200; this.prevUpgradeAt = 0; this.upgradeStep = 1200;
@@ -319,7 +340,9 @@ export class BirdHunt implements Scene {
   }
 
   private spawnBoss(ctx: SceneContext) {
-    const hp = 30 + this.wave * 5;
+    const hp = 70 + this.wave * 12;
+    this.bossKind = (Math.floor(this.wave / 5) - 1) % 3;
+    this.abilT = 5; this.screamT = 0; this.poops.length = 0;
     const b: Bird = {
       x: -70, y: ctx.h * 0.28, r: 44, vx: 110, vy: 0, flap: 0, hp, maxHp: hp, kind: 4,
       alive: true, panic: 0, entered: false, falling: false, spin: 0, hurt: 0, raid: 0, tx: 0,
@@ -406,7 +429,7 @@ export class BirdHunt implements Scene {
     if (this.wantShot) {
       this.wantShot = false;
       // Темп стрельбы задаёт оружие: частые клики раньше срока не стреляют.
-      if (this.reloading <= 0 && this.fireCd <= 0) {
+      if (this.reloading <= 0 && this.fireCd <= 0 && this.jamT <= 0) {
         if (this.ammo > 0) this.fire(ctx);
         else this.startReload(ctx);
       }
@@ -466,6 +489,28 @@ export class BirdHunt implements Scene {
         }
       }
     }
+    // помёт бомбардира: дробь сбивает его на лету
+    for (const pp of this.poops) {
+      pp.x += pp.vx * dt; pp.y += pp.vy * dt;
+      for (const p of this.pellets) {
+        if (p.life <= 0 || !pp.alive) continue;
+        if (segmentHitsCircle(p.px, p.py, p.x, p.y, pp.x, pp.y, 15)) {
+          pp.alive = false; p.life = 0;
+          this.score += 50;
+          r.popup(pp.x, pp.y - 14, 'сбит +50', '#7dffb0', 13);
+          r.burst(pp.x, pp.y, 12, 180, '#8a6a3a', 0.4, 300);
+        }
+      }
+      if (pp.alive && pp.y >= ctx.h - 40) {
+        pp.alive = false;
+        this.jamT = 3.5;
+        r.popup(ctx.w / 2, ctx.h - 90, 'РУЖЬЁ ЗАКЛИНИЛО', '#ff8080', 16);
+        r.addShake(8); audio.thud(); ctx.input.vibrate(60);
+      }
+    }
+    compact(this.poops, (pp) => pp.alive);
+    this.jamT = Math.max(0, this.jamT - dt);
+    this.spin += dt * (this.mods.weapon === 'gun_mini' && pen.button ? 30 : 4);
     compact(this.pellets, (p) => p.life > 0 && p.y > -60 && p.x > -60 && p.x < ctx.w + 60);
 
     // --- волны ------------------------------------------------------------------
@@ -489,7 +534,39 @@ export class BirdHunt implements Scene {
     } else {
       this.waveTimer += dt;
       const bossAlive = !!this.boss && this.boss.alive;
-      if (bossAlive) {
+      if (bossAlive && this.bossKind === 1) {
+        // Крикун: набирает воздух (кольцо сжимается) и криком вышибает все
+        // патроны из магазина. Три попадания за это время срывают крик.
+        const boss = this.boss!;
+        if (this.screamT > 0) {
+          this.screamT -= dt;
+          if (this.screamHits >= 3) {
+            this.screamT = 0; this.abilT = 6;
+            r.popup(boss.x, boss.y - 70, 'крик сорван', '#7dffb0', 15);
+          } else if (this.screamT <= 0) {
+            this.ammo = 0; this.reloading = 0; this.emptyTimer = 0;
+            this.abilT = 7;
+            r.addShake(16); r.flash('#ffffff', 0.25);
+            r.popup(this.aim.x, this.aim.y - 40, 'ПАТРОНЫ ВЫБИТЫ', '#ff8080', 17);
+            audio.fail(); ctx.input.vibrate(80);
+          }
+        } else {
+          this.abilT -= dt;
+          if (this.abilT <= 0) { this.screamT = 1.6; this.screamHits = 0; audio.beep(false); }
+        }
+      }
+      if (bossAlive && this.bossKind === 2) {
+        // Бомбардир: целит помётом в ружьё. Долетит — заклинит; сбей на подлёте.
+        this.abilT -= dt;
+        if (this.abilT <= 0) {
+          this.abilT = 3.6;
+          const boss = this.boss!, gun = this.gunPivot(ctx);
+          const T = 2.3;
+          this.poops.push({ x: boss.x, y: boss.y + 30, vx: (gun.x - boss.x) / T, vy: (gun.y - 60 - boss.y - 30) / T, alive: true });
+          audio.tick();
+        }
+      }
+      if (bossAlive && this.bossKind === 0) {
         // Подмога босса: пара птиц вылетает из-под его крыльев.
         this.minionT -= dt;
         if (this.minionT <= 0 && aliveCount < 7) {
@@ -538,7 +615,7 @@ export class BirdHunt implements Scene {
     const len = Math.hypot(dx, dy) || 1;
     dx /= len; dy /= len;
     // Дробь вылетает из дульного среза — так читается перспектива.
-    const ox = pivot.x + dx * 78, oy = pivot.y + dy * 78;
+    const ox = pivot.x + dx * 150, oy = pivot.y + dy * 150;
     this.fireCd = this.mods.rate;
     const shot: Shot = { birds: [] };
     for (let i = 0; i < this.mods.pellets; i++) {
@@ -554,12 +631,13 @@ export class BirdHunt implements Scene {
       });
     }
     // Отдача подбрасывает прицел — стрелять очередями невыгодно.
-    this.kick = this.mods.auto ? -10 : -26;
-    this.muzzle = 1;
-    this.recoil = 1;
-    ctx.r.addShake(5);
+    const light = this.mods.bullet && this.mods.auto;
+    this.kick = light ? -5 : this.mods.auto ? -10 : -26;
+    this.muzzle = light ? 0.5 : 1;
+    this.recoil = light ? 0.35 : 1;
+    ctx.r.addShake(light ? 1.5 : 5);
     ctx.r.burst(ox, oy, 8, 240, '#ffe2a8', 0.2);
-    ctx.audio.shot();
+    ctx.audio.gun(this.mods.weapon);
     ctx.input.vibrate(18);
 
     // паника: все птицы в радиусе слышат выстрел
@@ -575,6 +653,11 @@ export class BirdHunt implements Scene {
     // дробина на краю конуса не должна валить так же, как выстрел в упор.
     const off = Math.max(0, Math.hypot(b.x - this.aim.x, b.y - this.aim.y) - b.r);
     const falloff = chained ? 1 : clamp(1 - (off - 30) / 150, 0.2, 1);
+    if (b.kind === 4 && this.screamT > 0) this.screamHits++;
+    // кровь от попадания
+    for (let i = 0; i < 4; i++) {
+      ctx.r.spawn(b.x, b.y, (this.rng() - 0.5) * 200, (this.rng() - 0.7) * 160, 0.7, 2.2, '#b0141e', { drag: 1.2, gravity: 500, additive: false });
+    }
     const crit = !chained && this.rng() < this.mods.crit;
     b.hp -= chained ? 1 : this.mods.dmg * (crit ? 2 : 1) * falloff;
     if (crit) ctx.r.popup(b.x, b.y - b.r - 22, 'КРИТ', '#ff5a5a', 13);
@@ -601,6 +684,16 @@ export class BirdHunt implements Scene {
     ctx.save.coins += 1 + this.mods.coinBonus;
     ctx.r.popup(b.x, b.y - b.r - 10, `+${gain}`, this.streak >= 3 ? '#ffd166' : '#ffffff', b.kind === 2 ? 18 : 15);
     ctx.r.burst(b.x, b.y, 14, 200, '#fff0d0', 0.4, 300);
+    if (this.mods.explosive && b.kind !== 4) {
+      // разрывной заряд: птицу разносит — тушка не падает, летят клочья
+      b.falling = false;
+      for (let i = 0; i < 26; i++) {
+        const a = this.rng() * TAU, sp = 120 + this.rng() * 320;
+        ctx.r.spawn(b.x, b.y, Math.cos(a) * sp, Math.sin(a) * sp - 80, 0.9, 2.5 + this.rng() * 3,
+          i % 3 === 0 ? KINDS[b.kind].wing : '#a01018', { drag: 1.1, gravity: 620, additive: false });
+      }
+      ctx.r.addShake(4);
+    }
     ctx.audio.hit();
     ctx.input.vibrate(30);
     if (b.kind === 4) {
@@ -803,15 +896,30 @@ export class BirdHunt implements Scene {
 
     for (const b of this.birds) this.drawBird(ctx, b);
 
-    // дробь
-    g.strokeStyle = 'rgba(255,244,210,0.85)';
-    g.lineWidth = 1.5;
+    // дробь — тонкие штрихи; пули — яркие трассеры
+    g.strokeStyle = this.mods.bullet ? 'rgba(255,214,120,0.95)' : 'rgba(255,244,210,0.85)';
+    g.lineWidth = this.mods.bullet ? (this.mods.weapon === 'gun_rifle' ? 3 : 2.2) : 1.5;
+    g.lineCap = 'round';
     g.beginPath();
     for (const p of this.pellets) {
       g.moveTo(p.px, p.py);
       g.lineTo(p.x, p.y);
     }
     g.stroke();
+    g.lineCap = 'butt';
+
+    // помёт бомбардира и предупреждение, куда он летит
+    for (const pp of this.poops) {
+      r.circle(pp.x, pp.y, 11, '#6a4a22');
+      r.circle(pp.x - 3, pp.y - 4, 6, '#8a6a3a');
+      r.ring(pp.x, pp.y, 17 + Math.sin(this.t * 16) * 3, 'rgba(255,90,90,0.8)', 2);
+    }
+    // крик набирает силу: кольцо сжимается к боссу
+    if (this.boss && this.boss.alive && this.screamT > 0) {
+      const k = this.screamT / 1.6;
+      r.ring(this.boss.x, this.boss.y, 60 + k * 160, '#ff5a5a', 4);
+      r.label(`сбей крик: ${Math.max(0, 3 - this.screamHits)}`, this.boss.x, this.boss.y - 76, 13, '#ff8080', 'center');
+    }
 
     r.drawParticles();
 
@@ -848,16 +956,56 @@ export class BirdHunt implements Scene {
     g.translate(pivot.x, pivot.y);
     g.rotate(ang);
     g.translate(-this.recoil * 10, 0);
-    g.fillStyle = '#3b2a1c';
-    g.beginPath(); g.moveTo(-30, -11); g.lineTo(34, -7); g.lineTo(34, 7); g.lineTo(-30, 11); g.fill();
-    g.fillStyle = '#20232b';
-    g.fillRect(26, -5, 54, 4.2);
-    g.fillRect(26, 0.8, 54, 4.2);
-    g.fillStyle = '#5a6070';
-    g.fillRect(26, -5, 54, 1.2);
+    g.scale(1.9, 1.9);
+    {
+      // у каждого оружия свой силуэт
+      const wpn = this.mods.weapon;
+      g.fillStyle = '#3b2a1c';
+      g.beginPath(); g.moveTo(-30, -11); g.lineTo(34, -7); g.lineTo(34, 7); g.lineTo(-30, 11); g.fill();
+      g.fillStyle = '#20232b';
+      if (wpn === 'gun_rifle') {
+        // винтовка: один длинный ствол и прицел сверху
+        g.fillRect(26, -2.6, 74, 5.2);
+        g.fillStyle = '#5a6070'; g.fillRect(26, -2.6, 74, 1.4);
+        g.fillStyle = '#14161c'; g.fillRect(30, -10, 26, 6);
+        g.fillStyle = '#7fb6ff'; g.fillRect(54, -9, 3, 4);
+      } else if (wpn === 'gun_smg') {
+        // автомат: короткий ствол, кожух и магазин вбок
+        g.fillRect(26, -5, 30, 10);
+        g.fillRect(56, -2.2, 22, 4.4);
+        g.fillStyle = '#3a4468'; g.fillRect(34, 5, 9, 18);
+      } else if (wpn === 'gun_mini') {
+        // миниган: блок вращающихся стволов и короб с лентой
+        g.fillRect(22, -9, 16, 18);
+        for (let i = 0; i < 5; i++) {
+          const o = Math.sin(this.spin + (i / 5) * TAU) * 6.5;
+          g.fillStyle = i % 2 ? '#2c303c' : '#454b5c';
+          g.fillRect(38, o - 1.6, 44, 3.2);
+        }
+        g.fillStyle = '#14161c'; g.fillRect(80, -8, 4, 16);
+        g.fillStyle = '#6a5a2a'; g.fillRect(8, 8, 18, 14);
+      } else if (wpn === 'gun_double') {
+        // двустволка: два толстых ствола бок о бок
+        g.fillRect(26, -7.5, 50, 6.5); g.fillRect(26, 1, 50, 6.5);
+        g.fillStyle = '#5a6070'; g.fillRect(26, -7.5, 50, 1.6); g.fillRect(26, 1, 50, 1.6);
+      } else {
+        // помповый дробовик: ствол и цевьё под ним
+        g.fillRect(26, -5, 54, 4.2);
+        g.fillRect(26, 0.8, 54, 4.2);
+        g.fillStyle = '#5a6070'; g.fillRect(26, -5, 54, 1.2);
+        g.fillStyle = '#4a3422'; g.fillRect(40, 1, 20, 6);
+      }
+      if (this.jamT > 0) {
+        // помёт на стволе
+        g.fillStyle = '#8a6a3a';
+        g.beginPath(); g.ellipse(52, -2, 16, 9, 0, 0, TAU); g.fill();
+        g.fillStyle = '#e8e0c8';
+        g.beginPath(); g.ellipse(48, -4, 6, 4, 0, 0, TAU); g.fill();
+      }
+    }
     g.restore();
     if (this.muzzle > 0.02) {
-      r.glow(pivot.x + Math.cos(ang) * 84, pivot.y + Math.sin(ang) * 84, 40 + this.muzzle * 70, '#ffdc96', this.muzzle);
+      r.glow(pivot.x + Math.cos(ang) * 158, pivot.y + Math.sin(ang) * 158, 40 + this.muzzle * 70, '#ffdc96', this.muzzle);
     }
 
     r.drawPopups();
@@ -868,7 +1016,7 @@ export class BirdHunt implements Scene {
     r.vignette(0.3);
     if (this.boss && this.boss.alive) {
       const bw = Math.min(320, w * 0.4);
-      r.label('ВОЖАК', w / 2, 62, 11, '#ff9aa5', 'center', 800);
+      r.label(['ВОЖАК — зовёт стаю', 'КРИКУН — выбивает патроны', 'БОМБАРДИР — клинит ружьё'][this.bossKind], w / 2, 62, 11, '#ff9aa5', 'center', 800);
       r.bar(w / 2 - bw / 2, 70, bw, 9, this.boss.hp / this.boss.maxHp, '#ff4d5e', 'rgba(8,12,26,0.6)');
     }
     if (this.choosing) this.drawChoice(ctx);
@@ -907,14 +1055,28 @@ export class BirdHunt implements Scene {
       g.beginPath(); g.arc(ax, ay, spread + 11, -Math.PI / 2, -Math.PI / 2 + TAU * t); g.stroke();
     }
 
-    // патроны
-    r.panel(12, h - 48, this.maxAmmo * 15 + 14, 36, 10, 0.5);
-    for (let i = 0; i < this.maxAmmo; i++) {
-      const x = 20 + i * 15;
-      const full = i < this.ammo;
-      r.roundRect(x, h - 41, 9, 22, 3, full ? '#e0483c' : 'rgba(255,255,255,0.14)');
-      if (full) r.roundRect(x, h - 26, 9, 7, 2, '#e9c46a');
+    // боезапас: гильзы у дробовиков, патроны у пулевого оружия, лента у минигана
+    if (this.mods.weapon === 'gun_mini') {
+      r.panel(12, h - 48, 150, 36, 10, 0.5);
+      r.bar(22, h - 36, 100, 10, this.ammo / this.maxAmmo, '#e9c46a', 'rgba(255,255,255,0.14)');
+      r.text(`${this.ammo}`, 152, h - 30, 12, '#e9c46a', 'right', 800);
+    } else {
+      const step = this.mods.bullet ? Math.min(9, 150 / this.maxAmmo) : 15;
+      r.panel(12, h - 48, this.maxAmmo * step + 14, 36, 10, 0.5);
+      for (let i = 0; i < this.maxAmmo; i++) {
+        const x = 20 + i * step;
+        const full = i < this.ammo;
+        if (this.mods.bullet) {
+          // патрон: латунная гильза и остроконечная пуля
+          r.roundRect(x, h - 34, step - 3, 16, 1.5, full ? '#c9a23a' : 'rgba(255,255,255,0.14)');
+          if (full) { g.fillStyle = '#d8dde8'; g.beginPath(); g.moveTo(x, h - 34); g.lineTo(x + (step - 3) / 2, h - 43); g.lineTo(x + step - 3, h - 34); g.fill(); }
+        } else {
+          r.roundRect(x, h - 41, 9, 22, 3, full ? '#e0483c' : 'rgba(255,255,255,0.14)');
+          if (full) r.roundRect(x, h - 26, 9, 7, 2, '#e9c46a');
+        }
+      }
     }
+    if (this.jamT > 0) r.juice('ЗАКЛИНИЛО', w / 2, h - 96, 15, '#ff8080', 0.6);
 
     r.label(`${Math.floor(this.score)}`, 18, 30, 28, '#ffffff', 'left', 800);
     r.label(`волна ${this.wave}`, 18, 55, 13, '#e6eeff');
@@ -976,8 +1138,9 @@ export class BirdHunt implements Scene {
       g.lineWidth = sel ? 3 : 2;
       r.roundRect(cx - cw / 2, y, cw, chh, 16, col, true);
       g.globalAlpha = 1;
-      r.ring(cx, y + chh * 0.44, chh * 0.18, col, 3);
-      r.text(u.symbol, cx, y + chh * 0.44 + 1, u.symbol.length > 1 ? chh * 0.13 : chh * 0.2, col, 'center', 800);
+      r.circle(cx, y + chh * 0.44, chh * 0.2, 'rgba(8,12,28,0.75)');
+      r.ring(cx, y + chh * 0.44, chh * 0.2, col, 2.5);
+      drawIcon(r, u.symbol, cx, y + chh * 0.44, chh * 0.12, col);
       r.text(u.title, cx, y + chh * 0.77, Math.min(13.5, cw * 0.08), '#ffffff', 'center', 700);
       const lvl = this.taken[u.id] ?? 0;
       if (u.max > 1 && u.max < 10) {

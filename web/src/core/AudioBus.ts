@@ -134,6 +134,22 @@ export class AudioBus {
     void this.track.play().catch(() => {});
   }
 
+  /** Выстрел: у каждого оружия свой голос — хлопок, удар в грудь и хвост. */
+  gun(kind: string) {
+    switch (kind) {
+      case 'gun_double':  // двустволка: тяжёлый раскат
+        this.noise(0.5, 0.55, 1100); this.noise(0.09, 0.4, 5000); this.env('sine', 120, 32, 0.34, 0.5); break;
+      case 'gun_rifle':   // винтовка: сухой треск и долгое эхо
+        this.noise(0.07, 0.55, 8000); this.env('square', 1500, 180, 0.05, 0.16);
+        this.env('sine', 190, 50, 0.16, 0.34); this.noise(0.7, 0.14, 700); break;
+      case 'gun_smg':     // автомат: короткий отрывистый стук
+        this.noise(0.07, 0.34, 3600); this.env('triangle', 320, 90, 0.07, 0.3); break;
+      case 'gun_mini':    // миниган: частый низкий рокот
+        this.noise(0.045, 0.26, 2600); this.env('sawtooth', 170, 70, 0.05, 0.2); break;
+      default:            // помповый дробовик: плотный «бум»
+        this.noise(0.32, 0.5, 1700); this.noise(0.06, 0.35, 6000); this.env('sine', 160, 42, 0.24, 0.45);
+    }
+  }
   shot()      { this.env('square', 880, 120, 0.09, 0.25); this.noise(0.08, 0.2, 2400); }
   hit()       { this.env('triangle', 520, 180, 0.16, 0.3); }
   explode()   { this.noise(0.45, 0.45, 900); this.env('sawtooth', 160, 40, 0.4, 0.25); }

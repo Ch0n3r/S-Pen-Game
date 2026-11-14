@@ -1,6 +1,7 @@
 import { Scene, SceneContext, gameUnlocked, persist, unlockGame } from '../core/Engine';
 import { GAME_PRICES } from '../core/version';
 import { duel } from '../core/Duel';
+import { drawIcon, IconId } from '../core/Icons';
 import { drawGesture, drawHelpRow, HELP } from '../core/Gestures';
 import { buyOrEquip, Item, itemsOf } from '../core/Shop';
 import { clamp, damp, lerp, makeRng, TAU } from '../core/math';
@@ -702,9 +703,16 @@ function drawItemIcon(ctx: SceneContext, it: Item, x: number, y: number, s: numb
     const barrels = it.id === 'gun_double' ? 2 : 1;
     for (let b = 0; b < barrels; b++) g.fillRect(x + s * 0.3, y - s * 0.2 + b * s * 0.2, it.id === 'gun_rifle' ? s * 1.15 : s * 0.9, s * 0.15);
     if (it.id === 'gun_smg') g.fillRect(x - s * 0.05, y + s * 0.2, s * 0.22, s * 0.5);
+    if (it.id === 'gun_mini') {
+      // связка стволов и короб с лентой
+      for (let b = -1; b <= 1; b++) g.fillRect(x + s * 0.3, y - s * 0.06 + b * s * 0.16, s * 1.0, s * 0.1);
+      g.fillRect(x + s * 1.2, y - s * 0.26, s * 0.12, s * 0.5);
+      g.fillStyle = '#3a4468'; g.fillRect(x - s * 0.3, y + s * 0.2, s * 0.5, s * 0.45);
+    }
   } else {
-    r.ring(x, y, s * 0.9, col, 2.5);
-    r.text(it.symbol, x, y + 1, it.symbol.length > 1 ? s * 0.62 : s, col, 'center', 800);
+    r.circle(x, y, s * 1.15, 'rgba(8,12,28,0.7)');
+    r.ring(x, y, s * 1.15, col, 2);
+    drawIcon(r, it.symbol as IconId, x, y, s * 0.7, col);
   }
 }
 

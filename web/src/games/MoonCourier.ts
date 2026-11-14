@@ -106,6 +106,8 @@ export class MoonCourier implements Scene {
   private thrustSnd = 0;
   private wind = 0;
   private gust = 0;
+  /** Путь, пройденный ветром: полосы едут ровно с его скоростью и в его сторону. */
+  private windPath = 0;
   private gustT = 3;
   /** Туманные банки локации: мировые координаты, медленно дрейфуют по ветру. */
   private fog: { x: number; w: number; h: number }[] = [];
@@ -278,6 +280,7 @@ export class MoonCourier implements Scene {
       this.gust = damp(this.gust, 0, 1.6, dt);
       const targetWind = world.wind * (Math.sin(this.t * 0.3) * 0.6 + this.gust);
       this.wind = damp(this.wind, targetWind, 0.5, dt);
+      this.windPath += this.wind * dt;
     }
 
     // туман ползёт по ветру и заворачивается через край мира
@@ -629,12 +632,13 @@ export class MoonCourier implements Scene {
         g.lineCap = 'round';
         const n = 22;
         for (let i = 0; i < n; i++) {
-          const len = (50 + (i * 37) % 90) * (0.4 + k * 1.3);
-          const span = w + len * 2;
-          const speed = (260 + (i * 53) % 220) * (0.4 + k);
-          const x = (((this.t * speed * dir + i * 197) % span) + span) % span - len;
+          // длина штриха — сила ветра; смещение — накопленный путь ветра,
+          // так что при смене направления полосы плавно тормозят и идут назад
+          const len = (30 + (i * 37) % 70) * k * 2.2 + 3;
+          const span = w + 400;
+          const x = (((this.windPath * (3.2 + (i % 5) * 0.7) + i * 197) % span) + span) % span - 200;
           const y = ((i * 0.618034) % 1) * h;
-          g.globalAlpha = (0.12 + ((i * 7) % 5) * 0.04) * (0.4 + k);
+          g.globalAlpha = (0.14 + ((i * 7) % 5) * 0.05) * (0.25 + k);
           g.lineWidth = 1.5 + (i % 3) * 0.8;
           g.beginPath(); g.moveTo(x, y); g.lineTo(x - len * dir, y + Math.sin(this.t * 2 + i) * 2); g.stroke();
         }

@@ -10,7 +10,7 @@ export interface GameHelp { title: string; color: string; rows: HelpRow[]; }
 /** Вся справка по управлению — в одном месте: её показывают и отсчёт, и «?» в меню. */
 export const HELP: Record<string, GameHelp> = {
   sky:    { title: 'SKY DRIFTER',  color: '#5ad2ff', rows: [{ g: 'moveY', label: 'нос вверх · вниз' }, { g: 'moveX', label: 'скорость' }, { g: 'hold', label: 'форсаж' }] },
-  race:   { title: 'TILT RACER',   color: '#7dffb0', rows: [{ g: 'moveX', label: 'руль' }, { g: 'moveY', label: 'газ · тормоз' }, { g: 'hold', label: 'ручник' }] },
+  race:   { title: 'TILT RACER',   color: '#7dffb0', rows: [{ g: 'hold', label: 'газ' }, { g: 'moveX', label: 'руль' }, { g: 'moveY', label: 'тормоз · назад' }] },
   hunt:   { title: 'BIRD HUNT',    color: '#ffd166', rows: [{ g: 'move', label: 'прицел' }, { g: 'press', label: 'выстрел' }, { g: 'hold', label: 'перезарядка' }] },
   runes:  { title: 'INK RUNES',    color: '#b388ff', rows: [{ g: 'move', label: 'курсор' }, { g: 'draw', label: 'руна' }, { g: 'press', label: 'две руны — комбо' }] },
   maze:   { title: 'MARBLE MAZE',  color: '#ff9f6b', rows: [{ g: 'move', label: 'наклон доски' }, { g: 'hold', label: 'тормоз · ровно' }] },
@@ -90,54 +90,54 @@ export function drawGesture(r: Renderer, kind: Gesture, x: number, y: number, s:
   const P = s * 0.74;                       // длина пера
   const ch = s * 0.13;
   g.lineCap = 'round';
+  // Перо держат в руке и НАКЛОНЯЮТ: кисть остаётся на месте, остриё ходит.
+  // Поэтому на картинках неподвижна верхняя часть пера (точка-«рука»),
+  // а качается остриё.
+  const hand = (hx: number, hy: number) => {
+    g.fillStyle = 'rgba(255,255,255,0.22)';
+    g.beginPath(); g.arc(hx, hy, s * 0.085, 0, TAU); g.fill();
+    g.strokeStyle = 'rgba(255,255,255,0.5)'; g.lineWidth = 1.2;
+    g.beginPath(); g.arc(hx, hy, s * 0.085, 0, TAU); g.stroke();
+  };
   switch (kind) {
-    case 'tiltX': {
-      // перо качается вокруг острия, «призраки» показывают крайние положения
-      pen(r, x, base, P, -0.6, color, 0, 0.16);
-      pen(r, x, base, P, 0.6, color, 0, 0.16);
-      pen(r, x, base, P, k * 0.6, color, 0);
-      axis(r, x, y - s * 0.44, 0, s * 0.3, ch, color, dir);
-      break;
-    }
-    case 'tiltY': {
-      // вид сбоку: перо — рычаг, нос ходит вверх-вниз
-      const th = -Math.PI / 2 + k * 0.5;
-      pen(r, x - s * 0.1 - Math.sin(th) * P / 2, y + s * 0.02 + Math.cos(th) * P / 2, P, th, color, 0);
-      axis(r, x + s * 0.38, y, Math.PI / 2, s * 0.26, ch, color, dir);
-      break;
-    }
-    case 'tilt': {
-      pen(r, x, base, P, Math.sin(t * 2.6) * 0.5, color, 0);
-      g.strokeStyle = color; g.lineWidth = Math.max(2, s * 0.045);
-      g.beginPath(); g.ellipse(x, base - P * 0.98, s * 0.3, s * 0.1, 0, 0, TAU); g.stroke();
-      break;
-    }
+    case 'tiltX':
     case 'moveX': {
-      const off = k * s * 0.22;
-      // шлейф за пером
-      for (let i = 1; i <= 3; i++) pen(r, x + off - dir * i * s * 0.06, base - s * 0.06, P * 0.86, 0.32, color, 0, 0.12 - i * 0.03);
-      pen(r, x + off, base - s * 0.06, P * 0.86, 0.32, color, 0);
-      axis(r, x, base + s * 0.04, 0, s * 0.3, ch, color, dir);
+      // вид спереди: рука вверху, остриё качается влево-вправо
+      const px = x, py = y - s * 0.4;
+      const swing = (a: number, alpha: number) =>
+        pen(r, px + Math.sin(a) * P, py + Math.cos(a) * P, P, -a, color, 0, alpha);
+      swing(-0.55, 0.16); swing(0.55, 0.16);
+      swing(k * 0.55, 1);
+      hand(px, py);
+      axis(r, x, y + s * 0.46, 0, s * 0.3, ch, color, dir);
       break;
     }
+    case 'tiltY':
     case 'moveY': {
-      const off = k * s * 0.16;
-      for (let i = 1; i <= 3; i++) pen(r, x - s * 0.12, base - s * 0.1 + off - dir * i * s * 0.05, P * 0.8, 0.32, color, 0, 0.12 - i * 0.03);
-      pen(r, x - s * 0.12, base - s * 0.1 + off, P * 0.8, 0.32, color, 0);
-      axis(r, x + s * 0.36, y, Math.PI / 2, s * 0.26, ch, color, dir);
+      // вид сбоку: рука слева, остриё ходит вверх-вниз
+      const px = x - s * 0.36, py = y;
+      const swing = (b: number, alpha: number) =>
+        pen(r, px + Math.cos(b) * P, py + Math.sin(b) * P, P, b - Math.PI / 2, color, 0, alpha);
+      swing(-0.5, 0.16); swing(0.5, 0.16);
+      swing(k * 0.5, 1);
+      hand(px, py);
+      axis(r, x + s * 0.42, y, Math.PI / 2, s * 0.3, ch, color, dir);
       break;
     }
+    case 'tilt':
     case 'move': {
-      // остриё обводит круг: «веди куда хочешь»
-      const cx = x - s * 0.06, cy = y + s * 0.2, rad = s * 0.17;
-      g.strokeStyle = color; g.globalAlpha *= 0.35; g.lineWidth = Math.max(1.5, s * 0.035);
-      g.setLineDash([s * 0.05, s * 0.07]);
-      g.beginPath(); g.arc(cx, cy, rad, 0, TAU); g.stroke();
-      g.setLineDash([]); g.globalAlpha /= 0.35;
+      // рука на месте, остриё описывает круг — наклон в любую сторону
+      const px = x, py = y - s * 0.42;
       const a = t * 2.4;
-      const tx = cx + Math.cos(a) * rad, ty = cy + Math.sin(a) * rad;
-      r.glow(tx, ty, s * 0.16, color, 0.8);
-      pen(r, tx, ty, P * 0.8, 0.32, color, 0);
+      const tx = px + Math.cos(a) * s * 0.26, ty = py + P * 0.92 + Math.sin(a) * s * 0.09;
+      g.strokeStyle = color; g.globalAlpha *= 0.4; g.lineWidth = Math.max(1.5, s * 0.035);
+      g.setLineDash([s * 0.05, s * 0.07]);
+      g.beginPath(); g.ellipse(px, py + P * 0.92, s * 0.26, s * 0.09, 0, 0, TAU); g.stroke();
+      g.setLineDash([]); g.globalAlpha /= 0.4;
+      const len = Math.hypot(tx - px, ty - py);
+      r.glow(tx, ty, s * 0.15, color, 0.8);
+      pen(r, tx, ty, len, -Math.atan2(tx - px, ty - py), color, 0);
+      hand(px, py);
       break;
     }
     case 'press': {

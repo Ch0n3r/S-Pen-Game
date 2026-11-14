@@ -42,6 +42,8 @@ export class Title implements Scene {
   private stars: { x: number; y: number; z: number; tw: number }[] = [];
   private trail: number[] = [];
   private leaving = 0;
+  private coinTaps = 0;
+  private coinTapAt = 0;
 
   private playBox: Box = { x: 0, y: 0, w: 0, h: 0 };
   private icons: { id: string; label: string; box: Box }[] = [
@@ -117,6 +119,20 @@ export class Title implements Scene {
       return;
     }
 
+    // Десять быстрых тапов по балансу — безлимит монет (для тестов).
+    if (px > ctx.w - 130 && py < 50) {
+      const now = performance.now();
+      this.coinTaps = now - this.coinTapAt < 1500 ? this.coinTaps + 1 : 1;
+      this.coinTapAt = now;
+      if (this.coinTaps >= 10) {
+        this.coinTaps = 0;
+        ctx.save.coins = 999999;
+        persist(ctx.save);
+        ctx.audio.win();
+        this.say('Монеты: безлимит');
+      }
+      return;
+    }
     if (hit(this.playBox, px, py)) { this.play(ctx); return; }
     for (const ic of this.icons) {
       if (!hit(ic.box, px, py, 4)) continue;
