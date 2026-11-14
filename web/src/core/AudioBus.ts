@@ -13,10 +13,12 @@ export class AudioBus {
     if (this.ac) { void this.ac.resume().catch(() => {}); return; }
     const AC = window.AudioContext ?? (window as any).webkitAudioContext;
     if (!AC) return;
-    this.ac = new AC();
-    this.master = this.ac.createGain();
-    this.master.gain.value = 0.35;
-    this.master.connect(this.ac.destination);
+    try {
+      this.ac = new AC();
+      this.master = this.ac.createGain();
+      this.master.gain.value = 0.35;
+      this.master.connect(this.ac.destination);
+    } catch { this.ac = undefined; this.master = undefined; }
   }
 
   private env(type: OscillatorType, f0: number, f1: number, dur: number, vol: number) {

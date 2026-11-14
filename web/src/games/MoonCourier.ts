@@ -16,23 +16,31 @@ interface World {
   gravity: number;
   /** Сила ветра, px/с². 0 — безветрие. */
   wind: number;
-  /** Пыльные бури, которые закрывают обзор. */
-  storm: boolean;
+  /** Сколько туманных (пылевых) банок лежит на локации. */
+  fog: number;
   dust: string;
 }
 const WORLDS: World[] = [
   { name: 'ЛУНА', sky: ['#04050d', '#0b1026', '#1b1d3a'], far: ['#141731', '#1c2040'], soil: ['#565d7c', '#1e2238'],
-    rim: '#aab3d6', planet: ['#9fd0ff', '#3b6fd0', '#152a66'], gravity: 62, wind: 0, storm: false, dust: '#9aa2c0' },
+    rim: '#aab3d6', planet: ['#9fd0ff', '#3b6fd0', '#152a66'], gravity: 62, wind: 0, fog: 0, dust: '#9aa2c0' },
+  { name: 'ЕВРОПА', sky: ['#020812', '#0a2238', '#1c4a66'], far: ['#12304a', '#1a3e5c'], soil: ['#b8d8e8', '#3a6078'],
+    rim: '#f2fbff', planet: ['#f0d8b0', '#c08a50', '#5a3418'], gravity: 54, wind: 0, fog: 2, dust: '#d8eef8' },
   { name: 'МАРС', sky: ['#1a0806', '#5a2412', '#c06a3a'], far: ['#3a1810', '#4a2014'], soil: ['#9a5232', '#3a1a10'],
-    rim: '#f0a878', planet: null, gravity: 76, wind: 46, storm: false, dust: '#d08a5a' },
+    rim: '#f0a878', planet: null, gravity: 76, wind: 46, fog: 0, dust: '#d08a5a' },
   { name: 'ТИТАН', sky: ['#171003', '#4a3812', '#9a7a30'], far: ['#33280e', '#40330f'], soil: ['#75632e', '#2a2410'],
-    rim: '#e6c878', planet: ['#f0dca0', '#c9a250', '#6a5020'], gravity: 68, wind: 78, storm: true, dust: '#c9a85a' },
+    rim: '#e6c878', planet: ['#f0dca0', '#c9a250', '#6a5020'], gravity: 68, wind: 70, fog: 3, dust: '#c9a85a' },
+  { name: 'ИО', sky: ['#0a0a04', '#2a2408', '#5a4a10'], far: ['#28220a', '#34300c'], soil: ['#a89a30', '#3a3410'],
+    rim: '#f0e060', planet: ['#f0c890', '#b0703a', '#4a2810'], gravity: 72, wind: 95, fog: 1, dust: '#d8c850' },
+  { name: 'ВЕНЕРА', sky: ['#2a1404', '#8a4a10', '#e0a040'], far: ['#5a300c', '#6e3c10'], soil: ['#b0702a', '#40200a'],
+    rim: '#ffd890', planet: null, gravity: 90, wind: 80, fog: 4, dust: '#f0c070' },
 ];
 
 /** Корабль локации: чем дальше, тем крупнее, тяжелее и неповоротливее. */
 interface Ship {
   name: string;
   scale: number;
+  /** Во сколько раз корпус выше базового: дальние ракеты длиннее. */
+  tall: number;
   /** Предельная угловая скорость, рад/с. */
   turn: number;
   /** Насколько вяло корабль набирает и гасит вращение (сек, полупериод). */
@@ -41,11 +49,15 @@ interface Ship {
   burn: number;
   /** Расход маневровых двигателей на рад/с вращения. */
   rcs: number;
+  hull: string;
 }
 const SHIPS: Ship[] = [
-  { name: 'СКАУТ',    scale: 1.0,  turn: 1.25, lag: 0.10, thrust: 200, burn: 8.5,  rcs: 1.6 },
-  { name: 'ГРУЗОВИК', scale: 1.35, turn: 0.9,  lag: 0.17, thrust: 188, burn: 9.5,  rcs: 2.2 },
-  { name: 'ТЯГАЧ',    scale: 1.75, turn: 0.65, lag: 0.26, thrust: 176, burn: 10.5, rcs: 2.8 },
+  { name: 'СКАУТ',    scale: 1.0,  tall: 1.0, turn: 1.25, lag: 0.10, thrust: 200, burn: 8.5,  rcs: 1.6, hull: '#e6ecff' },
+  { name: 'КУРЬЕР',   scale: 1.15, tall: 1.5, turn: 1.05, lag: 0.14, thrust: 194, burn: 9.0,  rcs: 1.9, hull: '#d8f0ff' },
+  { name: 'ГРУЗОВИК', scale: 1.3,  tall: 2.0, turn: 0.9,  lag: 0.18, thrust: 188, burn: 9.5,  rcs: 2.2, hull: '#f0dcc8' },
+  { name: 'ТЯГАЧ',    scale: 1.45, tall: 2.6, turn: 0.75, lag: 0.23, thrust: 182, burn: 10.0, rcs: 2.5, hull: '#f0e2c4' },
+  { name: 'ТИТАН-М',  scale: 1.6,  tall: 3.2, turn: 0.62, lag: 0.28, thrust: 176, burn: 10.5, rcs: 2.8, hull: '#e8e0a0' },
+  { name: 'КОЛОСС',   scale: 1.75, tall: 3.9, turn: 0.52, lag: 0.34, thrust: 170, burn: 11.0, rcs: 3.1, hull: '#ffd8a0' },
 ];
 
 /**
@@ -59,8 +71,8 @@ const SHIPS: Ship[] = [
  * утекает к нулю, и в долгом перелёте корабль выпрямлялся без спроса.
  * Поворачивают корабль маневровые двигатели — медленно и за топливо.
  *
- * Каждые три доставки — новая локация и новый корабль: Луна и «Скаут»,
- * Марс с ветром и «Грузовик», Титан с пыльными бурями и «Тягач».
+ * Каждые три доставки — новая локация и новая ракета, всё длиннее и
+ * неповоротливее: Луна, Европа с туманом, Марс с ветром, Титан, Ио, Венера.
  */
 export class MoonCourier implements Scene {
   name = 'lander';
@@ -95,7 +107,8 @@ export class MoonCourier implements Scene {
   private wind = 0;
   private gust = 0;
   private gustT = 3;
-  private storm = 0;
+  /** Туманные банки локации: мировые координаты, медленно дрейфуют по ветру. */
+  private fog: { x: number; w: number; h: number }[] = [];
   private note: { text: string; color: string; t: number } | null = null;
 
   private static readonly WORLD = 3200;
@@ -137,6 +150,7 @@ export class MoonCourier implements Scene {
     this.buildWorld();
     ctx.r.camX = this.x; ctx.r.camY = this.y - 60;
     ctx.r.camZoom = 1; ctx.r.camRot = 0;
+    this.shell.score = () => this.score;
     this.shell.begin(ctx);
   }
 
@@ -145,7 +159,7 @@ export class MoonCourier implements Scene {
     const seed = Math.floor(this.rng() * 65535) | 1;
     const noise = makeNoise1D(seed);
     const n = Math.floor(MoonCourier.WORLD / MoonCourier.STEP) + 1;
-    const rough = 1 + (this.stage % WORLDS.length) * 0.18;
+    const rough = 1 + (this.stage % WORLDS.length) * 0.1;
     this.heights = [];
     for (let i = 0; i < n; i++) {
       const u = i * 0.035;
@@ -168,7 +182,11 @@ export class MoonCourier implements Scene {
     for (let i = 0; i < 110; i++) this.stars.push({ x: this.rng(), y: this.rng(), s: 0.6 + this.rng() * 1.6 });
     this.homePad = 2;
     this.target = 3;
-    this.wind = 0; this.gust = 0; this.gustT = 3; this.storm = 0;
+    this.wind = 0; this.gust = 0; this.gustT = 3;
+    this.fog = [];
+    for (let k = 0; k < this.world.fog; k++) {
+      this.fog.push({ x: this.rng() * MoonCourier.WORLD, w: 360 + this.rng() * 320, h: 300 + this.rng() * 160 });
+    }
     this.putOnPad();
   }
 
@@ -258,10 +276,15 @@ export class MoonCourier implements Scene {
       this.gustT -= dt;
       if (this.gustT <= 0) { this.gustT = 2.5 + this.rng() * 4; this.gust = (this.rng() * 2 - 1) * 1.3; }
       this.gust = damp(this.gust, 0, 1.6, dt);
-      const stormBoost = 1 + this.storm * 0.9;
-      const targetWind = world.wind * (Math.sin(this.t * 0.3) * 0.6 + this.gust) * stormBoost;
+      const targetWind = world.wind * (Math.sin(this.t * 0.3) * 0.6 + this.gust);
       this.wind = damp(this.wind, targetWind, 0.5, dt);
-      this.storm = world.storm ? damp(this.storm, clamp(Math.sin(this.t * 0.13) * 1.6 - 0.5, 0, 1), 1.2, dt) : 0;
+    }
+
+    // туман ползёт по ветру и заворачивается через край мира
+    for (const f of this.fog) {
+      f.x += (this.wind * 0.25 + 6) * dt;
+      if (f.x > MoonCourier.WORLD + f.w) f.x = -f.w;
+      if (f.x < -f.w) f.x = MoonCourier.WORLD + f.w;
     }
 
     if (this.landed) {
@@ -287,7 +310,7 @@ export class MoonCourier implements Scene {
           // струйка бьёт из носа в сторону, противоположную развороту
           const dir = Math.sign(this.angVel - prevVel);
           const ca = Math.cos(this.angle), sa = Math.sin(this.angle);
-          const nose = 13 * ship.scale;
+          const nose = (11 + (ship.tall - 1) * 18) * ship.scale;
           const nx = this.x + sa * nose - ca * dir * 8 * ship.scale;
           const ny = this.y - ca * nose - sa * dir * 8 * ship.scale;
           r.spawn(nx, ny, -ca * dir * 90 + this.vx, -sa * dir * 90 + this.vy, 0.22, 2.2, '#e6f2ff', { drag: 3 });
@@ -336,13 +359,6 @@ export class MoonCourier implements Scene {
         else this.crash(ctx, pad < 0 ? 'МИМО ПЛОЩАДКИ'
           : Math.abs(this.angle) >= MoonCourier.SAFE_ANGLE ? 'СЛИШКОМ КРИВО' : 'СЛИШКОМ БЫСТРО');
       }
-    }
-
-    // ветер виден: пыль несётся мимо корабля
-    if (Math.abs(this.wind) > 8 && this.rng() < Math.min(0.9, Math.abs(this.wind) / 70 + this.storm)) {
-      const side = this.wind > 0 ? -1 : 1;
-      r.spawn(r.camX + side * (ctx.w * 0.55 / r.camZoom), r.camY + (this.rng() - 0.5) * ctx.h / r.camZoom,
-        this.wind * 5, (this.rng() - 0.5) * 30, 1.6, 2 + this.rng() * 3, world.dust, { additive: false, drag: 0.1 });
     }
 
     // --- камера -----------------------------------------------------------------
@@ -417,7 +433,7 @@ export class MoonCourier implements Scene {
     r.gradient([[0, world.sky[0]], [0.7, world.sky[1]], [1, world.sky[2]]]);
 
     r.ui();
-    const starA = world.wind > 0 ? 0.35 : 1;
+    const starA = world.gravity > 74 ? 0.25 : world.wind > 0 ? 0.5 : 1;
     for (const s of this.stars) {
       const sx = ((s.x * w - r.camX * 0.03 * s.s) % w + w) % w;
       g.globalAlpha = (0.35 + 0.4 * Math.abs(Math.sin(this.t * 0.8 + s.x * 40))) * starA;
@@ -435,7 +451,7 @@ export class MoonCourier implements Scene {
       planet.addColorStop(1, world.planet[2]);
       g.fillStyle = planet;
       g.beginPath(); g.arc(ex, ey, 36, 0, TAU); g.fill();
-      if (this.stage % WORLDS.length === 2) {
+      if (world.name === 'ТИТАН') {
         // у гиганта над Титаном — кольца
         g.strokeStyle = 'rgba(240,220,160,0.6)'; g.lineWidth = 4;
         g.beginPath(); g.ellipse(ex, ey, 62, 12, -0.3, 0, TAU); g.stroke();
@@ -536,7 +552,7 @@ export class MoonCourier implements Scene {
       g.translate(0, this.foot);
       g.scale(big, big);
       g.translate(0, -MoonCourier.FOOT);
-      const kind = Math.min(this.stage, SHIPS.length - 1);
+      const top = -11 - (ship.tall - 1) * 18;   // верх корпуса: дальние ракеты длиннее
       if (this.thrusting) {
         const fl = 16 + Math.sin(this.t * 50) * 5;
         r.glow(0, 16, 30, '#ffb347', 0.8);
@@ -555,22 +571,48 @@ export class MoonCourier implements Scene {
       // сопло
       g.fillStyle = '#6b7396';
       g.beginPath(); g.moveTo(-4, 6); g.lineTo(-6, 11); g.lineTo(6, 11); g.lineTo(4, 6); g.fill();
-      // боковые баки у грузовика и тягача
-      if (kind >= 1) {
-        r.roundRect(-14.5, -6, 5, 12, 2.5, kind === 2 ? '#e0a45a' : '#9fb0d8');
-        r.roundRect(9.5, -6, 5, 12, 2.5, kind === 2 ? '#e0a45a' : '#9fb0d8');
+      // боковые баки у ракет побольше
+      if (ship.tall >= 2) {
+        const th = Math.min(-top - 6, 30);
+        r.roundRect(-14.5, 6 - th, 5, th, 2.5, '#9fb0d8');
+        r.roundRect(9.5, 6 - th, 5, th, 2.5, '#9fb0d8');
       }
-      // корпус
-      const hull = kind === 0 ? '#e6ecff' : kind === 1 ? '#dfe6f5' : '#f0e2c4';
-      r.roundRect(-10, kind === 2 ? -15 : -11, 20, kind === 2 ? 22 : 18, 6, hull);
-      r.roundRect(-10, 1, 20, 6, 3, kind === 2 ? '#c9a878' : '#b3bfe6');
-      r.circle(0, kind === 2 ? -6 : -3, 4.5, '#1b2a55');
-      r.circle(-1.2, kind === 2 ? -7.2 : -4.2, 1.5, '#7fb6ff');
+      // корпус и обтекатель
+      r.roundRect(-10, top, 20, 7 - top, 6, ship.hull);
+      if (ship.tall > 1) {
+        g.fillStyle = ship.hull;
+        g.beginPath(); g.moveTo(-9, top + 4); g.quadraticCurveTo(0, top - 16, 9, top + 4); g.fill();
+        // пояса на длинном корпусе
+        g.fillStyle = 'rgba(40,50,90,0.35)';
+        for (let yb = -8; yb > top + 8; yb -= 18) g.fillRect(-10, yb, 20, 2);
+      }
+      r.roundRect(-10, 1, 20, 6, 3, 'rgba(60,70,110,0.35)');
+      r.circle(0, top + 9, 4.5, '#1b2a55');
+      r.circle(-1.2, top + 7.8, 1.5, '#7fb6ff');
       // сопла маневровых — точки у «плеч»
-      r.circle(-10, -9, 1.3, '#56607f'); r.circle(10, -9, 1.3, '#56607f');
-      // посылка на крыше
-      r.roundRect(-4, kind === 2 ? -20 : -16, 8, 6, 1.5, '#ffb347');
+      r.circle(-10, top + 3, 1.3, '#56607f'); r.circle(10, top + 3, 1.3, '#56607f');
+      // посылка: на крыше у скаута, на борту у ракет
+      if (ship.tall > 1) r.roundRect(-3.5, -6, 7, 6, 1.5, '#ffb347');
+      else r.roundRect(-4, top - 5, 8, 6, 1.5, '#ffb347');
       g.restore();
+    }
+
+    // туман — именно область локации: влетел в неё — площадки и рельеф не видно
+    for (const f of this.fog) {
+      if (Math.abs(f.x - r.camX) > halfW + f.w) continue;
+      const base = this.ground(clamp(f.x, 0, MoonCourier.WORLD)) + 40;
+      for (let k = 0; k < 5; k++) {
+        const cx = f.x + (k - 2) * f.w * 0.2 + Math.sin(this.t * 0.4 + k * 1.7) * 18;
+        const cy = base - f.h * (0.35 + (k % 2) * 0.22);
+        const rad = f.w * (0.34 + (k % 3) * 0.05);
+        const grad = g.createRadialGradient(cx, cy, rad * 0.15, cx, cy, rad);
+        grad.addColorStop(0, world.dust);
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+        g.globalAlpha = 0.5;
+        g.fillStyle = grad;
+        g.beginPath(); g.ellipse(cx, cy, rad, rad * 0.75, 0, 0, TAU); g.fill();
+      }
+      g.globalAlpha = 1;
     }
 
     r.drawPopups();
@@ -578,19 +620,27 @@ export class MoonCourier implements Scene {
 
     // ---- буря и перелёт --------------------------------------------------------
     r.ui();
-    if (this.storm > 0.02) {
-      // пылевая буря: сплошная дымка и бегущие по ветру полосы
-      g.fillStyle = world.dust;
-      g.globalAlpha = this.storm * 0.42;
-      g.fillRect(0, 0, w, h);
-      g.globalAlpha = this.storm * 0.22;
-      const dir = this.wind >= 0 ? 1 : -1;
-      for (let i = 0; i < 7; i++) {
-        const bw = w * (0.5 + (i % 3) * 0.25);
-        const bx = ((this.t * (130 + i * 37) * dir + i * 313) % (w + bw) + (w + bw)) % (w + bw) - bw;
-        g.fillRect(bx, (i / 7) * h + Math.sin(this.t + i) * 12, bw, 16 + (i % 3) * 14);
+    // ветер: полосы через весь экран — длиннее и гуще, чем сильнее дует
+    {
+      const k = clamp(Math.abs(this.wind) / 90, 0, 1);
+      if (k > 0.06) {
+        const dir = this.wind >= 0 ? 1 : -1;
+        g.strokeStyle = world.dust;
+        g.lineCap = 'round';
+        const n = 22;
+        for (let i = 0; i < n; i++) {
+          const len = (50 + (i * 37) % 90) * (0.4 + k * 1.3);
+          const span = w + len * 2;
+          const speed = (260 + (i * 53) % 220) * (0.4 + k);
+          const x = (((this.t * speed * dir + i * 197) % span) + span) % span - len;
+          const y = ((i * 0.618034) % 1) * h;
+          g.globalAlpha = (0.12 + ((i * 7) % 5) * 0.04) * (0.4 + k);
+          g.lineWidth = 1.5 + (i % 3) * 0.8;
+          g.beginPath(); g.moveTo(x, y); g.lineTo(x - len * dir, y + Math.sin(this.t * 2 + i) * 2); g.stroke();
+        }
+        g.globalAlpha = 1;
+        g.lineCap = 'butt';
       }
-      g.globalAlpha = 1;
     }
     if (this.warp > 0) {
       g.globalAlpha = clamp(1 - Math.abs(this.warp - 0.6) / 0.6, 0, 1);

@@ -21,6 +21,8 @@ interface Foe {
   frozen: number; burn: number; alive: boolean; wob: number; hurt: number;
   /** Метка «уже задет этим заклинанием» — для цепной молнии. */
   mark: number;
+  /** Номер точки маршрута, к которой идёт пеший враг; -1 — летит напрямик. */
+  wp: number;
   /** Таймеры босса: призыв и огненный шар. */
   t1: number; t2: number;
   /** Щит-оберег шамана и босса: пробивается только этой стихией. */
@@ -58,6 +60,21 @@ const COMBOS: Combo[] = [
   { id: 'tornado', a: 'fire',   b: 'vortex', name: 'ОГНЕННЫЙ СМЕРЧ',  color: '#ff7a3c', wave: 8 },
 ];
 const COMBO_WINDOW = 5;
+
+/** Локация: сменяется каждые пять волн, после босса. */
+const HALLS = [
+  { name: 'ПОДЗЕМЕЛЬЕ',    sky: ['#0a0718', '#171034', '#2a1640'], arch: '#0d0920', col: ['#1d1538', '#161030'], cap: ['#2a2050', '#201844'],
+    floor: ['#1a1236', '#1e153c', '#221842', '#261b48', '#2b1f50'], wall: '#3a2e62', wallTop: '#5a4a8c', torch: '#ff9a3c' },
+  { name: 'ЛЕДЯНОЙ ГРОТ',  sky: ['#04101c', '#0c2a40', '#1a4a66'], arch: '#06141f', col: ['#16384e', '#102c40'], cap: ['#22506c', '#1a4058'],
+    floor: ['#0e2a3c', '#123246', '#163a50', '#1a425a', '#1e4a64'], wall: '#2c6484', wallTop: '#7cc4e4', torch: '#8fe0ff' },
+  { name: 'ОГНЕННЫЙ ХРАМ', sky: ['#160604', '#3a100a', '#6a2410'], arch: '#120403', col: ['#3a140e', '#2c0e0a'], cap: ['#541e14', '#421810'],
+    floor: ['#2a0e0a', '#32120c', '#3a160e', '#421a10', '#4a1e12'], wall: '#6a2a1a', wallTop: '#c8603a', torch: '#ffd166' },
+] as const;
+
+/** Тройное комбо лечения: щит, лёд и воронка подряд в любом порядке. */
+const HEAL_RUNES: Rune[] = ['shield', 'ice', 'vortex'];
+const HEAL_WAVE = 4;
+const HEAL_WINDOW = 10;
 
 /**
  * Бестиарий. weak — стихия, от которой урон вдвое; immune — та, что не берёт
@@ -132,6 +149,12 @@ export class InkRunes implements Scene {
   private lastCast: { rune: Rune; t: number } | null = null;
   private unlocked: ComboId[] = [];
   private unlockFlash = 0;
+  /** Очередь врагов волны: они выходят группами, а не всей толпой сразу. */
+  private queue: { type: FoeType; x: number; at: number }[] = [];
+  private waveClock = 0;
+  /** Последние руны с отметкой времени — для тройного комбо лечения. */
+  private history: { rune: Rune; t: number }[] = [];
+  private healCd = 0;
 
   /** Во сколько ширин экрана превращается единичная дельта пера. */
   private static readonly CURSOR_GAIN = 1.0;
@@ -178,6 +201,7 @@ export class InkRunes implements Scene {
     this.over = false; this.overTimer = 0; this.message = null;
     this.vortexTimer = 0; this.vortexFire = false; this.fireRing = 0;
     this.lastCast = null; this.unlocked = []; this.unlockFlash = 0;
+    this.queue = []; this.waveClock = 0; this.history = []; this.healCd = 0;
     this.cooldowns = { fire: 0, ice: 0, shield: 0, chain: 0, vortex: 0 };
 
     if (!this.bound) { ctx.input.onEvent(this.onEvent); this.bound = true; }
@@ -186,6 +210,7 @@ export class InkRunes implements Scene {
     // при этом продолжает работать тряска.
     ctx.r.camX = ctx.w / 2; ctx.r.camY = ctx.h / 2;
     ctx.r.camZoom = 1; ctx.r.camRot = 0;
+    this.shell.score = () => this.score;
     this.shell.begin(ctx);
   }
 
@@ -301,6 +326,23 @@ export class InkRunes implements Scene {
       this.combo(ctx, combo, x, y);
     } else {
       this.lastCast = { rune, t: COMBO_WINDOW };
+    }
+
+    // Лечение: три нужные руны подряд. Сложно собрать в бою — зато чинит ядро.
+    this.history.push({ rune, t: this.t });
+    if (this.history.length > 3) this.history.shift();
+    if (this.wave >= HEAL_WAVE && this.healCd <= 0 && this.history.length === 3
+        && this.t - this.history[0].t < HEAL_WINDOW
+        && HEAL_RUNES.every(h => this.history.some(x => x.rune === h))) {
+      this.history.length = 0;
+      this.healCd = 18;
+      this.hp = Math.min(this.maxHp, this.hp + 35);
+      const c = this.core(ctx);
+      this.addFx('ring', c.x, c.y, 120, '#7dffb0', 0.8);
+      r.burst(c.x, c.y, 40, 240, '#7dffb0', 0.9);
+      r.flash('#7dffb0', 0.25);
+      this.say('ИСЦЕЛЕНИЕ +35', '#7dffb0', 2);
+      ctx.audio.win();
     }
   }
 
@@ -550,12 +592,20 @@ export class InkRunes implements Scene {
 
     // --- волны ----------------------------------------------------------------
     this.waveDelay -= dt;
-    if (this.waveDelay <= 0 && this.foes.length === 0) {
+    this.healCd = Math.max(0, this.healCd - dt);
+    // группы волны выходят по расписанию
+    this.waveClock += dt;
+    while (this.queue.length && this.queue[0].at <= this.waveClock) {
+      const q = this.queue.shift()!;
+      this.addFoe(ctx, q.type, q.x, -40);
+    }
+    if (this.waveDelay <= 0 && this.foes.length === 0 && this.queue.length === 0) {
       this.wave++;
       this.spawnWave(ctx);
       this.waveDelay = 2.0;
       this.mana = Math.min(100, this.mana + 25);
-      if (this.wave > 1) { this.score += 100; this.say(this.wave % 5 === 0 ? 'АРХИДЕМОН' : `ВОЛНА ${this.wave}`, '#ffffff', 1.6); }
+      if (this.wave > 1 && this.wave % 5 === 1) this.say(HALLS[this.hall()].name, '#ffffff', 2.4);
+      else if (this.wave > 1) { this.score += 100; this.say(this.wave % 5 === 0 ? 'АРХИДЕМОН' : `ВОЛНА ${this.wave}`, '#ffffff', 1.6); }
       // Новое комбо открывается вместе с волной.
       for (const c of COMBOS) {
         // «Знаток рун» из магазина открывает каждое комбо на две волны раньше.
@@ -672,8 +722,17 @@ export class InkRunes implements Scene {
           audio.shot();
         }
       } else if (!held) {
-        f.x += (dx / dist) * f.speed * slow * dt;
-        f.y += (dy / dist) * f.speed * slow * dt;
+        // Пешие идут по коридорам лабиринта от точки к точке; летуны — напрямик.
+        const path = this.path(ctx);
+        let tx = core.x, ty = core.y;
+        if (f.wp >= 0 && f.wp < path.length) {
+          tx = path[f.wp].x; ty = path[f.wp].y;
+          if (Math.hypot(tx - f.x, ty - f.y) < 12) f.wp++;
+        }
+        const mx = tx - f.x, my = ty - f.y;
+        const md = Math.hypot(mx, my) || 1;
+        f.x += (mx / md) * f.speed * slow * dt;
+        f.y += (my / md) * f.speed * slow * dt;
         if (f.type === 'bat') f.x += Math.sin(this.t * 3 + f.wob) * 70 * slow * dt;
         if (f.type === 'shaman' && slow > 0) {
           // шаман лечит свиту вокруг себя — его стоит выбить первым
@@ -755,14 +814,15 @@ export class InkRunes implements Scene {
     this.foes.push({
       x: clamp(x, 24, ctx.w - 24), y,
       r: FOE[type].r, hp, maxHp: hp,
-      speed: type === 'imp' ? 70 + w * 2.5
-           : type === 'golem' ? 26 + w * 0.5
-           : type === 'boss' ? 20
-           : type === 'shaman' ? 24
-           : type === 'bat' ? 50 + w * 1.6
-           : 42 + w * 1.6,
+      speed: type === 'imp' ? 46 + w * 1.6
+           : type === 'golem' ? 22 + w * 0.4
+           : type === 'boss' ? 16
+           : type === 'shaman' ? 20
+           : type === 'bat' ? 36 + w * 1.1
+           : 34 + w * 1.1,
       type, frozen: 0, burn: 0, alive: true, wob: this.rng() * TAU, hurt: 0, mark: 0, t1: 3, t2: 4.5,
       ward: null, stun: 0, msgT: 0,
+      wp: type === 'knight' || type === 'golem' || type === 'shaman' ? 0 : -1,
     });
     if (type === 'boss' || type === 'shaman') {
       const pool = this.wardPool(type === 'boss');
@@ -770,17 +830,49 @@ export class InkRunes implements Scene {
     }
   }
 
+  /** Номер локации: каждые пять волн — следующая. */
+  private hall() { return Math.floor(Math.max(0, this.wave - 1) / 5) % HALLS.length; }
+
+  /** Зеркалим лабиринт в нечётных локациях — вход с другой стороны. */
+  private mirror() { return this.hall() % 2 === 1; }
+
+  /** Маршрут пеших врагов: змейка между двумя стенами. */
+  private pathBuf: { x: number; y: number }[] = [];
+  private path(ctx: SceneContext) {
+    const w = ctx.w, h = ctx.h, m = this.mirror();
+    const X = (u: number) => (m ? 1 - u : u) * w;
+    const pts: [number, number][] = [[0.14, 0.2], [0.86, 0.2], [0.86, 0.475], [0.26, 0.475], [0.26, 0.73]];
+    const buf = this.pathBuf;
+    for (let i = 0; i < pts.length; i++) {
+      if (!buf[i]) buf[i] = { x: 0, y: 0 };
+      buf[i].x = X(pts[i][0]); buf[i].y = pts[i][1] * h;
+    }
+    buf.length = pts.length;
+    return buf;
+  }
+
+  /** Стены лабиринта: отрезки [x0, x1, y] в долях экрана. */
+  private wallsOf(): [number, number, number][] {
+    const m = this.mirror();
+    const f = (a: number, b: number, y: number): [number, number, number] => m ? [1 - b, 1 - a, y] : [a, b, y];
+    return [f(0, 0.74, 0.335), f(0.38, 1, 0.605)];
+  }
+
   private spawnWave(ctx: SceneContext) {
-    const core = this.core(ctx);
+    this.queue = [];
+    this.waveClock = 0;
+    const entry = (this.mirror() ? 0.86 : 0.14) * ctx.w;
     if (this.wave % 5 === 0) {
       // Каждая пятая волна — Архидемон со свитой.
       this.addFoe(ctx, 'boss', ctx.w / 2, -70);
-      for (let i = 0; i < 4; i++) this.addFoe(ctx, 'imp', ctx.w * (0.15 + i * 0.23), -40 - i * 30);
+      for (let i = 0; i < 4; i++) this.queue.push({ type: 'imp', x: ctx.w * (0.15 + i * 0.23), at: 1 + i * 1.5 });
       return;
     }
     // За две волны до босса приходит шаман с оберегом.
-    if (this.wave % 5 === 3) this.addFoe(ctx, 'shaman', ctx.w * (0.3 + this.rng() * 0.4), -60);
-    const n = Math.min(3 + Math.floor(this.wave * 1.5), 16);
+    if (this.wave % 5 === 3) this.queue.push({ type: 'shaman', x: entry, at: 6 });
+    const n = Math.min(3 + Math.floor(this.wave * 1.3), 14);
+    // Группы по три-четыре врага с передышкой между ними.
+    const groupSize = 3 + (this.wave > 4 ? 1 : 0);
     for (let i = 0; i < n; i++) {
       const roll = this.rng();
       const type: FoeType =
@@ -789,12 +881,16 @@ export class InkRunes implements Scene {
         : roll < 0.6 ? 'bat'
         : this.wave > 1 && roll < 0.78 ? 'frost'
         : 'knight';
-      // Держим дистанцию от ядра по горизонтали: иначе первая же волна
-      // падает прямо на него и отнимает здоровье до первого заклинания.
-      let fx = this.rng() * ctx.w;
-      if (Math.abs(fx - core.x) < ctx.w * 0.1) fx = core.x + Math.sign(fx - core.x || 1) * ctx.w * 0.18;
-      this.addFoe(ctx, type, fx, -30 - this.rng() * 260 - i * 14);
+      const walker = type === 'knight' || type === 'golem';
+      const group = Math.floor(i / groupSize);
+      this.queue.push({
+        type,
+        // пешие входят в лабиринт через ворота, летуны — откуда угодно сверху
+        x: walker ? entry + (this.rng() - 0.5) * 40 : ctx.w * (0.12 + this.rng() * 0.76),
+        at: group * 5.5 + (i % groupSize) * 0.9,
+      });
     }
+    this.queue.sort((a, b) => a.at - b.at);
   }
 
   // ===========================================================================
@@ -805,13 +901,14 @@ export class InkRunes implements Scene {
     const { r } = ctx;
     const g = r.ctx;
     const w = ctx.w, h = ctx.h;
-    r.gradient([[0, '#0a0718'], [0.55, '#171034'], [1, '#2a1640']]);
+    const hall = HALLS[this.hall()];
+    r.gradient([[0, hall.sky[0]], [0.55, hall.sky[1]], [1, hall.sky[2]]]);
 
     r.camera();
     const core = this.core(ctx);
 
     // ---- зал: арка в глубине, колонны с факелами, плиты пола ----------------
-    g.fillStyle = '#0d0920';
+    g.fillStyle = hall.arch;
     g.beginPath();
     g.moveTo(0, 0); g.lineTo(w, 0); g.lineTo(w, h * 0.2);
     g.quadraticCurveTo(w / 2, -h * 0.12, 0, h * 0.2);
@@ -820,16 +917,16 @@ export class InkRunes implements Scene {
       for (let k = 0; k < 2; k++) {
         const px = w / 2 + side * (w * 0.47 - k * w * 0.11);
         const top = h * (0.02 + k * 0.05), bot = h * (0.74 - k * 0.2), pw = 22 - k * 7;
-        g.fillStyle = k === 0 ? '#1d1538' : '#161030';
+        g.fillStyle = hall.col[k];
         g.fillRect(px - pw / 2, top, pw, bot - top);
-        g.fillStyle = k === 0 ? '#2a2050' : '#201844';
+        g.fillStyle = hall.cap[k];
         g.fillRect(px - pw / 2 - 4, bot - 8, pw + 8, 8);
         g.fillRect(px - pw / 2 - 4, top, pw + 8, 7);
         // факел
         const fy = top + (bot - top) * 0.42;
         const fl = 1 + Math.sin(this.t * 11 + k * 3 + side) * 0.18;
-        r.glow(px, fy, (60 - k * 20) * fl, '#ff9a3c', 0.5);
-        g.fillStyle = '#ffb347';
+        r.glow(px, fy, (60 - k * 20) * fl, hall.torch, 0.5);
+        g.fillStyle = hall.torch;
         g.beginPath(); g.moveTo(px - 4, fy + 5); g.quadraticCurveTo(px, fy - 14 * fl, px + 4, fy + 5); g.fill();
         g.fillStyle = '#3a2a1a'; g.fillRect(px - 2.5, fy + 5, 5, 11);
       }
@@ -838,7 +935,7 @@ export class InkRunes implements Scene {
     g.save();
     g.translate(core.x, core.y);
     g.scale(1, 0.42);
-    for (const [rad, fill] of [[620, '#1a1236'], [470, '#1e153c'], [330, '#221842'], [210, '#261b48'], [120, '#2b1f50']] as const) {
+    for (const [rad, fill] of [[620, hall.floor[0]], [470, hall.floor[1]], [330, hall.floor[2]], [210, hall.floor[3]], [120, hall.floor[4]]] as const) {
       g.fillStyle = fill;
       g.beginPath(); g.arc(0, 0, rad, 0, TAU); g.fill();
     }
@@ -923,6 +1020,27 @@ export class InkRunes implements Scene {
         g.stroke();
       }
       g.globalAlpha = 1;
+    }
+
+    // стены лабиринта и ворота, через которые входят пешие
+    for (const [a, b, y] of this.wallsOf()) {
+      const x0 = a * w, x1 = b * w, wy = y * h;
+      g.fillStyle = 'rgba(0,0,0,0.35)';
+      g.fillRect(x0, wy + 6, x1 - x0, 12);
+      g.fillStyle = hall.wall;
+      g.fillRect(x0, wy - 9, x1 - x0, 18);
+      g.fillStyle = hall.wallTop;
+      g.fillRect(x0, wy - 9, x1 - x0, 5);
+      g.fillStyle = 'rgba(0,0,0,0.25)';
+      for (let x = x0 + 24; x < x1 - 6; x += 34) g.fillRect(x, wy - 4, 2, 13);
+    }
+    {
+      const ex = (this.mirror() ? 0.86 : 0.14) * w;
+      g.fillStyle = hall.wall;
+      g.fillRect(ex - 34, 0, 8, h * 0.1); g.fillRect(ex + 26, 0, 8, h * 0.1);
+      g.fillStyle = hall.wallTop;
+      g.fillRect(ex - 38, h * 0.1 - 4, 16, 5); g.fillRect(ex + 22, h * 0.1 - 4, 16, 5);
+      r.glow(ex, h * 0.03, 50, hall.torch, 0.35);
     }
 
     // враги: дальние раньше, ближние поверх
@@ -1390,6 +1508,24 @@ export class InkRunes implements Scene {
         r.text(`🔒 комбо · волна ${c.wave}`, cx0 + 12, cy + 11.5, 9, '#6f7ea6', 'left', 600);
       }
       cy += rowH;
+    }
+
+    // тройное комбо лечения — отдельной строкой под остальными
+    if (this.wave >= HEAL_WAVE - 1 && cy + rowH <= h - 8) {
+      const open = this.wave >= HEAL_WAVE;
+      const ready = open && this.healCd <= 0;
+      r.panel(cx0, cy, colW, rowH - 3, 8, 0.5);
+      if (open) {
+        HEAL_RUNES.forEach((rn, i) => {
+          const done = this.history.some(x => x.rune === rn && this.t - x.t < HEAL_WINDOW);
+          g.globalAlpha = ready ? 1 : 0.35;
+          this.glyph(g, rn, cx0 + 13 + i * 18, cy + 11, 6, done ? '#7dffb0' : RUNE_INFO[rn].color, 1.6);
+        });
+        g.globalAlpha = 1;
+        r.text(ready ? 'ИСЦЕЛЕНИЕ' : `лечение ${Math.ceil(this.healCd)} с`, cx0 + 68, cy + 11.5, 8.5, ready ? '#7dffb0' : '#6f7ea6', 'left', 700);
+      } else {
+        r.text(`🔒 лечение · волна ${HEAL_WAVE}`, cx0 + 12, cy + 11.5, 9, '#6f7ea6', 'left', 600);
+      }
     }
 
     // окно комбо: первая руна уже есть, ждём вторую

@@ -51,7 +51,7 @@ export class Renderer {
   private vignetteSprite?: HTMLCanvasElement;
 
   constructor(private canvas: HTMLCanvasElement) {
-    const c = canvas.getContext('2d', { alpha: false, desynchronized: true });
+    const c = canvas.getContext('2d', { alpha: false });
     if (!c) throw new Error('Canvas2D недоступен');
     this.ctx = c;
     for (let i = 0; i < Renderer.MAX_PARTICLES; i++) {

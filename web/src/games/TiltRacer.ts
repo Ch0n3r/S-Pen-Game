@@ -166,6 +166,7 @@ export class TiltRacer implements Scene {
     ctx.r.camZoom = 0.8;
     ctx.r.camRot = -(this.heading + Math.PI / 2);
     this.placeCamera(ctx, 1);
+    this.shell.score = () => this.score;
     this.shell.begin(ctx);
   }
 

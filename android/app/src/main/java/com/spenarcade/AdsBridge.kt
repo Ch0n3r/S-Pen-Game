@@ -33,10 +33,12 @@ class AdsBridge(
 
     private var ad: RewardedAd? = null
     private var loading = false
+    @Volatile private var status = "не запущена"
 
     fun start() {
         try {
-            MobileAds.initialize(activity) { load() }
+            status = "инициализация"
+            MobileAds.initialize(activity) { activity.runOnUiThread { load() } }
         } catch (e: Throwable) {
             Log.w(TAG, "MobileAds: ${e.message}")
         }
@@ -45,6 +47,7 @@ class AdsBridge(
     private fun load() {
         if (loading || ad != null) return
         loading = true
+        status = "загружается"
         try {
             RewardedAd.load(
                 activity,
@@ -54,32 +57,55 @@ class AdsBridge(
                     override fun onAdLoaded(loaded: RewardedAd) {
                         ad = loaded
                         loading = false
+                        status = "готова"
                     }
 
                     override fun onAdFailedToLoad(error: LoadAdError) {
                         ad = null
                         loading = false
+                        status = "не загрузилась: ${error.code} ${error.message}"
                         Log.i(TAG, "реклама не загрузилась: ${error.message}")
+                        // через полминуты пробуем снова
+                        webView.postDelayed({ load() }, 30_000)
                     }
                 }
             )
         } catch (e: Throwable) {
             loading = false
+            status = "ошибка: ${e.message}"
             Log.w(TAG, "load: ${e.message}")
         }
     }
+
+    /** Состояние рекламы — показывается в «об игре», чтобы было видно, почему ролика нет. */
+    @JavascriptInterface
+    fun status(): String = status
 
     /** Показать ролик. Итог придёт в window.__spen.onAdResult(true|false). */
     @JavascriptInterface
     fun showRewarded() {
         activity.runOnUiThread {
-            val current = ad
-            if (current == null) {
-                // Ролика нет — возрождаем без него и пробуем загрузить к следующему разу.
-                reply(true)
+            if (ad == null) {
+                // Ролик ещё грузится? Даём ему до четырёх секунд, прежде чем
+                // возродить без рекламы.
                 load()
+                waitAndShow(8)
                 return@runOnUiThread
             }
+            present()
+        }
+    }
+
+    private fun waitAndShow(triesLeft: Int) {
+        if (ad != null) { present(); return }
+        if (triesLeft <= 0 || !loading) { reply(true); return }
+        webView.postDelayed({ waitAndShow(triesLeft - 1) }, 500)
+    }
+
+    private fun present() {
+        run {
+            val current = ad
+            if (current == null) { reply(true); return }
             var earned = false
             current.fullScreenContentCallback = object : FullScreenContentCallback() {
                 override fun onAdDismissedFullScreenContent() {
@@ -90,6 +116,7 @@ class AdsBridge(
 
                 override fun onAdFailedToShowFullScreenContent(error: AdError) {
                     ad = null
+                    status = "не показалась: ${error.message}"
                     load()
                     reply(true)
                 }

@@ -14,6 +14,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var webView: WebView
     private lateinit var bridge: SPenBridge
     private lateinit var games: PlayGamesBridge
+    private lateinit var nearby: NearbyBridge
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,6 +54,10 @@ class MainActivity : ComponentActivity() {
         games = PlayGamesBridge(this, webView)
         webView.addJavascriptInterface(games, "PlayGamesNative")
         games.start()
+
+        // Игра вдвоём: устройства рядом.
+        nearby = NearbyBridge(this, webView)
+        webView.addJavascriptInterface(nearby, "NearbyNative")
 
         // Реклама за возрождение.
         val ads = AdsBridge(this, webView)
@@ -98,7 +103,15 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, permissions, results)
+        if (code == NearbyBridge.RC_PERMISSIONS) {
+            nearby.onPermissions(results.isNotEmpty() && results.all { it == android.content.pm.PackageManager.PERMISSION_GRANTED })
+        }
+    }
+
     override fun onDestroy() {
+        nearby.disconnect()
         bridge.disconnect()
         webView.destroy()
         super.onDestroy()

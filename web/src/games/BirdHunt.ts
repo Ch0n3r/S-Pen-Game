@@ -14,6 +14,8 @@ interface Bird {
   entered: boolean;
   /** Подбитая птица ещё падает — рисуем, но в неё уже не попасть. */
   falling: boolean; spin: number; hurt: number;
+  /** Налёт на поле: 0 — нет, 1 — пикирует за зерном, 2 — уносит зерно. */
+  raid: 0 | 1 | 2; tx: number;
 }
 /** Один выстрел: каких птиц он уже задел. Дробь не прошивает стаю насквозь —
  *  выстрел достаёт одну птицу (с улучшением «пробивная» — больше). */
@@ -122,6 +124,8 @@ export class BirdHunt implements Scene {
   private upgradeStep = 1200;
   private boss: Bird | null = null;
   private minionT = 0;
+  private raidT = 6;
+  private grain = 0;       // сколько зерна унесли за раунд
   private upgradesDue = 0;
   private rareDue = 0;
   private fireCd = 0;
@@ -261,6 +265,7 @@ export class BirdHunt implements Scene {
     this.intermission = 0; this.choosing = null; this.fireCd = 0; this.usedWind = false;
     this.nextUpgradeAt = 1200; this.prevUpgradeAt = 0; this.upgradeStep = 1200;
     this.upgradesDue = 0; this.rareDue = 0; this.boss = null; this.minionT = 0;
+    this.raidT = 6; this.grain = 0;
     this.ammo = this.maxAmmo; this.reloading = 0; this.emptyTimer = 0; this.holdTime = 0;
     this.score = 0; this.streak = 0; this.misses = 0; this.kills = 0;
     this.wave = 1; this.waveTimer = 0; this.waveBanner = 1.6;
@@ -275,6 +280,7 @@ export class BirdHunt implements Scene {
     ctx.r.camX = ctx.w / 2; ctx.r.camY = ctx.h / 2;
     ctx.r.camZoom = 1; ctx.r.camRot = 0;
     this.spawnWave(ctx);
+    this.shell.score = () => this.score;
     this.shell.begin(ctx);
   }
 
@@ -307,7 +313,7 @@ export class BirdHunt implements Scene {
         alive: true,
         panic: 0,
         entered: false,
-        falling: false, spin: 0, hurt: 0,
+        falling: false, spin: 0, hurt: 0, raid: 0, tx: 0,
       });
     }
   }
@@ -316,7 +322,7 @@ export class BirdHunt implements Scene {
     const hp = 30 + this.wave * 5;
     const b: Bird = {
       x: -70, y: ctx.h * 0.28, r: 44, vx: 110, vy: 0, flap: 0, hp, maxHp: hp, kind: 4,
-      alive: true, panic: 0, entered: false, falling: false, spin: 0, hurt: 0,
+      alive: true, panic: 0, entered: false, falling: false, spin: 0, hurt: 0, raid: 0, tx: 0,
     };
     this.birds.push(b);
     this.boss = b;
@@ -337,7 +343,7 @@ export class BirdHunt implements Scene {
         this.shell.finish(ctx, {
           title: 'ОХОТА ОКОНЧЕНА',
           score: this.score,
-          note: `сбито ${this.kills} · упущено ${this.misses} · волна ${this.wave}`,
+          note: `сбито ${this.kills} · упущено ${this.misses} · зерна унесли ${this.grain}`,
         });
       }
       return;
@@ -366,7 +372,7 @@ export class BirdHunt implements Scene {
       this.aim.follow(pen.hoverX * ctx.w, pen.hoverY * ctx.h, dt);
     } else {
       this.aim.move(d.dx * ctx.w * BirdHunt.AIM_GAIN, d.dy * ctx.h * BirdHunt.AIM_GAIN, dt,
-        16, 16, ctx.w - 16, ctx.h - 70);
+        16, 16, ctx.w - 16, ctx.h - 44);
     }
 
     this.kick = damp(this.kick, 0, 0.07, dt);
@@ -403,6 +409,21 @@ export class BirdHunt implements Scene {
       if (this.reloading <= 0 && this.fireCd <= 0) {
         if (this.ammo > 0) this.fire(ctx);
         else this.startReload(ctx);
+      }
+    }
+
+    // --- налёты на поле: время от времени птица пикирует за зерном --------------
+    if (this.intermission <= 0 && !this.choosing) {
+      this.raidT -= dt;
+      if (this.raidT <= 0) {
+        this.raidT = Math.max(2.8, 7 - this.wave * 0.35) + this.rng() * 2;
+        const pool = this.birds.filter(b => b.alive && b.entered && b.kind !== 4 && b.raid === 0);
+        if (pool.length) {
+          const b = pool[Math.floor(this.rng() * pool.length)];
+          b.raid = 1;
+          b.tx = clamp(b.x + (this.rng() - 0.5) * 240, 60, ctx.w - 60);
+          audio.tick();
+        }
       }
     }
 
@@ -476,7 +497,7 @@ export class BirdHunt implements Scene {
           for (const dir of [-1, 1]) {
             this.birds.push({
               x: this.boss!.x, y: this.boss!.y + 20, r: 14, vx: dir * 190, vy: 60, flap: 0,
-              hp: 1, maxHp: 1, kind: 1, alive: true, panic: 0, entered: true, falling: false, spin: 0, hurt: 0,
+              hp: 1, maxHp: 1, kind: 1, alive: true, panic: 0, entered: true, falling: false, spin: 0, hurt: 0, raid: 0, tx: 0,
             });
           }
         }
@@ -550,8 +571,12 @@ export class BirdHunt implements Scene {
   }
 
   private damage(ctx: SceneContext, b: Bird, chained: boolean) {
+    // Чем дальше птица от прицела, тем слабее по ней попадание: шальная
+    // дробина на краю конуса не должна валить так же, как выстрел в упор.
+    const off = Math.max(0, Math.hypot(b.x - this.aim.x, b.y - this.aim.y) - b.r);
+    const falloff = chained ? 1 : clamp(1 - (off - 30) / 150, 0.2, 1);
     const crit = !chained && this.rng() < this.mods.crit;
-    b.hp -= chained ? 1 : this.mods.dmg * (crit ? 2 : 1);
+    b.hp -= chained ? 1 : this.mods.dmg * (crit ? 2 : 1) * falloff;
     if (crit) ctx.r.popup(b.x, b.y - b.r - 22, 'КРИТ', '#ff5a5a', 13);
     b.hurt = 0.15;
     this.hitMark = 0.18;
@@ -561,6 +586,8 @@ export class BirdHunt implements Scene {
     }
     if (b.hp > 0) { ctx.audio.hit(); b.panic = 1; return; }
 
+    if (b.raid === 2) { this.addTime(3); ctx.r.popup(b.x, b.y - b.r - 28, 'зерно спасено +3 с', '#7dffb0', 13); }
+    else if (b.raid === 1) ctx.r.popup(b.x, b.y - b.r - 28, 'налёт сорван', '#7dffb0', 13);
     b.alive = false;
     b.falling = true;
     b.spin = (this.rng() - 0.5) * 14;
@@ -629,6 +656,32 @@ export class BirdHunt implements Scene {
       }
       if (!b.alive) continue;
       b.hurt = Math.max(0, b.hurt - dt);
+      if (b.raid > 0) {
+        // Налётчик не слушает стаю: пикирует к полю, хватает зерно и уносит.
+        const fieldY = ctx.h - 58;
+        if (b.raid === 1) {
+          const dx = b.tx - b.x, dy = fieldY - b.y;
+          const dist = Math.hypot(dx, dy) || 1;
+          const sp = 250 * this.mods.slow;
+          b.vx = (dx / dist) * sp; b.vy = (dy / dist) * sp;
+          if (dist < 16) {
+            b.raid = 2;
+            this.grain++;
+            this.timeLeft = Math.max(1, this.timeLeft - 3);
+            ctx.r.popup(b.x, b.y - 24, '−3 с', '#ff8080', 17);
+            ctx.r.burst(b.x, fieldY, 12, 150, '#f0c84a', 0.5, 300);
+            ctx.audio.fail();
+            ctx.input.vibrate(30);
+            b.vx = (b.x < ctx.w / 2 ? -1 : 1) * 240; b.vy = -170;
+          }
+        } else {
+          b.vy = Math.min(b.vy + 60 * dt, -40);
+          if (b.y < -40 || b.x < -50 || b.x > ctx.w + 50) { b.alive = false; continue; }
+        }
+        b.x += b.vx * dt; b.y += b.vy * dt;
+        b.flap += dt * 14;
+        continue;
+      }
       if (b.kind === 4) {
         // Босс не боится выстрелов и не улетает: ходит от края к краю.
         if (b.x > 60 && b.x < ctx.w - 60) b.entered = true;
@@ -762,19 +815,30 @@ export class BirdHunt implements Scene {
 
     r.drawParticles();
 
-    // трава на переднем плане
-    g.fillStyle = '#16351f';
+    // зерновое поле на переднем плане: за ним прилетают налётчики
+    g.fillStyle = '#b8862a';
     g.beginPath();
     g.moveTo(-20, h + 20);
-    for (let x = -20; x <= w + 20; x += 14) {
-      const sway = Math.sin(this.t * 1.6 + x * 0.05) * 3;
-      g.lineTo(x + sway, h - 44 - Math.sin(x * 0.031) * 12 - ((x * 13) % 9));
-      g.lineTo(x + 7, h - 34 - Math.sin(x * 0.031) * 12);
+    for (let x = -20; x <= w + 20; x += 9) {
+      const sway = Math.sin(this.t * 1.8 + x * 0.045) * 4;
+      const top = h - 58 - Math.sin(x * 0.027) * 8 - ((x * 17) % 11);
+      g.lineTo(x + sway, top);
+      g.lineTo(x + 4.5 + sway * 0.5, top + 12);
     }
     g.lineTo(w + 20, h + 20);
     g.fill();
-    g.fillStyle = '#0f2616';
-    g.fillRect(-20, h - 22, w + 40, 44);
+    // колосья — светлые штрихи поверх
+    g.strokeStyle = '#f0cf6a'; g.lineWidth = 2; g.lineCap = 'round';
+    g.beginPath();
+    for (let x = -10; x <= w + 10; x += 18) {
+      const sway = Math.sin(this.t * 1.8 + x * 0.045) * 4;
+      const top = h - 60 - Math.sin(x * 0.027) * 8 - ((x * 17) % 11);
+      g.moveTo(x + sway, top); g.lineTo(x + sway * 0.6, top + 9);
+    }
+    g.stroke();
+    g.lineCap = 'butt';
+    g.fillStyle = '#7a561a';
+    g.fillRect(-20, h - 24, w + 40, 46);
 
     // ружьё: ствол из-под нижнего края, смотрит на прицел
     const pivot = this.gunPivot(ctx);
@@ -929,6 +993,15 @@ export class BirdHunt implements Scene {
     const s = b.r / 16;
     const wing = b.falling ? 0.3 : Math.sin(b.flap);
     if (b.kind === 3 && b.alive) ctx.r.glow(b.x, b.y, 44, '#ffd166', 0.7);
+    if (b.alive && b.raid === 1) {
+      // налётчик: красная метка и пунктир до точки, куда он пикирует
+      ctx.r.glow(b.x, b.y, 40, '#ff5a5a', 0.5 + Math.sin(this.t * 14) * 0.3);
+      ctx.r.label('!', b.x, b.y - b.r - 14, 18, '#ff5a5a', 'center', 800);
+      g.strokeStyle = 'rgba(255,90,90,0.45)'; g.lineWidth = 1.5; g.setLineDash([5, 7]);
+      g.beginPath(); g.moveTo(b.x, b.y); g.lineTo(b.tx, ctx.h - 58); g.stroke();
+      g.setLineDash([]);
+    }
+    if (b.alive && b.raid === 2) ctx.r.circle(b.x + (b.vx >= 0 ? 1 : -1) * b.r * 1.5, b.y - 2, 4, '#f0c84a');
     if (b.kind === 4 && b.alive) ctx.r.glow(b.x, b.y, 110, '#ff3a4a', 0.35);
     g.save();
     g.translate(b.x, b.y);

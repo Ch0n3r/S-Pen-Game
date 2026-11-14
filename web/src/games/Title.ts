@@ -391,6 +391,10 @@ export class Title implements Scene {
       });
       const b = { x: px + 14, y: py + ph - 62, w: pw - 28, h: 48 };
       this.actionBox = b;
+      // диагностика: видно, почему нет ролика или не подключилось перо
+      let ads = '';
+      try { ads = window.AdsNative?.status?.() ?? ''; } catch { ads = ''; }
+      if (ads) r.text(`реклама: ${ads}`.slice(0, 70), px + 24, b.y - 8, 10, '#8fa3cc', 'left', 500);
       r.text('Счётчик кадров', b.x + 10, b.y + 24, 13.5, '#dbe6ff', 'left', 600);
       drawSwitch(r, b.x + b.w - 62, b.y + 24, ctx.save.showFps);
     }

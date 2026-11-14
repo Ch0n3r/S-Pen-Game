@@ -133,6 +133,7 @@ export class SkyDrifter implements Scene {
     ctx.r.camZoom = 1;
     ctx.r.camRot = 0;
     this.generateAhead(ctx);
+    this.shell.score = () => this.score;
     this.shell.begin(ctx);
   }
 

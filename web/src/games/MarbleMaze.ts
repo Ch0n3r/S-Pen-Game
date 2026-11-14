@@ -9,6 +9,8 @@ const BIT = [N, E, S, W], OPP = [S, W, N, E];
 
 interface Star { c: number; r: number; taken: boolean; }
 interface Hole { x: number; y: number; }
+/** Ворота: отрезок стены, который то закрыт, то открыт. */
+interface Gate { x0: number; y0: number; x1: number; y1: number; phase: number; period: number; }
 
 /**
  * MARBLE MAZE — шарик в лабиринте, который «наклоняют» пером.
@@ -34,6 +36,13 @@ export class MarbleMaze implements Scene {
   private segs: number[] = [];
   private stars: Star[] = [];
   private holes: Hole[] = [];
+  private gates: Gate[] = [];
+  /** Клетки с грязью: шарик в них вязнет. Индексы клеток. */
+  private mud: number[] = [];
+  /** Стены + закрытые сейчас ворота — то, обо что бьётся шарик в этом кадре. */
+  private solid: number[] = [];
+  /** Яму можно объехать, прижавшись к стене: падает только шарик у центра. */
+  private static readonly HOLE_FALL = 0.13;
 
   private bx = 0.5; private by = 0.5;
   private pbx = 0.5; private pby = 0.5;
@@ -78,6 +87,7 @@ export class MarbleMaze implements Scene {
     this.buildLevel();
     ctx.r.camX = ctx.w / 2; ctx.r.camY = ctx.h / 2;
     ctx.r.camZoom = 1; ctx.r.camRot = 0;
+    this.shell.score = () => this.score;
     this.shell.begin(ctx);
   }
 
@@ -171,6 +181,30 @@ export class MarbleMaze implements Scene {
       this.holes.push({ x: (i % cols) + 0.5, y: Math.floor(i / cols) + 0.5 });
     }
 
+    // Ворота — со второго уровня: закрывают открытые проходы по таймеру.
+    this.gates = [];
+    const gateCount = this.level < 2 ? 0 : Math.min(this.level, 5);
+    for (let tries = 0; tries < 60 && this.gates.length < gateCount; tries++) {
+      const c = Math.floor(rng() * cols), r = Math.floor(rng() * rows);
+      if (c + r < 2 || (c >= cols - 2 && r >= rows - 2)) continue; // не у старта и не у выхода
+      const w = walls[this.idx(c, r)];
+      const east = !(w & E) && c < cols - 1, south = !(w & S) && r < rows - 1;
+      if (!east && !south) continue;
+      const g: Gate = (east && (!south || rng() < 0.5))
+        ? { x0: c + 1, y0: r, x1: c + 1, y1: r + 1, phase: rng() * 4, period: 3.6 + rng() * 1.6 }
+        : { x0: c, y0: r + 1, x1: c + 1, y1: r + 1, phase: rng() * 4, period: 3.6 + rng() * 1.6 };
+      if (this.gates.some(o => o.x0 === g.x0 && o.y0 === g.y0 && o.x1 === g.x1)) continue;
+      this.gates.push(g);
+    }
+    // Грязь — с третьего уровня, в случайных клетках.
+    this.mud = [];
+    const mudCount = this.level < 3 ? 0 : Math.min(this.level - 1, 5);
+    for (let tries = 0; tries < 40 && this.mud.length < mudCount; tries++) {
+      const i = Math.floor(rng() * cols * rows);
+      if (i === 0 || i === cols * rows - 1 || this.mud.includes(i)) continue;
+      this.mud.push(i);
+    }
+
     this.bridges = owns(this.ctxRef!.save, 'maze_bridge') ? 1 : 0;
     this.placeAtStart();
     this.state = 'roll';
@@ -182,6 +216,9 @@ export class MarbleMaze implements Scene {
   private bridges = 0;
   /** Сколько движения пера (в долях экрана) даёт полный наклон. */
   private static readonly LEVER_GAIN = 4.5;
+
+  /** Закрыты ли ворота сейчас. Открытая фаза — 45% периода, в его конце. */
+  private gateClosed(gt: Gate) { return ((this.t + gt.phase) % gt.period) / gt.period < 0.55; }
 
   private placeAtStart() {
     this.leverX = 0; this.leverY = 0;
@@ -253,7 +290,15 @@ export class MarbleMaze implements Scene {
     }
     this.vx += this.leverX * MarbleMaze.ACCEL * dt;
     this.vy += this.leverY * MarbleMaze.ACCEL * dt;
-    const drag = Math.exp(-(brake ? 7 : 1.1) * dt);
+    // Ворота: закрыты 55% периода; закрытые — такая же стена, как остальные.
+    const solid = this.solid;
+    solid.length = 0;
+    for (let i = 0; i < this.segs.length; i++) solid.push(this.segs[i]);
+    for (const gt of this.gates) {
+      if (this.gateClosed(gt)) solid.push(gt.x0, gt.y0, gt.x1, gt.y1);
+    }
+    const inMud = this.mud.includes(this.idx(clamp(Math.floor(this.bx), 0, this.cols - 1), clamp(Math.floor(this.by), 0, this.rows - 1)));
+    const drag = Math.exp(-(brake ? 7 : inMud ? 5.5 : 1.1) * dt);
     this.vx *= drag; this.vy *= drag;
     const sp = Math.hypot(this.vx, this.vy);
     if (sp > MarbleMaze.MAX_SPEED) {
@@ -266,7 +311,7 @@ export class MarbleMaze implements Scene {
     for (let step = 0; step < 2; step++) {
       this.bx += this.vx * dt * 0.5;
       this.by += this.vy * dt * 0.5;
-      const segs = this.segs;
+      const segs = solid;
       for (let i = 0; i < segs.length; i += 4) {
         const x0 = segs[i], y0 = segs[i + 1], x1 = segs[i + 2], y1 = segs[i + 3];
         // грубый отсев: стена дальше клетки от шарика
@@ -319,7 +364,7 @@ export class MarbleMaze implements Scene {
     }
     for (const hl of this.holes) {
       if (hl.x < 0) continue; // яма закрыта мостиком
-      if (Math.hypot(hl.x - this.bx, hl.y - this.by) < 0.2) {
+      if (Math.hypot(hl.x - this.bx, hl.y - this.by) < MarbleMaze.HOLE_FALL) {
         if (this.bridges > 0) {
           // Мостик из магазина: первая яма уровня просто закрывается.
           this.bridges--;
@@ -401,12 +446,21 @@ export class MarbleMaze implements Scene {
     // ямы
     for (const hl of this.holes) {
       const hx = ox + hl.x * cs, hy = oy + hl.y * cs;
-      const grad = g.createRadialGradient(hx, hy + cs * 0.04, cs * 0.05, hx, hy, cs * 0.25);
+      const grad = g.createRadialGradient(hx, hy + cs * 0.03, cs * 0.04, hx, hy, cs * 0.19);
       grad.addColorStop(0, '#000000');
       grad.addColorStop(0.75, '#0b0705');
       grad.addColorStop(1, '#6a4a36');
       g.fillStyle = grad;
-      g.beginPath(); g.arc(hx, hy, cs * 0.25, 0, TAU); g.fill();
+      g.beginPath(); g.arc(hx, hy, cs * 0.19, 0, TAU); g.fill();
+    }
+
+    // грязь
+    for (const i of this.mud) {
+      const mx = ox + (i % this.cols) * cs, my = oy + Math.floor(i / this.cols) * cs;
+      r.roundRect(mx + cs * 0.1, my + cs * 0.1, cs * 0.8, cs * 0.8, cs * 0.3, 'rgba(70,46,24,0.75)');
+      g.fillStyle = 'rgba(110,78,44,0.6)';
+      g.beginPath(); g.ellipse(mx + cs * 0.4, my + cs * 0.45, cs * 0.16, cs * 0.09, 0.3, 0, TAU);
+      g.ellipse(mx + cs * 0.64, my + cs * 0.62, cs * 0.1, cs * 0.06, -0.2, 0, TAU); g.fill();
     }
 
     // звёзды
@@ -432,6 +486,26 @@ export class MarbleMaze implements Scene {
       r.circle(ox + tr[i] * cs, oy + tr[i + 1] * cs, cs * MarbleMaze.BALL * (0.4 + k * 0.5), '#ff9f6b');
     }
     g.globalAlpha = 1;
+
+    // ворота: закрытые — красная балка; открытые — пунктир, мигающий перед закрытием
+    for (const gt of this.gates) {
+      const closed = this.gateClosed(gt);
+      const ph = ((this.t + gt.phase) % gt.period) / gt.period;
+      const x0 = ox + gt.x0 * cs, y0 = oy + gt.y0 * cs, x1 = ox + gt.x1 * cs, y1 = oy + gt.y1 * cs;
+      g.lineCap = 'round';
+      if (closed) {
+        r.glow((x0 + x1) / 2, (y0 + y1) / 2, cs * 0.6, '#ff5a5a', 0.35);
+        g.strokeStyle = '#ff5a5a'; g.lineWidth = cs * 0.1;
+        g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+      } else {
+        const warn = ph > 0.86 && Math.sin(this.t * 22) > 0;
+        g.strokeStyle = warn ? '#ff5a5a' : 'rgba(255,120,120,0.35)';
+        g.lineWidth = cs * 0.04; g.setLineDash([cs * 0.08, cs * 0.1]);
+        g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+        g.setLineDash([]);
+      }
+      g.lineCap = 'butt';
+    }
 
     // стены: тень, тело, блик
     const segs = this.segs;

@@ -1,6 +1,7 @@
 import { PenInput, PenState } from '../input/PenInput';
 import { Renderer } from './Renderer';
 import { AudioBus } from './AudioBus';
+import { duel } from './Duel';
 import { GAME_PRICES, UNLOCKS_ENABLED } from './version';
 
 export interface SceneContext {
@@ -230,6 +231,7 @@ export class Engine {
       go: (name, payload) => this.switchTo(name, payload),
     };
     applySettings(this.ctx);
+    duel.bind();
     // Облако Play Игр: принимаем сохранение, когда бы оно ни пришло, и сами
     // просим его на старте (мост мог загрузить раньше, чем поднялась страница).
     if (window.__spen) window.__spen.onCloudSave = (json) => mergeCloud(save, json);
@@ -284,6 +286,7 @@ export class Engine {
   private frame = (now: number) => {
     if (!this.running) return;
     requestAnimationFrame(this.frame);
+    (window as unknown as { __frames: number }).__frames = ((window as unknown as { __frames?: number }).__frames ?? 0) + 1;
 
     let elapsed = (now - this.last) / 1000;
     this.last = now;

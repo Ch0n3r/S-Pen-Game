@@ -59,7 +59,7 @@ declare global {
       requestProgress(): void;
     };
     /** Реклама за награду. Есть только в APK. */
-    AdsNative?: { showRewarded(): void };
+    AdsNative?: { showRewarded(): void; status?(): string };
     __spen?: {
       onEvent(kind: EventKind, held: number): void;
       onNativeReady(ok: boolean): void;
@@ -133,6 +133,15 @@ export class PenInput {
   private carryY = 0;
   /** Когда экрана последний раз касались (мс) — меню на это время глохнет к перу. */
   private lastTouchAt = -1e9;
+  /** Когда от пера последний раз пришло хоть что-то (движение, кнопка), мс. */
+  private lastPenSignalAt = performance.now();
+  /** Сколько секунд перо молчит. В браузере — всегда 0. */
+  penSilentFor(): number {
+    if (this.state.source !== 'native') return 0;
+    return (performance.now() - this.lastPenSignalAt) / 1000;
+  }
+  /** Считать перо «живым» с этого момента (после паузы, отсчёта). */
+  penPing() { this.lastPenSignalAt = performance.now(); }
 
   private listeners: Listener[] = [];
   private tapListeners: TapListener[] = [];
@@ -344,6 +353,7 @@ export class PenInput {
         // Вертикаль наклона у моста обратная экранной (как и у дельт):
         // без разворота шарик и самолёт на устройстве шли «вверх ногами».
         rx = j.tiltX; ry = -j.tiltY; btn = !!j.button;
+        if ((j.dx ?? 0) !== 0 || (j.dy ?? 0) !== 0 || btn !== this.prevButton || j.hover) this.lastPenSignalAt = performance.now();
         this.navDX += j.dx ?? 0;
         this.navDY -= j.dy ?? 0;
         if (typeof j.connected === 'boolean') {

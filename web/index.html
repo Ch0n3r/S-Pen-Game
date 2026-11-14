@@ -13,6 +13,22 @@
 </head>
 <body>
   <canvas id="game"></canvas>
+  <!-- Если игра не поднялась, причина должна быть видна, а не чёрный экран. -->
+  <pre id="boot" style="position:fixed;left:12px;right:12px;bottom:12px;margin:0;font:12px/1.4 monospace;color:#ff9a9a;white-space:pre-wrap;pointer-events:none"></pre>
+  <script>
+    (function () {
+      var box = document.getElementById('boot');
+      function show(m) { if (box && box.textContent.length < 600) box.textContent += m + '\n'; }
+      window.addEventListener('error', function (e) { show('ошибка: ' + (e.message || e.type)); });
+      window.addEventListener('unhandledrejection', function (e) { show('ошибка: ' + (e.reason && e.reason.message || e.reason)); });
+      // Кадры не пошли за 4 секунды — перезагружаем страницу один раз.
+      setTimeout(function () {
+        if (window.__frames) return;
+        if (!sessionStorage.getItem('reloaded')) { sessionStorage.setItem('reloaded', '1'); location.reload(); }
+        else show('игра не запустилась — перезапусти приложение');
+      }, 4000);
+    })();
+  </script>
   <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

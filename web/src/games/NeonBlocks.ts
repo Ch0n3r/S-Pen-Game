@@ -90,6 +90,7 @@ export class NeonBlocks implements Scene {
     ctx.r.camX = ctx.w / 2; ctx.r.camY = ctx.h / 2;
     ctx.r.camZoom = 1; ctx.r.camRot = 0;
     this.buildLevel();
+    this.shell.score = () => this.score;
     this.shell.begin(ctx);
   }
 

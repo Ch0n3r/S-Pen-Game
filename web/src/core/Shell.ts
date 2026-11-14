@@ -1,5 +1,6 @@
 import { SceneContext, persist } from './Engine';
 import { clamp, TAU } from './math';
+import { duel } from './Duel';
 import { drawGesture, drawHelpRow, GameHelp, HELP } from './Gestures';
 
 export type Phase = 'countdown' | 'playing' | 'paused' | 'over';
@@ -42,6 +43,8 @@ export class Shell {
   /** Возродиться можно один раз за раунд. */
   private revived = false;
   private waitingAd = false;
+  /** Пауза поставлена потому, что перо перестало отвечать. */
+  private penQuiet = false;
   private rightBox: Box = { x: 0, y: 0, w: 0, h: 0 };
 
   constructor(
@@ -114,11 +117,19 @@ export class Shell {
         // Нейтраль берём в момент старта: игрок уже держит перо как ему удобно.
         ctx.input.calibrate();
         ctx.input.consumeDelta();
+        ctx.input.penPing();
         ctx.audio.beep(true);
       }
       return false;
     }
     if (this.phase === 'over') this.overT += dt;
+    if (this.phase === 'playing' && duel.connected) duel.reportScore(this.liveScore());
+    // Перо молчит десять секунд посреди раунда — скорее всего, разрядилось.
+    // Процент заряда SDK не отдаёт, так что судим по тишине: пауза и подсказка.
+    if (this.phase === 'playing' && ctx.input.penSilentFor() > 10) {
+      this.penQuiet = true;
+      this.pause(ctx);
+    }
     return this.phase === 'playing';
   }
 
@@ -131,6 +142,8 @@ export class Shell {
 
   resume(ctx: SceneContext) {
     if (this.phase !== 'paused') return;
+    this.penQuiet = false;
+    ctx.input.penPing();
     this.phase = 'countdown';
     this.countdown = 1.5;
     this.countdownTotal = 1.5;
@@ -151,6 +164,7 @@ export class Shell {
     this.newRecord = score > best && score > 0;
     if (this.newRecord) ctx.save.best[this.sceneName] = score;
     if (this.newRecord || info.win) ctx.audio.win();
+    duel.reportDone(score);
     if (score > 0) ctx.input.submitScore(this.sceneName, score);
     persist(ctx.save);
   }
@@ -191,7 +205,11 @@ export class Shell {
     return true;
   }
 
-  private canRevive() { return !!this.onRevive && !this.revived; }
+  private canRevive() { return !!this.onRevive && !this.revived && !duel.connected; }
+
+  /** Текущий счёт игры — для дуэли. Игры держат его в поле score. */
+  score: () => number = () => 0;
+  private liveScore() { return this.score(); }
 
   /**
    * Возрождение за рекламу. Если рекламы нет или она не загрузилась —
@@ -230,6 +248,14 @@ export class Shell {
       g.fillStyle = 'rgba(226,236,255,0.92)';
       r.roundRect(b.x + 15, b.y + 13, 5, 20, 2, 'rgba(226,236,255,0.92)');
       r.roundRect(b.x + 26, b.y + 13, 5, 20, 2, 'rgba(226,236,255,0.92)');
+      if (duel.connected) {
+        // счёт соперника — маленькой плашкой, чтобы видеть, кто впереди
+        const label = `${duel.peerName}: ${duel.oppScore}${duel.oppDone ? ' ✓' : ''}`;
+        const tw = r.textWidth(label, 12, 700) + 22;
+        const ahead = this.liveScore() >= duel.oppScore;
+        r.panel(w - tw - 66, 62, tw, 24, 12, 0.6);
+        r.text(label, w - 66 - tw / 2, 74.5, 12, ahead ? '#7dffb0' : '#ff9a9a', 'center', 700);
+      }
       r.restore();
       return;
     }
@@ -277,7 +303,7 @@ export class Shell {
     const paused = this.phase === 'paused';
     const pw = Math.min(w - 32, 420);
     const revive = !paused && this.canRevive();
-    const ph = Math.min(h - 24, paused ? 200 : revive ? 332 : 276);
+    const ph = Math.min(h - 24, paused ? (this.penQuiet ? 236 : 200) : revive ? 332 : 276);
     const px = (w - pw) / 2;
     const py = (h - ph) / 2;
     const cx = w / 2;
@@ -296,6 +322,10 @@ export class Shell {
 
     if (paused) {
       r.text('ПАУЗА', cx, y + 14, 32, '#ffffff', 'center', 800);
+      if (this.penQuiet) {
+        r.text('перо не отвечает — возможно, село', cx, y + 46, 12.5, '#ffb38a', 'center', 700);
+        r.text('вставь его в телефон на минуту', cx, y + 63, 11, '#c9a48f', 'center', 500);
+      }
     } else if (this.over) {
       const o = this.over;
       r.text(o.title, cx, y, 24, o.win ? '#7dffb0' : '#ffd166', 'center', 800);
@@ -314,7 +344,13 @@ export class Shell {
       }
       y += 22;
       const earned = ctx.save.coins - this.coinsAtStart;
-      const note = [o.note, earned > 0 ? `+${earned} монет` : ''].filter(Boolean).join('  ·  ');
+      const mine = Math.floor(o.score);
+      const verdict = !duel.connected ? ''
+        : !duel.oppDone ? `${duel.peerName} ещё играет: ${duel.oppScore}`
+        : mine > duel.oppScore ? `ПОБЕДА над ${duel.peerName} (${duel.oppScore})`
+        : mine < duel.oppScore ? `${duel.peerName} победил: ${duel.oppScore}`
+        : `ничья с ${duel.peerName}`;
+      const note = [verdict || o.note, earned > 0 ? `+${earned} монет` : ''].filter(Boolean).join('  ·  ');
       if (note) r.text(note, cx, y, 12, '#a5b6da', 'center', 500);
     }
 

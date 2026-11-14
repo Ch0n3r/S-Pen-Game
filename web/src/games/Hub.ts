@@ -1,5 +1,6 @@
 import { Scene, SceneContext, gameUnlocked, persist, unlockGame } from '../core/Engine';
 import { GAME_PRICES } from '../core/version';
+import { duel } from '../core/Duel';
 import { drawGesture, drawHelpRow, HELP } from '../core/Gestures';
 import { buyOrEquip, Item, itemsOf } from '../core/Shop';
 import { clamp, damp, lerp, makeRng, TAU } from '../core/math';
@@ -49,6 +50,9 @@ export class Hub implements Scene {
   private launching = 0;
   private pendingLaunch: string | null = null;
   private helpOpen = false;
+  /** Открыта панель «игра вдвоём». */
+  private duelOpen = false;
+  private duelNote = '';
   private ctxRef: SceneContext | null = null;
   private stars: { x: number; y: number; z: number; tw: number }[] = [];
 
@@ -116,10 +120,17 @@ export class Hub implements Scene {
     if (this.dragMoved <= 10) {
       // Это был тап.
       if (this.helpOpen) { this.helpOpen = false; return; }
+      if (this.duelOpen) { this.tapDuel(ctx, px, py); return; }
       // Верхняя полоса — только кнопки. Промах мимо кнопки не делает ничего.
       if (py < 62) {
         if (px < 54) { if (this.shopOpen) this.setShop(false); else ctx.go('title'); }
         else if (px < 100) { this.helpOpen = true; ctx.audio.tick(); }
+        else if (px < 148) {
+          this.duelOpen = true;
+          this.duelNote = duel.available ? '' : 'Игра вдвоём работает в приложении на телефоне';
+          if (duel.available && duel.state === 'off') duel.search();
+          ctx.audio.tick();
+        }
         else if (px > ctx.w - 120) this.setShop(!this.shopOpen);
         return;
       }
@@ -177,6 +188,7 @@ export class Hub implements Scene {
     this.launching = 0;
     this.pendingLaunch = null;
     this.helpOpen = false;
+    this.duelOpen = false;
     this.dragging = false;
     this.index = clamp(ctx.save.hubIndex ?? 0, 0, this.cards.length - 1);
     this.scroll = this.offset = this.index;
@@ -189,6 +201,7 @@ export class Hub implements Scene {
       ctx.input.onBack(() => {
         if (!this.active) return false;
         if (this.helpOpen) this.helpOpen = false;
+        else if (this.duelOpen) this.duelOpen = false;
         else if (this.shopOpen) this.setShop(false);
         else this.ctxRef?.go('title');
         return true;
@@ -266,7 +279,79 @@ export class Hub implements Scene {
     ctx.input.vibrate(8);
   }
 
-  private launch() {
+  /** Раскладка панели «вдвоём»: общая для отрисовки и попаданий. */
+  private duelGeo(ctx: SceneContext) {
+    const pw = Math.min(ctx.w - 32, 430), ph = Math.min(ctx.h - 24, 300);
+    return { px: (ctx.w - pw) / 2, py: (ctx.h - ph) / 2, pw, ph, rowH: 40, top: (ctx.h - ph) / 2 + 74 };
+  }
+
+  private tapDuel(ctx: SceneContext, x: number, y: number) {
+    const g = this.duelGeo(ctx);
+    if (x < g.px || x > g.px + g.pw || y < g.py || y > g.py + g.ph) { this.duelOpen = false; return; }
+    const btnY = g.py + g.ph - 54;
+    if (duel.incoming) {
+      // приглашение: слева «принять», справа «нет»
+      if (y > btnY) duel.answer(x < ctx.w / 2);
+      return;
+    }
+    if (duel.connected) {
+      if (y > btnY) duel.stop();
+      return;
+    }
+    if (!duel.available) return;
+    if (duel.state === 'off') { duel.search(); return; }
+    const i = Math.floor((y - g.top) / g.rowH);
+    if (i >= 0 && i < duel.peers.length && !duel.pending) { duel.invite(duel.peers[i]); ctx.audio.tick(); }
+  }
+
+  private drawDuel(ctx: SceneContext) {
+    const { r } = ctx;
+    const w = ctx.w, h = ctx.h;
+    const g = this.duelGeo(ctx);
+    r.roundRect(0, 0, w, h, 0, 'rgba(5,7,16,0.8)');
+    r.panel(g.px, g.py, g.pw, g.ph, 20, 0.96);
+    r.roundRect(g.px, g.py, g.pw, g.ph, 20, '#7dffb0', true);
+    r.text('ИГРА ВДВОЁМ', w / 2, g.py + 28, 16, '#7dffb0', 'center', 800);
+    r.text(`ты — ${duel.myName} · дуэль по очкам в любой мини-игре`, w / 2, g.py + 50, 10.5, '#9db0d6', 'center', 500);
+    const btnY = g.py + g.ph - 54;
+    const button = (x: number, bw: number, label: string, color: string, primary: boolean) => {
+      r.roundRect(x, btnY, bw, 40, 12, primary ? color : 'rgba(22,30,58,0.95)');
+      if (!primary) r.roundRect(x, btnY, bw, 40, 12, color, true);
+      r.text(label, x + bw / 2, btnY + 21, 13.5, primary ? '#06101c' : color, 'center', 800);
+    };
+    if (this.duelNote || duel.error) {
+      r.text(this.duelNote || `не получилось: ${duel.error}`, w / 2, h / 2, 12.5, '#ffd9a0', 'center', 600);
+      return;
+    }
+    if (duel.incoming) {
+      r.text(`${duel.incoming.name} зовёт играть`, w / 2, h / 2 - 10, 16, '#ffffff', 'center', 800);
+      button(g.px + 20, g.pw / 2 - 28, 'ПРИНЯТЬ', '#7dffb0', true);
+      button(w / 2 + 8, g.pw / 2 - 28, 'НЕТ', '#8fa5d8', false);
+      return;
+    }
+    if (duel.connected) {
+      r.text(`соперник: ${duel.peerName}`, w / 2, h / 2 - 22, 17, '#ffffff', 'center', 800);
+      r.text('запусти любую игру — она откроется у обоих', w / 2, h / 2 + 4, 12, '#9db0d6', 'center', 500);
+      button(g.px + 20, g.pw - 40, 'ОТКЛЮЧИТЬСЯ', '#ff8a8a', false);
+      return;
+    }
+    if (!duel.peers.length) {
+      const dots = '.'.repeat(1 + (Math.floor(this.t * 2) % 3));
+      r.text(`ищу телефоны рядом${dots}`, w / 2, h / 2, 14, '#cfe0ff', 'center', 600);
+      r.text('на втором телефоне тоже открой «игру вдвоём»', w / 2, h / 2 + 22, 11, '#8fa3cc', 'center', 500);
+      return;
+    }
+    duel.peers.slice(0, 4).forEach((p, i) => {
+      const y = g.top + i * g.rowH;
+      const waiting = duel.pending === p.id;
+      r.roundRect(g.px + 16, y + 3, g.pw - 32, g.rowH - 6, 10, waiting ? 'rgba(125,255,176,0.18)' : 'rgba(255,255,255,0.06)');
+      r.circle(g.px + 36, y + g.rowH / 2, 5, '#7dffb0');
+      r.text(p.name, g.px + 52, y + g.rowH / 2, 14, '#ffffff', 'left', 700);
+      r.text(waiting ? 'ждём ответа…' : 'пригласить', g.px + g.pw - 30, y + g.rowH / 2, 11.5, waiting ? '#7dffb0' : '#8fa3cc', 'right', 600);
+    });
+  }
+
+  private launch(remote = false) {
     const ctx = this.ctxRef;
     if (!ctx) return;
     const id = this.cards[this.index].id;
@@ -276,6 +361,8 @@ export class Hub implements Scene {
       else { this.shake = 0.35; ctx.audio.fail(); ctx.input.vibrate(40); }
       return;
     }
+    // В дуэли игра запускается у обоих: зовём соперника в ту же игру.
+    if (duel.connected) duel.startRound(id, !remote);
     this.pendingLaunch = id;
     this.launching = 0.32;
     ctx.audio.pickup();
@@ -304,7 +391,23 @@ export class Hub implements Scene {
       return;
     }
 
+    // Входящее приглашение само открывает панель; запуск игры соперником —
+    // запускает её и здесь.
+    if (duel.incoming) this.duelOpen = true;
+    if (duel.wantStart) {
+      const i = this.cards.findIndex(c => c.id === duel.wantStart);
+      duel.wantStart = '';
+      if (i >= 0) {
+        this.duelOpen = false; this.helpOpen = false;
+        if (this.shopOpen) this.setShop(false);
+        this.select(i, ctx);
+        this.scroll = i;
+        this.launch(true);
+        return;
+      }
+    }
     const d = ctx.input.consumeNav();
+    if (this.duelOpen) { d.dx = 0; d.dy = 0; }
     if (!this.dragging && !this.helpOpen) {
       // Вертикаль: рычаг копит смещение пера и медленно отпускает его.
       // Опускать нужно заметно: лёгкий нырок пера при листании не в счёт.
@@ -473,6 +576,14 @@ export class Hub implements Scene {
     r.text('‹', 30, 30, 22, '#cfe0ff', 'center', 700);
     r.panel(56, 14, 34, 34, 17, 0.5);
     r.text('?', 73, 32, 17, '#cfe0ff', 'center', 800);
+    // «вдвоём»: два силуэта; зелёные, когда соперник подключён
+    r.panel(98, 14, 44, 34, 17, 0.5);
+    const dc = duel.connected ? '#7dffb0' : '#cfe0ff';
+    for (const dx of [-7, 7]) {
+      r.circle(120 + dx, 26, 4.2, dc);
+      r.roundRect(120 + dx - 6, 32, 12, 9, 5, dc);
+    }
+    if (duel.connected) r.text(duel.peerName, 150, 32, 11, '#7dffb0', 'left', 700);
 
     // монеты
     const coins = `${ctx.save.coins}`;
@@ -484,6 +595,7 @@ export class Hub implements Scene {
     r.vignette(0.45);
 
     if (this.helpOpen) this.drawHelp(ctx, sel);
+    if (this.duelOpen) this.drawDuel(ctx);
     r.restore();
   }
 
