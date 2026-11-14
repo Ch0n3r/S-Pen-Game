@@ -58,10 +58,14 @@ declare global {
       saveProgress(json: string): void;
       requestProgress(): void;
     };
+    /** Реклама за награду. Есть только в APK. */
+    AdsNative?: { showRewarded(): void };
     __spen?: {
       onEvent(kind: EventKind, held: number): void;
       onNativeReady(ok: boolean): void;
       onBack(): string;
+      /** Реклама за награду закончилась: true — награду выдать. */
+      onAdResult?(rewarded: boolean): void;
       /** Пришло сохранение из облака Play Игр. */
       onCloudSave?(json: string): void;
     };
@@ -112,6 +116,23 @@ export class PenInput {
    *  и направление прицела — разные вкусы, одной галочкой их не покрыть. */
   invertPointerY = false;
   haptics = true;
+  /**
+   * Сглаживание [0;1]. 0 — перо передаётся как есть (резко, но с дрожью),
+   * 1 — движение ощутимо «догоняет» руку. Действует на оба канала.
+   */
+  private _smoothing = 0.3;
+  get smoothing() { return this._smoothing; }
+  set smoothing(v: number) {
+    this._smoothing = clamp(v, 0, 1);
+    const cutoff = 3.2 - this._smoothing * 2.7;
+    this.fx.setMinCutoff(cutoff);
+    this.fy.setMinCutoff(cutoff);
+  }
+  /** Остаток перемещения, который сглаживание ещё не отдало. */
+  private carryX = 0;
+  private carryY = 0;
+  /** Когда экрана последний раз касались (мс) — меню на это время глохнет к перу. */
+  private lastTouchAt = -1e9;
 
   private listeners: Listener[] = [];
   private tapListeners: TapListener[] = [];
@@ -174,6 +195,8 @@ export class PenInput {
     }
     this.fx.reset(0);
     this.fy.reset(0);
+    this.carryX = 0;
+    this.carryY = 0;
   }
 
   /** Сырые данные для экрана диагностики. */
@@ -204,6 +227,19 @@ export class PenInput {
   get hasLeaderboards() { return !!window.PlayGamesNative; }
   submitScore(game: string, score: number) {
     try { window.PlayGamesNative?.submitScore(game, Math.floor(score)); } catch { /* нет сервиса */ }
+  }
+
+  /**
+   * Показать рекламу за награду и сообщить итог. Если рекламы нет вовсе
+   * (браузер, не загрузилась) — награда выдаётся сразу.
+   */
+  showRewarded(done: (rewarded: boolean) => void) {
+    const ads = window.AdsNative;
+    if (!ads || !window.__spen) { done(true); return; }
+    let finished = false;
+    const finish = (ok: boolean) => { if (!finished) { finished = true; done(ok); } };
+    window.__spen.onAdResult = finish;
+    try { ads.showRewarded(); } catch { finish(true); }
   }
 
   /** Открыть ссылку вне игры (в APK — системным браузером). */
@@ -255,8 +291,15 @@ export class PenInput {
     if (this.swapAxes) { const t = dx; dx = dy; dy = t; }
     if (this.invertX) dx = -dx;
     if (this.invertPointerY) dy = -dy;
-    d.dx = dx * this.pointerSpeed;
-    d.dy = dy * this.pointerSpeed;
+    // Сглаживание: отдаём за шаг только часть накопленного, остаток — в
+    // следующие. Сумма перемещения сохраняется, дрожь размазывается.
+    const keep = this._smoothing * 0.78;
+    this.carryX += dx * this.pointerSpeed;
+    this.carryY += dy * this.pointerSpeed;
+    d.dx = this.carryX * (1 - keep);
+    d.dy = this.carryY * (1 - keep);
+    this.carryX -= d.dx;
+    this.carryY -= d.dy;
     return d;
   }
   /**
@@ -268,6 +311,10 @@ export class PenInput {
     const d = this.navOut;
     d.dx = this.navDX * this.pointerSpeed;
     d.dy = this.navDY * this.pointerSpeed;
+    // Перо поднесли к экрану (появился экранный указатель) или экрана только
+    // что касались — человек целится в кнопку, а не листает пером в воздухе.
+    const hovering = this.state.source === 'native' && this.state.hover;
+    if (hovering || performance.now() - this.lastTouchAt < 2000) { d.dx = 0; d.dy = 0; }
     this.navDX = 0;
     this.navDY = 0;
     return d;
@@ -430,6 +477,7 @@ export class PenInput {
     }, { passive: true });
 
     c.addEventListener('pointerdown', (e) => {
+      this.lastTouchAt = performance.now();
       if (e.pointerType === 'touch') this.skipHoverDelta = true;
       track(e);
       const nx = this.state.hoverX, ny = this.state.hoverY;

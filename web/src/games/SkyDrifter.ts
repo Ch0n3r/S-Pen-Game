@@ -51,6 +51,8 @@ export class SkyDrifter implements Scene {
   private overheated = false;
   private boosting = false;
   private shield = 0;        // сколько ударов ещё выдержит
+  /** Рычаги: тангаж и ход. Держатся там, куда их поставили. */
+  private leverX = 0; private leverY = 0;
   private shieldFlash = 0;
 
   private rings: Ring[] = [];
@@ -73,7 +75,7 @@ export class SkyDrifter implements Scene {
   /** Звёзды дальнего плана. Хранятся в мировых координатах и зацикливаются
    *  по мере полёта — так не нужен бесконечный массив. */
   private stars: { x: number; y: number; z: number }[] = [];
-  private shell = new Shell('sky', () => this.restart());
+  private shell = new Shell('sky', () => this.restart(), () => this.revive());
   private ctxRef: SceneContext | null = null;
 
   /** Сколько мира впереди старта держим пустым, px. */
@@ -87,6 +89,8 @@ export class SkyDrifter implements Scene {
   private static readonly SPEED_RANGE = 190;
   private static readonly MIN_SPEED = 95;
   private static readonly ZONE_LEN = 9000;
+  /** Сколько движения пера (в долях экрана) даёт полный ход рычага. */
+  private static readonly LEVER_GAIN = 3.6;
   private static readonly SEG = 40;           // шаг сэмплирования каньона, px
   private static readonly HULL = 12;
 
@@ -113,6 +117,7 @@ export class SkyDrifter implements Scene {
     this.vy = 0;
     this.heading = 0; this.roll = 0; this.speed = SkyDrifter.BASE_SPEED;
     this.heat = 0; this.overheated = false; this.boosting = false;
+    this.leverX = 0; this.leverY = 0;
     this.shield = owns(ctx.save, 'perk_shield') ? 2 : 1; this.shieldFlash = 0;
     this.rings.length = 0; this.rocks.length = 0; this.orbs.length = 0; this.spinners.length = 0;
     this.zoneBanner = 0; this.lastZone = 0;
@@ -188,11 +193,17 @@ export class SkyDrifter implements Scene {
     // и просто раскладывается по курсу. Раньше наклон задавал вертикальную
     // скорость отдельно от хода: на самом малом ходу самолёт всё равно
     // взмывал свечкой.
-    this.heading = damp(this.heading, pen.tiltY * SkyDrifter.MAX_PITCH, 0.09, dt);
+    // Рычаги набираются движением пера и остаются на месте: вверх-вниз —
+    // тангаж, влево-вправо — ход. Наклон пера больше не используется: он сам
+    // возвращался к нулю, и держать курс приходилось постоянным движением.
+    const d = ctx.input.consumeDelta();
+    this.leverY = clamp(this.leverY + d.dy * SkyDrifter.LEVER_GAIN, -1, 1);
+    this.leverX = clamp(this.leverX + d.dx * SkyDrifter.LEVER_GAIN, -1, 1);
+    this.heading = damp(this.heading, this.leverY * SkyDrifter.MAX_PITCH, 0.09, dt);
 
     // Горизонталь: наклон вбок сдвигает целевую скорость относительно потока.
     const cruise = wantBoost ? SkyDrifter.BOOST_SPEED : SkyDrifter.BASE_SPEED + Math.min(this.distance / 400, 70);
-    const target = cruise + pen.tiltX * SkyDrifter.SPEED_RANGE;
+    const target = cruise + this.leverX * SkyDrifter.SPEED_RANGE;
     this.speed = damp(this.speed, target, wantBoost ? 0.16 : 0.28, dt);
     this.speed = Math.max(this.speed, SkyDrifter.MIN_SPEED);
 
@@ -202,7 +213,7 @@ export class SkyDrifter implements Scene {
     this.distance = this.px;
 
     // Нос смотрит туда, куда самолёт реально летит.
-    this.roll = damp(this.roll, pen.tiltY * 0.8, 0.1, dt);
+    this.roll = damp(this.roll, this.leverY * 0.8, 0.1, dt);
     this.shieldFlash = Math.max(0, this.shieldFlash - dt);
 
     // --- мир ---------------------------------------------------------------
@@ -244,6 +255,7 @@ export class SkyDrifter implements Scene {
         const hitTop = this.py - hull < top;
         this.py = hitTop ? top + hull + 4 : bottom - hull - 4;
         this.heading = hitTop ? 0.6 : -0.6;
+        this.leverY = hitTop ? 0.3 : -0.3;
         this.breakShield(ctx);
       } else {
         this.crash(ctx, 'СТЕНА КАНЬОНА');
@@ -336,6 +348,22 @@ export class SkyDrifter implements Scene {
     const fast = (this.speed - SkyDrifter.BASE_SPEED) / SkyDrifter.SPEED_RANGE;
     r.camZoom = damp(r.camZoom, clamp(0.96 - fast * 0.11, 0.78, 1.08), 0.25, dt);
     r.camRot = 0;
+  }
+
+  /** Возрождение: самолёт возвращается в середину коридора со щитом. */
+  private revive() {
+    this.alive = true; this.deadTimer = 0;
+    this.py = this.mid(this.px);
+    this.prevX = this.px; this.prevY = this.py;
+    this.heading = 0; this.vy = 0; this.speed = SkyDrifter.BASE_SPEED;
+    this.leverX = 0; this.leverY = 0;
+    this.shield = Math.max(this.shield, 1); this.shieldFlash = 0.5;
+    this.heat = 0; this.overheated = false;
+    // ближайшие препятствия убираем — иначе возродился бы прямо в камень
+    for (const rock of this.rocks) if (rock.x < this.px + 500) rock.dead = true;
+    compact(this.spinners, (s) => s.x > this.px + 500);
+    const r = this.ctxRef?.r;
+    if (r) { r.camZoom = 0.96; r.camY = this.py; }
   }
 
   private breakShield(ctx: SceneContext) {
@@ -696,6 +724,16 @@ export class SkyDrifter implements Scene {
     r.bar(bx, by, bw, 9, this.heat,
       this.overheated ? '#ff4d4d' : this.heat > 0.7 ? '#ff9f5a' : '#5ad2ff', 'rgba(8,12,26,0.6)');
 
+    // положение рычагов: точка в кружке — тангаж по вертикали, ход по горизонтали
+    {
+      const cx = 34, cy = ctx.h - 34, R = 20;
+      r.circle(cx, cy, R, 'rgba(8,12,26,0.6)');
+      r.ring(cx, cy, R, 'rgba(143,214,255,0.5)', 1.5);
+      const g2 = r.ctx;
+      g2.strokeStyle = 'rgba(143,214,255,0.25)'; g2.lineWidth = 1;
+      g2.beginPath(); g2.moveTo(cx - R, cy); g2.lineTo(cx + R, cy); g2.moveTo(cx, cy - R); g2.lineTo(cx, cy + R); g2.stroke();
+      r.circle(cx + this.leverX * (R - 5), cy + this.leverY * (R - 5), 5, '#5ad2ff');
+    }
     r.restore();
     this.shell.render(ctx);
   }

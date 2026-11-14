@@ -38,11 +38,17 @@ export class Shell {
    *  координатам, по которым они нарисованы. */
   private pauseBox: Box = { x: 0, y: 0, w: 46, h: 46 };
   private leftBox: Box = { x: 0, y: 0, w: 0, h: 0 };
+  private reviveBox: Box = { x: 0, y: 0, w: 0, h: 0 };
+  /** Возродиться можно один раз за раунд. */
+  private revived = false;
+  private waitingAd = false;
   private rightBox: Box = { x: 0, y: 0, w: 0, h: 0 };
 
   constructor(
     private sceneName: string,
-    private onRestart: () => void
+    private onRestart: () => void,
+    /** Вернуть игру в строй после проигрыша. Нет — возрождения в этой игре нет. */
+    private onRevive?: () => void
   ) {
     this.info = HELP[sceneName] ?? { title: sceneName.toUpperCase(), color: '#5ad2ff', rows: [] };
   }
@@ -57,6 +63,8 @@ export class Shell {
     this.firstCountdown = true;
     this.over = null;
     this.newRecord = false;
+    this.revived = false;
+    this.waitingAd = false;
     this.coinsAtStart = ctx.save.coins;
     ctx.r.frozen = false;
 
@@ -168,6 +176,11 @@ export class Shell {
       // Экран итога не принимает нажатия первые полсекунды: иначе палец,
       // которым только что играли, мгновенно жмёт «ещё раз».
       if (this.phase === 'over' && this.overT < 0.45) return true;
+      if (this.waitingAd) return true;
+      if (this.phase === 'over' && this.canRevive() && inside(this.reviveBox, px, py, 6)) {
+        this.requestRevive(ctx);
+        return true;
+      }
       if (inside(this.leftBox, px, py, 8)) {
         if (this.phase === 'paused') this.resume(ctx);
         else this.onRestart();
@@ -176,6 +189,30 @@ export class Shell {
       }
     }
     return true;
+  }
+
+  private canRevive() { return !!this.onRevive && !this.revived; }
+
+  /**
+   * Возрождение за рекламу. Если рекламы нет или она не загрузилась —
+   * возрождаем просто так; если игрок закрыл ролик досрочно — нет.
+   */
+  private requestRevive(ctx: SceneContext) {
+    this.waitingAd = true;
+    ctx.input.showRewarded((rewarded) => {
+      this.waitingAd = false;
+      if (!rewarded || this.phase !== 'over' || !this.isActive(ctx)) return;
+      this.revived = true;
+      this.over = null;
+      this.phase = 'countdown';
+      this.countdown = 2;
+      this.countdownTotal = 2;
+      this.lastBeep = 3;
+      this.firstCountdown = false;
+      ctx.r.frozen = false;
+      this.onRevive?.();
+      ctx.audio.win();
+    });
   }
 
   /** Рисуется поверх игры, последним. */
@@ -239,7 +276,8 @@ export class Shell {
 
     const paused = this.phase === 'paused';
     const pw = Math.min(w - 32, 420);
-    const ph = Math.min(h - 24, paused ? 200 : 276);
+    const revive = !paused && this.canRevive();
+    const ph = Math.min(h - 24, paused ? 200 : revive ? 332 : 276);
     const px = (w - pw) / 2;
     const py = (h - ph) / 2;
     const cx = w / 2;
@@ -286,6 +324,17 @@ export class Shell {
     const by = py + ph - bh - 20;
     this.leftBox = { x: px + 20, y: by, w: bw, h: bh };
     this.rightBox = { x: px + 20 + bw + gap, y: by, w: bw, h: bh };
+    if (revive) {
+      // «Возродиться» — над основными кнопками, золотая: это шанс продолжить счёт.
+      const rb = { x: px + 20, y: by - bh - 8, w: pw - 40, h: bh - 4 };
+      this.reviveBox = rb;
+      r.glow(rb.x + rb.w / 2, rb.y + rb.h / 2, rb.w * 0.6, '#ffd166', 0.18 + Math.sin(this.t * 4) * 0.06);
+      r.roundRect(rb.x, rb.y, rb.w, rb.h, 14, this.waitingAd ? 'rgba(255,209,102,0.35)' : '#ffd166');
+      g.fillStyle = '#231a04';
+      g.beginPath(); g.moveTo(rb.x + 22, rb.y + rb.h / 2 - 8); g.lineTo(rb.x + 36, rb.y + rb.h / 2); g.lineTo(rb.x + 22, rb.y + rb.h / 2 + 8); g.fill();
+      r.text(this.waitingAd ? 'РЕКЛАМА…' : 'ВОЗРОДИТЬСЯ', rb.x + rb.w / 2, rb.y + rb.h / 2 - 5, 14.5, '#231a04', 'center', 800);
+      r.text('продолжить с этим счётом · за рекламу', rb.x + rb.w / 2, rb.y + rb.h / 2 + 11, 9.5, '#4a3a10', 'center', 600);
+    }
     this.button(ctx, this.leftBox, paused ? 'ПРОДОЛЖИТЬ' : 'ЕЩЁ РАЗ', this.info.color, true);
     this.button(ctx, this.rightBox, 'В МЕНЮ', '#8fa5d8', false);
 
@@ -309,6 +358,6 @@ export class Shell {
   /** Кнопка стилуса на паузе — продолжить, на экране итога — заново. */
   handleButton(ctx: SceneContext) {
     if (this.phase === 'paused') this.resume(ctx);
-    else if (this.phase === 'over' && this.overT > 0.45) this.onRestart();
+    else if (this.phase === 'over' && this.overT > 0.45 && !this.waitingAd) this.onRestart();
   }
 }

@@ -25,6 +25,9 @@ export class OneEuroFilter {
     return 1 / (1 + tau / dt);
   }
 
+  /** Сглаживание в покое: меньше — спокойнее, но вязче. */
+  setMinCutoff(v: number) { this.minCutoff = v; }
+
   filter(x: number, dt: number): number {
     if (dt <= 0) return this.xPrev;
     if (!this.started) {

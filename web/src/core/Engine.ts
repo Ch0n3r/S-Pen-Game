@@ -41,6 +41,8 @@ export interface SaveData {
   swapAxes: boolean;
   /** Скорость указателя: прицел, перо рун, руль, ракетка. */
   pointerSpeed: number;
+  /** Сглаживание пера [0;1]. */
+  smoothing: number;
   invertPointerY: boolean;
   sound: boolean;
   music: boolean;
@@ -84,7 +86,7 @@ function loadSave(): SaveData {
   const fallback: SaveData = {
     best: {}, coins: 0, sensitivity: 1, deadzone: 0.07,
     invertY: false, invertX: false, swapAxes: false,
-    pointerSpeed: 1, invertPointerY: false, sound: true, music: true, haptics: true,
+    pointerSpeed: 1, smoothing: 0.3, invertPointerY: false, sound: true, music: true, haptics: true,
     trackIndex: 0, hubIndex: 0, unlocked: ['sky'], owned: [], equip: {}, showFps: false, savedAt: 0,
   };
   try {
@@ -97,6 +99,9 @@ function loadSave(): SaveData {
     if (!Number.isFinite(out.coins)) out.coins = 0;
     if (!Number.isFinite(out.sensitivity)) out.sensitivity = 1;
     if (!Number.isFinite(out.pointerSpeed)) out.pointerSpeed = 1;
+    if (!Number.isFinite(out.smoothing)) out.smoothing = 0.3;
+    // Ползунок чувствительности теперь один на оба канала.
+    out.sensitivity = out.pointerSpeed;
     if (!Number.isFinite(out.deadzone)) out.deadzone = 0.07;
     if (!Array.isArray(out.owned)) out.owned = [];
     if (!Array.isArray(out.unlocked)) out.unlocked = [];
@@ -129,6 +134,7 @@ export function applySettings(ctx: Pick<SceneContext, 'save' | 'input' | 'audio'
   input.invertY = save.invertY;
   input.swapAxes = save.swapAxes;
   input.pointerSpeed = save.pointerSpeed;
+  input.smoothing = save.smoothing;
   input.invertPointerY = save.invertPointerY;
   input.haptics = save.haptics;
   audio.muted = !save.sound;

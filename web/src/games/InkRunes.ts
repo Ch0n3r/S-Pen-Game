@@ -145,7 +145,7 @@ export class InkRunes implements Scene {
     if (kind === 'button_down' && !this.drawing) this.beginStroke();
   };
   private bound = false;
-  private shell = new Shell('runes', () => this.restart());
+  private shell = new Shell('runes', () => this.restart(), () => this.revive());
   private ctxRef: SceneContext | null = null;
 
   constructor() {
@@ -725,6 +725,23 @@ export class InkRunes implements Scene {
   }
 
   private prevButton = false;
+
+  /** Возрождение: ядро с половиной здоровья, враги у самого ядра отброшены. */
+  private revive() {
+    const ctx = this.ctxRef;
+    if (!ctx) return;
+    this.over = false; this.overTimer = 0;
+    this.hp = Math.round(this.maxHp * 0.5);
+    this.shield = 60; this.mana = 100;
+    const core = this.core(ctx);
+    for (const f of this.foes) {
+      const dx = f.x - core.x, dy = f.y - core.y;
+      const d = Math.hypot(dx, dy) || 1;
+      if (d < 260 && f.type !== 'boss') { f.x += (dx / d) * (260 - d); f.y += (dy / d) * (260 - d); f.frozen = 2; }
+    }
+    this.bolts.length = 0;
+    this.drawing = false; this.stroke.length = 0;
+  }
 
   private addFoe(ctx: SceneContext, type: FoeType, x: number, y: number) {
     const w = this.wave;

@@ -9,7 +9,7 @@ export interface GameHelp { title: string; color: string; rows: HelpRow[]; }
 
 /** Вся справка по управлению — в одном месте: её показывают и отсчёт, и «?» в меню. */
 export const HELP: Record<string, GameHelp> = {
-  sky:    { title: 'SKY DRIFTER',  color: '#5ad2ff', rows: [{ g: 'tiltY', label: 'высота' }, { g: 'tiltX', label: 'скорость' }, { g: 'hold', label: 'форсаж' }] },
+  sky:    { title: 'SKY DRIFTER',  color: '#5ad2ff', rows: [{ g: 'moveY', label: 'нос вверх · вниз' }, { g: 'moveX', label: 'скорость' }, { g: 'hold', label: 'форсаж' }] },
   race:   { title: 'TILT RACER',   color: '#7dffb0', rows: [{ g: 'moveX', label: 'руль' }, { g: 'moveY', label: 'газ · тормоз' }, { g: 'hold', label: 'ручник' }] },
   hunt:   { title: 'BIRD HUNT',    color: '#ffd166', rows: [{ g: 'move', label: 'прицел' }, { g: 'press', label: 'выстрел' }, { g: 'hold', label: 'перезарядка' }] },
   runes:  { title: 'INK RUNES',    color: '#b388ff', rows: [{ g: 'move', label: 'курсор' }, { g: 'draw', label: 'руна' }, { g: 'press', label: 'две руны — комбо' }] },

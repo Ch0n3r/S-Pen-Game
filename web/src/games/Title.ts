@@ -9,12 +9,11 @@ interface Box { x: number; y: number; w: number; h: number; }
 const hit = (b: Box, x: number, y: number, pad = 6) =>
   x >= b.x - pad && x <= b.x + b.w + pad && y >= b.y - pad && y <= b.y + b.h + pad;
 
-type SliderKey = 'sensitivity' | 'pointerSpeed';
-const SLIDERS: { key: SliderKey; label: string }[] = [
-  { key: 'sensitivity', label: 'Чувствительность наклона' },
-  { key: 'pointerSpeed', label: 'Скорость указателя' },
+type SliderKey = 'pointerSpeed' | 'smoothing';
+const SLIDERS: { key: SliderKey; label: string; min: number; max: number }[] = [
+  { key: 'pointerSpeed', label: 'Чувствительность', min: 0.4, max: 2.5 },
+  { key: 'smoothing', label: 'Сглаживание', min: 0, max: 1 },
 ];
-const S_MIN = 0.4, S_MAX = 2.5;
 const TOGGLES: { key: 'music' | 'sound' | 'haptics'; label: string }[] = [
   { key: 'music', label: 'Музыка' },
   { key: 'sound', label: 'Звуки' },
@@ -70,7 +69,10 @@ export class Title implements Scene {
     const b = this.rowBoxes[i];
     if (!b) return;
     const f = clamp((px - (b.x + 16)) / (b.w - 32), 0, 1);
-    ctx.save[SLIDERS[i].key] = Math.round((S_MIN + f * (S_MAX - S_MIN)) * 20) / 20;
+    const sl = SLIDERS[i];
+    ctx.save[sl.key] = Math.round((sl.min + f * (sl.max - sl.min)) * 20) / 20;
+    // одна чувствительность на оба канала: наклон и указатель
+    if (sl.key === 'pointerSpeed') ctx.save.sensitivity = ctx.save.pointerSpeed;
     applySettings(ctx);
   }
 
@@ -330,7 +332,7 @@ export class Title implements Scene {
         const b = { x: px + 14, y: top + i * rh, w: pw - 28, h: rh };
         this.rowBoxes.push(b);
         const v = ctx.save[sl.key];
-        const f = clamp((v - S_MIN) / (S_MAX - S_MIN), 0, 1);
+        const f = clamp((v - sl.min) / (sl.max - sl.min), 0, 1);
         const cy = b.y + rh / 2;
         r.text(sl.label, b.x + 16, cy - 11, 13.5, '#dbe6ff', 'left', 600);
         r.text(`${Math.round(v * 100)}%`, b.x + b.w - 16, cy - 11, 13, '#5ad2ff', 'right', 700);

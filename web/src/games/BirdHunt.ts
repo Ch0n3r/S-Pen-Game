@@ -231,7 +231,7 @@ export class BirdHunt implements Scene {
   }
   private muzzle = 0;
   private clouds: { x: number; y: number; s: number; v: number }[] = [];
-  private shell = new Shell('hunt', () => this.restart());
+  private shell = new Shell('hunt', () => this.restart(), () => { this.over = false; this.overTimer = 0; this.timeLeft = 25; this.wantShot = false; });
   private ctxRef: SceneContext | null = null;
 
   enter(ctx: SceneContext) {

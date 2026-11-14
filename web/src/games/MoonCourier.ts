@@ -109,7 +109,11 @@ export class MoonCourier implements Scene {
   private static readonly MAX_ANGLE = 1.1;
   private static readonly PER_STAGE = 3;
 
-  private shell = new Shell('lander', () => this.restart());
+  private shell = new Shell('lander', () => this.restart(), () => {
+    this.over = false; this.overT = 0; this.lives = 1; this.dead = 0;
+    this.fuel = Math.max(this.fuel, 70);
+    this.putOnPad();
+  });
   private ctxRef: SceneContext | null = null;
 
   private get world(): World { return WORLDS[this.stage % WORLDS.length]; }

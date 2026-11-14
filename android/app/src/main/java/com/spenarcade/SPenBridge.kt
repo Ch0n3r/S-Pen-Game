@@ -119,8 +119,42 @@ class SPenBridge(
         if (!connected && !connecting) connect { }
     }
 
+    private var attempts = 0
+    private var connectedAtNs = 0L
+    private var lastRetryNs = 0L
+
+    /**
+     * Сторож связи. Бывает, что на старте сервис S Pen ещё не готов:
+     * подключение срывается или «успешно» проходит, но события движения
+     * не идут — игра тогда не видит перо до перезапуска. Поэтому, пока
+     * перо молчит, раз в несколько секунд переподключаемся заново
+     * (ограниченное число раз, чтобы не дёргать сервис вечно).
+     */
+    private fun watchdog() {
+        if (connecting || attempts >= 6) return
+        val now = System.nanoTime()
+        if (now - lastRetryNs < 4_000_000_000L) return
+        val silent = connected && airMotionAvailable && airEvents == 0L &&
+            now - connectedAtNs > 6_000_000_000L
+        if (connected && !silent) return
+        lastRetryNs = now
+        attempts++
+        activity.runOnUiThread {
+            try {
+                if (silent) {
+                    connected = false
+                    SpenRemote.getInstance().disconnect(activity)
+                }
+            } catch (e: Throwable) {
+                Log.w(TAG, "watchdog disconnect: ${e.message}")
+            }
+            connect { }
+        }
+    }
+
     fun connect(onReady: (Boolean) -> Unit) {
         connecting = true
+        lastRetryNs = System.nanoTime()
         val remote = try {
             SpenRemote.getInstance()
         } catch (e: Throwable) {
@@ -143,12 +177,20 @@ class SPenBridge(
             }
         }
 
+        // Висящее с прошлого раза соединение мешает новому — сначала рвём его.
+        try {
+            if (remote.isConnected) remote.disconnect(activity)
+        } catch (e: Throwable) {
+            Log.w(TAG, "disconnect перед connect: ${e.message}")
+        }
+
         try {
             remote.connect(activity, object : SpenRemote.ConnectionResultCallback {
                 override fun onSuccess(manager: SpenUnitManager) {
                     unitManager = manager
                     connected = true
                     connecting = false
+                    connectedAtNs = System.nanoTime()
                     registerAirMotion(manager)
                     registerButton(manager)
                     webView.post { onReady(true) }
@@ -366,6 +408,7 @@ class SPenBridge(
 
     @JavascriptInterface
     fun pollState(): String = JSONObject().apply {
+        watchdog()
         decay()
         val (dx, dy) = takeDeltas()
         put("dx", dx)

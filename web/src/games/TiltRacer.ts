@@ -99,7 +99,7 @@ export class TiltRacer implements Scene {
   private skidCount = 0;
   private static readonly MAX_SKID = 220;
 
-  private shell = new Shell('race', () => this.restart());
+  private shell = new Shell('race', () => this.restart(), () => { this.finished = false; this.time = 6; this.timeLeft = 20; });
   private ctxRef: SceneContext | null = null;
 
   private static readonly ENGINE = 620;

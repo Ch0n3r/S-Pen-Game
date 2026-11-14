@@ -116,14 +116,25 @@ export class Hub implements Scene {
     if (this.dragMoved <= 10) {
       // Это был тап.
       if (this.helpOpen) { this.helpOpen = false; return; }
-      if (px < 54 && py < 58) { if (this.shopOpen) this.setShop(false); else ctx.go('title'); return; }
-      if (px < 100 && py < 58) { this.helpOpen = true; ctx.audio.tick(); return; }
-      if (px > ctx.w - 110 && py < 58) { this.setShop(!this.shopOpen); return; }
+      // Верхняя полоса — только кнопки. Промах мимо кнопки не делает ничего.
+      if (py < 62) {
+        if (px < 54) { if (this.shopOpen) this.setShop(false); else ctx.go('title'); }
+        else if (px < 100) { this.helpOpen = true; ctx.audio.tick(); }
+        else if (px > ctx.w - 120) this.setShop(!this.shopOpen);
+        return;
+      }
       if (this.shopOpen) {
         const g = this.shopGeo(ctx);
-        if (py < g.top - 8) { this.setShop(false); return; }
+        const fr0 = this.frame(ctx);
+        // тап по самой карточке игры или по стрелке под ней — закрыть магазин
+        if (py < g.top - 8) {
+          if (Math.abs(px - ctx.w / 2) < fr0.cw / 2 + 10) this.setShop(false);
+          return;
+        }
+        if (py > g.top + g.chh) return;
         const i = Math.floor((px - g.x0) / (g.cw + g.gap));
         if (i < 0 || i >= this.items.length) return;
+        if (px - g.x0 - i * (g.cw + g.gap) > g.cw) return; // попал в зазор между карточками
         if (i === this.itemIndex) this.buy();
         else { this.itemIndex = i; this.itemPos = i; ctx.audio.tick(); }
         return;
@@ -131,11 +142,16 @@ export class Hub implements Scene {
       const { cyy, ch } = this.frame(ctx);
       // стрелка-ярлык магазина под карточкой
       if (Math.abs(px - ctx.w / 2) < 60 && py > cyy + ch / 2 + 2 && py < cyy + ch / 2 + 46) { this.setShop(true); return; }
+      // Карточки: тап засчитывается, только если попал в саму карточку.
+      if (Math.abs(py - cyy) > ch / 2) return;
       const d = (px - ctx.w / 2) / step;
       const target = Math.round(this.offset + d);
+      if (target < 0 || target >= this.cards.length) return;
       const local = (px - ctx.w / 2) - (target - this.offset) * step;
-      if (target === this.index && Math.abs(local) < cw / 2) this.launch();
-      else this.select(clamp(target, 0, this.cards.length - 1), ctx);
+      const scale = clamp(1 - Math.abs(target - this.offset) * 0.2, 0.5, 1);
+      if (Math.abs(local) > (cw / 2) * scale) return;
+      if (target === this.index) this.launch();
+      else this.select(target, ctx);
       this.scroll = this.index;
     } else if (this.dragAxis === 'y') {
       // вертикальный свайп: вверх — в магазин, вниз — обратно

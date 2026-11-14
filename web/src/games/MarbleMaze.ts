@@ -59,7 +59,7 @@ export class MarbleMaze implements Scene {
   private static readonly BALL = 0.24;     // радиус шарика, в клетках
   private static readonly WALL = 0.06;     // полутолщина стены
 
-  private shell = new Shell('maze', () => this.restart());
+  private shell = new Shell('maze', () => this.restart(), () => { this.over = false; this.overT = 0; this.timeLeft = 25; });
   private ctxRef: SceneContext | null = null;
 
   enter(ctx: SceneContext) {

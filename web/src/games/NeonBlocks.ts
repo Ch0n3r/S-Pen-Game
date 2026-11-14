@@ -69,7 +69,7 @@ export class NeonBlocks implements Scene {
     if (kind === 'button_down') this.wantLaunch = true;
   };
 
-  private shell = new Shell('blocks', () => this.restart());
+  private shell = new Shell('blocks', () => this.restart(), () => { this.over = false; this.overT = 0; this.lives = 1; this.resetBall(); });
   private ctxRef: SceneContext | null = null;
 
   enter(ctx: SceneContext) {

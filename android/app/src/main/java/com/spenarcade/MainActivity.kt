@@ -54,6 +54,11 @@ class MainActivity : ComponentActivity() {
         webView.addJavascriptInterface(games, "PlayGamesNative")
         games.start()
 
+        // Реклама за возрождение.
+        val ads = AdsBridge(this, webView)
+        webView.addJavascriptInterface(ads, "AdsNative")
+        ads.start()
+
         bridge.connect { connected ->
             webView.post {
                 webView.evaluateJavascript(
