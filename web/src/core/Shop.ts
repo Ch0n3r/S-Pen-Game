@@ -35,10 +35,10 @@ export const ITEMS: Item[] = [
   { id: 'car_blue', game: 'race', title: 'Синий', note: 'окраска', price: 60, slot: 'car', color: '#4aa8ff', symbol: '' },
   { id: 'car_gold', game: 'race', title: 'Золотой', note: 'окраска', price: 120, slot: 'car', color: '#ffd166', symbol: '' },
   // --- Bird Hunt: оружие ---
-  { id: 'gun_double', game: 'hunt', title: 'Двустволка', note: 'залп вдвое гуще, 2 патрона', price: 200, slot: 'weapon', color: '#ff8a6b', symbol: '❘❘' },
-  { id: 'gun_rifle', game: 'hunt', title: 'Винтовка', note: 'точная пуля, прошивает двоих', price: 250, slot: 'weapon', color: '#b388ff', symbol: '➵' },
-  { id: 'gun_smg', game: 'hunt', title: 'Автомат', note: 'очередь, пока держишь кнопку', price: 300, slot: 'weapon', color: '#ff7ab8', symbol: '⋙' },
-  { id: 'gun_mini', game: 'hunt', title: 'Миниган', note: 'шквал пуль, долгая зарядка', price: 400, slot: 'weapon', color: '#ffd166', symbol: '' },
+  { id: 'gun_double', game: 'hunt', title: 'Двустволка', note: 'залп по стае вблизи · вдали слаба, 2 патрона', price: 150, slot: 'weapon', color: '#ff8a6b', symbol: '❘❘' },
+  { id: 'gun_rifle', game: 'hunt', title: 'Снайперка', note: 'любая дальность, шьёт троих · медленная', price: 300, slot: 'weapon', color: '#b388ff', symbol: '➵' },
+  { id: 'gun_smg', game: 'hunt', title: 'Автомат', note: 'очередь, 24 патрона · ствол уводит', price: 500, slot: 'weapon', color: '#ff7ab8', symbol: '⋙' },
+  { id: 'gun_mini', game: 'hunt', title: 'Миниган', note: 'шквал, лента на 120 · раскрутка, разброс', price: 800, slot: 'weapon', color: '#ffd166', symbol: '' },
   { id: 'hunt_time', game: 'hunt', title: '+10 секунд', note: 'к старту охоты', price: 150, color: '#7dffb0', symbol: 'time' },
   // --- Ink Runes ---
   { id: 'perk_mana', game: 'runes', title: 'Быстрая мана', note: 'восполняется на треть быстрее', price: 150, color: '#6b9cff', symbol: 'mana' },

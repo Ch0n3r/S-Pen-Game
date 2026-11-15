@@ -146,8 +146,8 @@ export class AudioBus {
         this.noise(0.07, 0.34, 3600); this.env('triangle', 320, 90, 0.07, 0.3); break;
       case 'gun_mini':    // миниган: частый низкий рокот
         this.noise(0.045, 0.26, 2600); this.env('sawtooth', 170, 70, 0.05, 0.2); break;
-      default:            // помповый дробовик: плотный «бум»
-        this.noise(0.32, 0.5, 1700); this.noise(0.06, 0.35, 6000); this.env('sine', 160, 42, 0.24, 0.45);
+      default:            // пистолет: короткий звонкий хлопок
+        this.noise(0.1, 0.36, 4200); this.env('square', 700, 150, 0.06, 0.14); this.env('sine', 210, 70, 0.1, 0.26);
     }
   }
   shot()      { this.env('square', 880, 120, 0.09, 0.25); this.noise(0.08, 0.2, 2400); }

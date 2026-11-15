@@ -1,3 +1,4 @@
+import { drawGun } from '../core/GunArt';
 import { Scene, SceneContext, gameUnlocked, persist, unlockGame } from '../core/Engine';
 import { GAME_PRICES } from '../core/version';
 import { duel } from '../core/Duel';
@@ -623,7 +624,15 @@ export class Hub implements Scene {
       const is = Math.min(cw * 0.2, chh * 0.16);
       drawItemIcon(ctx, it, x + cw / 2, y + chh * 0.27, is);
       r.text(it.title, x + cw / 2, y + chh * 0.52, Math.min(13.5, cw * 0.095), '#ffffff', 'center', 700);
-      r.text(it.note, x + cw / 2, y + chh * 0.52 + 16, Math.min(9.5, cw * 0.066), '#9db0d6', 'center', 500);
+      {
+        // «плюс · минус»: сильная сторона зелёным, слабая — оранжевым, в две строки
+        const parts = it.note.split(' · ');
+        const fs = Math.min(9.5, cw * 0.066);
+        if (parts.length === 2) {
+          r.text('+ ' + parts[0], x + cw / 2, y + chh * 0.52 + 15, fs, '#8fe0b0', 'center', 600);
+          r.text('− ' + parts[1], x + cw / 2, y + chh * 0.52 + 28, fs, '#ffae7a', 'center', 600);
+        } else r.text(it.note, x + cw / 2, y + chh * 0.52 + 16, fs, '#9db0d6', 'center', 500);
+      }
 
       // плашка внизу карточки: цена либо состояние
       const pw = cw * 0.74, ph = Math.min(24, chh * 0.15);
@@ -694,21 +703,11 @@ function drawItemIcon(ctx: SceneContext, it: Item, x: number, y: number, s: numb
     r.circle(x, y, s * 0.8, col);
     g.fillStyle = grad; g.beginPath(); g.arc(x, y, s * 0.8, 0, TAU); g.fill();
   } else if (it.slot === 'weapon') {
-    // ружьё в профиль: приклад, ствольная коробка, ствол(ы)
-    g.fillStyle = '#6b4a30';
-    g.beginPath(); g.moveTo(x - s * 1.2, y + s * 0.1); g.lineTo(x - s * 0.4, y - s * 0.15); g.lineTo(x - s * 0.4, y + s * 0.25); g.lineTo(x - s * 1.2, y + s * 0.6); g.fill();
-    g.fillStyle = '#2a2f40';
-    g.fillRect(x - s * 0.4, y - s * 0.2, s * 0.7, s * 0.42);
-    g.fillStyle = col;
-    const barrels = it.id === 'gun_double' ? 2 : 1;
-    for (let b = 0; b < barrels; b++) g.fillRect(x + s * 0.3, y - s * 0.2 + b * s * 0.2, it.id === 'gun_rifle' ? s * 1.15 : s * 0.9, s * 0.15);
-    if (it.id === 'gun_smg') g.fillRect(x - s * 0.05, y + s * 0.2, s * 0.22, s * 0.5);
-    if (it.id === 'gun_mini') {
-      // связка стволов и короб с лентой
-      for (let b = -1; b <= 1; b++) g.fillRect(x + s * 0.3, y - s * 0.06 + b * s * 0.16, s * 1.0, s * 0.1);
-      g.fillRect(x + s * 1.2, y - s * 0.26, s * 0.12, s * 0.5);
-      g.fillStyle = '#3a4468'; g.fillRect(x - s * 0.3, y + s * 0.2, s * 0.5, s * 0.45);
-    }
+    // тот же рисунок, что и в игре, только мельче
+    const k = (s * 4.2) / 150;
+    g.save(); g.translate(x - s * 1.0, y - s * 0.05); g.scale(k, k);
+    drawGun(g, it.id, 0.4, false);
+    g.restore();
   } else {
     r.circle(x, y, s * 1.15, 'rgba(8,12,28,0.7)');
     r.ring(x, y, s * 1.15, col, 2);

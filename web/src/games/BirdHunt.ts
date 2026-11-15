@@ -1,3 +1,4 @@
+import { drawGun, gunLen } from '../core/GunArt';
 import { Scene, SceneContext, owns } from '../core/Engine';
 import { equipped } from '../core/Shop';
 import { drawIcon, IconId } from '../core/Icons';
@@ -38,6 +39,14 @@ interface Mods {
   secondWind: boolean;
   /** Какое оружие в руках: от него зависят вид, звук и рисунок патронов. */
   weapon: string;
+  /** Урон по дальней цели (доля от полного): у дробовика падает сильнее всех. */
+  farDmg: number;
+  /** Насколько мимо прицела ещё полный урон и как быстро он спадает дальше. */
+  aimTol: number; aimRange: number;
+  /** Увод ствола за выстрел при стрельбе очередью и его потолок. */
+  bloom: number; bloomMax: number;
+  /** Сила отдачи: подброс прицела. */
+  kick: number;
   /** Оружие бьёт пулями, а не дробью: один снаряд, яркий трассер. */
   bullet: boolean;
 }
@@ -60,7 +69,8 @@ const UPGRADES: Upgrade[] = [
   { id: 'pellets', title: 'Картечь +2', symbol: 'pellets', tier: 0, max: 4, apply: (m) => { m.pellets += 2; } },
   { id: 'mag', title: 'Магазин +2', symbol: 'mag', tier: 0, max: 3, apply: (m) => { m.mag += 2; } },
   { id: 'reload', title: 'Быстрая зарядка', symbol: 'reload', tier: 0, max: 3, apply: (m) => { m.reload *= 0.78; } },
-  { id: 'choke', title: 'Кучность', symbol: 'choke', tier: 0, max: 2, apply: (m) => { m.spread *= 0.7; } },
+  { id: 'choke', title: 'Кучность', symbol: 'choke', tier: 0, max: 2, apply: (m) => { m.spread *= 0.7; m.bloomMax *= 0.6; m.aimRange *= 1.3; } },
+  { id: 'range', title: 'Дальнобойность', symbol: 'pierce', tier: 1, max: 2, apply: (m) => { m.farDmg = Math.min(1, m.farDmg + (1 - m.farDmg) * 0.5); } },
   { id: 'time', title: '+10 секунд', symbol: 'time', tier: 0, max: 99, apply: (_m, g) => { g.addTime(10); } },
   // необычные
   { id: 'rate', title: 'Скорострельность', symbol: 'rate', tier: 1, max: 3, apply: (m) => { m.rate *= 0.8; } },
@@ -73,7 +83,7 @@ const UPGRADES: Upgrade[] = [
   // эпические
   { id: 'explosive', title: 'Разрывная дробь', symbol: 'explosive', tier: 3, max: 1, apply: (m) => { m.explosive = true; } },
   { id: 'auto', title: 'Автомат', symbol: 'auto', tier: 3, max: 1, apply: (m) => { m.auto = true; m.mag += 4; m.rate = Math.min(m.rate, 0.16); } },
-  { id: 'dmg', title: 'Тяжёлый заряд: урон +1', symbol: 'dmg', tier: 3, max: 2, apply: (m) => { m.dmg += 1; } },
+  { id: 'dmg', title: 'Тяжёлый заряд: урон +50%', symbol: 'dmg', tier: 3, max: 2, apply: (m) => { m.dmg *= 1.5; } },
   // легендарные
   { id: 'double', title: 'Очки ×2', symbol: 'double', tier: 4, max: 1, apply: (m) => { m.scoreMul *= 2; } },
   { id: 'wind', title: 'Второе дыхание: +30 с', symbol: 'wind', tier: 4, max: 1, apply: (m) => { m.secondWind = true; } },
@@ -142,6 +152,10 @@ export class BirdHunt implements Scene {
   private jamT = 0;
   /** Раскрутка стволов минигана. */
   private spin = 0;
+  /** Раскрутка минигана 0..1: стреляет только раскрученным. */
+  private spinUp = 0;
+  /** Увод ствола от очереди. */
+  private heat = 0;
   private grain = 0;       // сколько зерна унесли за раунд
   private upgradesDue = 0;
   private rareDue = 0;
@@ -149,13 +163,29 @@ export class BirdHunt implements Scene {
 
   /** Стартовые параметры зависят от оружия, надетого в магазине. */
   private static baseMods(weapon = ''): Mods {
-    const m: Mods = { pellets: 8, spread: 0.06, reload: 0.9, mag: 6, pierce: 0, auto: false,
-      explosive: false, scoreMul: 1, slow: 1, dmg: 1, through: false,
-      rate: 0.45, crit: 0, coinBonus: 0, hitPad: 0, secondWind: false, weapon, bullet: false };
-    if (weapon === 'gun_double') { m.pellets = 16; m.spread = 0.1; m.mag = 2; m.reload = 0.7; m.rate = 0.55; }
-    else if (weapon === 'gun_rifle') { m.pellets = 1; m.spread = 0; m.mag = 5; m.reload = 0.8; m.dmg = 4; m.pierce = 2; m.through = true; m.rate = 0.6; m.bullet = true; }
-    else if (weapon === 'gun_smg') { m.pellets = 1; m.spread = 0.03; m.mag = 18; m.reload = 1.2; m.auto = true; m.rate = 0.13; m.bullet = true; m.dmg = 1; }
-    else if (weapon === 'gun_mini') { m.pellets = 1; m.spread = 0.05; m.mag = 60; m.reload = 2.4; m.auto = true; m.rate = 0.055; m.bullet = true; m.dmg = 0.6; }
+    // Пистолет — стартовое оружие: точный и быстро заряжается, но слабый.
+    const m: Mods = { pellets: 1, spread: 0.012, reload: 0.9, mag: 7, pierce: 0, auto: false,
+      explosive: false, scoreMul: 1, slow: 1, dmg: 1, through: true,
+      rate: 0.38, crit: 0, coinBonus: 0, hitPad: 0, secondWind: false, weapon, bullet: true,
+      farDmg: 0.6, aimTol: 30, aimRange: 150, bloom: 0, bloomMax: 0, kick: 12 };
+    if (weapon === 'gun_double') {
+      // + залп накрывает стаю и рвёт вблизи; − всего два патрона, вдали почти
+      //   не бьёт, и целиться надо точно: в стороне от прицела урон тает.
+      Object.assign(m, { pellets: 9, spread: 0.085, mag: 2, reload: 1.1, rate: 0.3, dmg: 1, pierce: 2,
+        through: false, bullet: false, farDmg: 0.2, aimTol: 12, aimRange: 70, kick: 30 });
+    } else if (weapon === 'gun_rifle') {
+      // + убойная пуля на любую дальность, шьёт троих, криты; − медленная, сильная отдача.
+      Object.assign(m, { spread: 0, mag: 4, reload: 1.3, rate: 0.7, dmg: 8, pierce: 2, crit: 0.2,
+        farDmg: 1, kick: 34 });
+    } else if (weapon === 'gun_smg') {
+      // + очередь и большой магазин; − ствол уводит, вдали слабее.
+      Object.assign(m, { spread: 0.02, mag: 24, reload: 1.3, rate: 0.11, dmg: 1.6, auto: true,
+        farDmg: 0.65, bloom: 0.012, bloomMax: 0.07, kick: 5 });
+    } else if (weapon === 'gun_mini') {
+      // + шквал, лента на 120, пуля шьёт двоих; − раскрутка, разброс, долгая зарядка.
+      Object.assign(m, { spread: 0.04, mag: 120, reload: 2.6, rate: 0.045, dmg: 1.5, pierce: 1, auto: true,
+        farDmg: 0.75, bloom: 0.004, bloomMax: 0.035, kick: 3 });
+    }
     return m;
   }
   addTime(sec: number) { this.timeLeft = Math.min(this.timeLeft + sec, 90); }
@@ -281,6 +311,10 @@ export class BirdHunt implements Scene {
     if (this.mods.auto) this.taken.auto = 1;
     // Пулевому оружию «картечь» и «крупная дробь» ни к чему.
     if (this.mods.bullet) { this.taken.pellets = 99; this.taken.bigshot = 99; }
+    // Улучшения, которые этому оружию ничего не дают, не предлагаем вовсе.
+    if (this.mods.spread < 0.02 && this.mods.bloom === 0) this.taken.choke = 99;
+    if (this.mods.farDmg >= 1) this.taken.range = 99;
+    this.heat = 0; this.spinUp = 0;
     this.poops.length = 0; this.jamT = 0; this.bossKind = 0; this.screamT = 0; this.abilT = 5; this.screamHits = 0; this.spin = 0;
     this.maxAmmo = this.mods.mag;
     this.intermission = 0; this.choosing = null; this.fireCd = 0; this.usedWind = false;
@@ -429,7 +463,7 @@ export class BirdHunt implements Scene {
     if (this.wantShot) {
       this.wantShot = false;
       // Темп стрельбы задаёт оружие: частые клики раньше срока не стреляют.
-      if (this.reloading <= 0 && this.fireCd <= 0 && this.jamT <= 0) {
+      if (this.reloading <= 0 && this.fireCd <= 0 && this.jamT <= 0 && (this.mods.weapon !== 'gun_mini' || this.spinUp >= 1)) {
         if (this.ammo > 0) this.fire(ctx);
         else this.startReload(ctx);
       }
@@ -510,7 +544,9 @@ export class BirdHunt implements Scene {
     }
     compact(this.poops, (pp) => pp.alive);
     this.jamT = Math.max(0, this.jamT - dt);
-    this.spin += dt * (this.mods.weapon === 'gun_mini' && pen.button ? 30 : 4);
+    this.spinUp = clamp(this.spinUp + (pen.button && this.reloading <= 0 ? dt / 0.5 : -dt / 0.6), 0, 1);
+    this.spin += dt * (this.mods.weapon === 'gun_mini' ? 2 + this.spinUp * 30 : 0);
+    this.heat = Math.max(0, this.heat - dt * 0.12);
     compact(this.pellets, (p) => p.life > 0 && p.y > -60 && p.x > -60 && p.x < ctx.w + 60);
 
     // --- волны ------------------------------------------------------------------
@@ -615,12 +651,12 @@ export class BirdHunt implements Scene {
     const len = Math.hypot(dx, dy) || 1;
     dx /= len; dy /= len;
     // Дробь вылетает из дульного среза — так читается перспектива.
-    const ox = pivot.x + dx * 150, oy = pivot.y + dy * 150;
+    const ox = pivot.x + dx * gunLen(this.mods.weapon) * 1.9, oy = pivot.y + dy * gunLen(this.mods.weapon) * 1.9;
     this.fireCd = this.mods.rate;
     const shot: Shot = { birds: [] };
     for (let i = 0; i < this.mods.pellets; i++) {
       // Разлёт: центральная дробина точная, остальные по гауссоподобному конусу.
-      const spread = (this.rng() + this.rng() - 1) * this.mods.spread * (i === 0 ? 0 : 1);
+      const spread = (this.rng() + this.rng() - 1) * (this.mods.spread * (i === 0 && !this.mods.bullet ? 0 : 1) + this.heat);
       const ca = Math.cos(spread), sa = Math.sin(spread);
       const rx = dx * ca - dy * sa, ry = dx * sa + dy * ca;
       this.pellets.push({
@@ -632,7 +668,8 @@ export class BirdHunt implements Scene {
     }
     // Отдача подбрасывает прицел — стрелять очередями невыгодно.
     const light = this.mods.bullet && this.mods.auto;
-    this.kick = light ? -5 : this.mods.auto ? -10 : -26;
+    this.heat = Math.min(this.mods.bloomMax, this.heat + this.mods.bloom);
+    this.kick = -this.mods.kick;
     this.muzzle = light ? 0.5 : 1;
     this.recoil = light ? 0.35 : 1;
     ctx.r.addShake(light ? 1.5 : 5);
@@ -652,7 +689,9 @@ export class BirdHunt implements Scene {
     // Чем дальше птица от прицела, тем слабее по ней попадание: шальная
     // дробина на краю конуса не должна валить так же, как выстрел в упор.
     const off = Math.max(0, Math.hypot(b.x - this.aim.x, b.y - this.aim.y) - b.r);
-    const falloff = chained ? 1 : clamp(1 - (off - 30) / 150, 0.2, 1);
+    // И чем дальше птица от стрелка, тем слабее: у каждого оружия своя дальность.
+    const far = clamp((Math.hypot(b.x - ctx.w / 2, b.y - ctx.h) / ctx.h - 0.45) / 0.6, 0, 1);
+    const falloff = chained ? 1 : clamp(1 - (off - this.mods.aimTol) / this.mods.aimRange, 0.2, 1) * lerp(1, this.mods.farDmg, far);
     if (b.kind === 4 && this.screamT > 0) this.screamHits++;
     // кровь от попадания
     for (let i = 0; i < 4; i++) {
@@ -957,55 +996,17 @@ export class BirdHunt implements Scene {
     g.rotate(ang);
     g.translate(-this.recoil * 10, 0);
     g.scale(1.9, 1.9);
-    {
-      // у каждого оружия свой силуэт
-      const wpn = this.mods.weapon;
-      g.fillStyle = '#3b2a1c';
-      g.beginPath(); g.moveTo(-30, -11); g.lineTo(34, -7); g.lineTo(34, 7); g.lineTo(-30, 11); g.fill();
-      g.fillStyle = '#20232b';
-      if (wpn === 'gun_rifle') {
-        // винтовка: один длинный ствол и прицел сверху
-        g.fillRect(26, -2.6, 74, 5.2);
-        g.fillStyle = '#5a6070'; g.fillRect(26, -2.6, 74, 1.4);
-        g.fillStyle = '#14161c'; g.fillRect(30, -10, 26, 6);
-        g.fillStyle = '#7fb6ff'; g.fillRect(54, -9, 3, 4);
-      } else if (wpn === 'gun_smg') {
-        // автомат: короткий ствол, кожух и магазин вбок
-        g.fillRect(26, -5, 30, 10);
-        g.fillRect(56, -2.2, 22, 4.4);
-        g.fillStyle = '#3a4468'; g.fillRect(34, 5, 9, 18);
-      } else if (wpn === 'gun_mini') {
-        // миниган: блок вращающихся стволов и короб с лентой
-        g.fillRect(22, -9, 16, 18);
-        for (let i = 0; i < 5; i++) {
-          const o = Math.sin(this.spin + (i / 5) * TAU) * 6.5;
-          g.fillStyle = i % 2 ? '#2c303c' : '#454b5c';
-          g.fillRect(38, o - 1.6, 44, 3.2);
-        }
-        g.fillStyle = '#14161c'; g.fillRect(80, -8, 4, 16);
-        g.fillStyle = '#6a5a2a'; g.fillRect(8, 8, 18, 14);
-      } else if (wpn === 'gun_double') {
-        // двустволка: два толстых ствола бок о бок
-        g.fillRect(26, -7.5, 50, 6.5); g.fillRect(26, 1, 50, 6.5);
-        g.fillStyle = '#5a6070'; g.fillRect(26, -7.5, 50, 1.6); g.fillRect(26, 1, 50, 1.6);
-      } else {
-        // помповый дробовик: ствол и цевьё под ним
-        g.fillRect(26, -5, 54, 4.2);
-        g.fillRect(26, 0.8, 54, 4.2);
-        g.fillStyle = '#5a6070'; g.fillRect(26, -5, 54, 1.2);
-        g.fillStyle = '#4a3422'; g.fillRect(40, 1, 20, 6);
-      }
-      if (this.jamT > 0) {
-        // помёт на стволе
-        g.fillStyle = '#8a6a3a';
-        g.beginPath(); g.ellipse(52, -2, 16, 9, 0, 0, TAU); g.fill();
-        g.fillStyle = '#e8e0c8';
-        g.beginPath(); g.ellipse(48, -4, 6, 4, 0, 0, TAU); g.fill();
-      }
+    drawGun(g, this.mods.weapon, this.spin, true);
+    if (this.jamT > 0) {
+      // помёт на стволе
+      g.fillStyle = '#8a6a3a';
+      g.beginPath(); g.ellipse(52, -2, 16, 9, 0, 0, TAU); g.fill();
+      g.fillStyle = '#e8e0c8';
+      g.beginPath(); g.ellipse(48, -4, 6, 4, 0, 0, TAU); g.fill();
     }
     g.restore();
     if (this.muzzle > 0.02) {
-      r.glow(pivot.x + Math.cos(ang) * 158, pivot.y + Math.sin(ang) * 158, 40 + this.muzzle * 70, '#ffdc96', this.muzzle);
+      r.glow(pivot.x + Math.cos(ang) * (gunLen(this.mods.weapon) * 1.9 + 8), pivot.y + Math.sin(ang) * (gunLen(this.mods.weapon) * 1.9 + 8), 40 + this.muzzle * 70, '#ffdc96', this.muzzle);
     }
 
     r.drawPopups();
