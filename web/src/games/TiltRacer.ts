@@ -285,7 +285,7 @@ export class TiltRacer implements Scene {
     const northI = straightest(Math.floor(n * 0.75));
 
     this.feats = [];
-    this.feats.push({ kind: 'jump', i: southI, len: 16 });
+    this.feats.push({ kind: 'jump', i: southI, len: 21 });
     this.feats.push({ kind: 'bridge', i: northI, len: 12 });
     this.feats.push({ kind: 'cross', i: crossI, len: 2 });
 
@@ -305,9 +305,9 @@ export class TiltRacer implements Scene {
         { x: qN.x, y: qN.y, w: 76 },
         { x: qN.x + ndx * 500, y: qN.y + ndy * 500, w: 74 },
         { x: (qN.x + qS.x) * 0.5 + 70, y: (qN.y + qS.y) * 0.5, w: 70 },
-        { x: qS.x - sdx * 500, y: qS.y - sdy * 500, w: 78 },
-        { x: qS.x, y: qS.y, w: 96 },
-        { x: qS.x + sdx * 550, y: qS.y + sdy * 550, w: 90 },
+        { x: qS.x - sdx * 500, y: qS.y - sdy * 500, w: 84 },
+        { x: qS.x, y: qS.y, w: 108 },
+        { x: qS.x + sdx * 550, y: qS.y + sdy * 550, w: 96 },
         { x: qS.x + sdx * 2200, y: 4200, w: 88 },
       ];
 
@@ -457,9 +457,9 @@ export class TiltRacer implements Scene {
       }
 
       // ЗОНА 3: НАБЕРЕЖНАЯ И РАЗВЕДЁННЫЙ МОСТ (southI - 35 .. southI + 35)
-      if (Math.abs(this.rel(i, southI)) < 35) {
-        if (Math.abs(this.rel(i, southI)) > 20) {
-          if (i === southI - 22) {
+      if (Math.abs(this.rel(i, southI)) < 38) {
+        if (Math.abs(this.rel(i, southI)) > 24) {
+          if (i === southI - 26) {
             const off = -(t.width + TiltRacer.FENCE + 55);
             this.decor.push({ x: t.x + t.nx * off, y: t.y + t.ny * off, a: tangA, kind: 17, s: 1.0 });
           }
@@ -1732,8 +1732,8 @@ export class TiltRacer implements Scene {
       }
       if (f.kind === 'jump') {
         // РАЗВЕДЁННЫЙ МОСТ С МАССИВНЫМИ БЫКАМИ, СТАЛЬНЫМИ ФЕРМАМИ И ПОДНЯТЫМИ СТВОРКАМИ
-        const bankDist = f.len * 9.8; // Расстояние до берегов канала (~156 px)
-        const leafLen = 65;           // Длина поднятой створки (~65 px)
+        const bankDist = f.len * 9.8; // Расстояние до берегов канала (~206 px)
+        const leafLen = 130;          // Длина поднятой створки (~130 px — увеличена в 2 раза)
         const ext = q.width + 4;
         const fwd = this.vx * Math.cos(this.heading) + this.vy * Math.sin(this.heading);
         const ok = fwd >= TiltRacer.JUMP_SPEED;
@@ -1787,7 +1787,7 @@ export class TiltRacer implements Scene {
           r.circle(navX - q.nx * ext, navY - q.ny * ext, 4, '#ff3333');
         }
 
-        // 2. Длинные поднятые створки разведённого моста (трамплины над рекой)
+        // 2. Длинные поднятые створки разведённого моста (трамплины над рекой — удлинены в 2 раза)
         for (const dir of [-1, 1]) {
           // Основание створки — на набережной (быке)
           const baseX = q.x + tx * bankDist * dir, baseY = q.y + ty * bankDist * dir;
@@ -1796,11 +1796,33 @@ export class TiltRacer implements Scene {
 
           // Мощная стальная ферма поднятой створки по бокам
           g.strokeStyle = '#1e2530';
-          g.lineWidth = 15;
+          g.lineWidth = 16;
           for (const side of [-1, 1]) {
             g.beginPath();
             g.moveTo(baseX + q.nx * (ext - 1) * side, baseY + q.ny * (ext - 1) * side);
             g.lineTo(tipX + q.nx * (ext - 1) * side, tipY + q.ny * (ext - 1) * side);
+            g.stroke();
+          }
+
+          // Ажурные диагональные раскосы фермы по бокам
+          g.strokeStyle = '#3e4959';
+          g.lineWidth = 2.5;
+          for (const side of [-1, 1]) {
+            g.beginPath();
+            const segs = 6;
+            for (let s = 0; s < segs; s++) {
+              const u0 = s / segs, u1 = (s + 1) / segs;
+              const x0 = lerp(baseX, tipX, u0) + q.nx * (ext - 1) * side;
+              const y0 = lerp(baseY, tipY, u0) + q.ny * (ext - 1) * side;
+              const x1 = lerp(baseX, tipX, u1) + q.nx * (ext - 1) * side;
+              const y1 = lerp(baseY, tipY, u1) + q.ny * (ext - 1) * side;
+              g.moveTo(x0, y0);
+              g.lineTo(x1, y1);
+              if (s % 2 === 0) {
+                g.moveTo(x0, y0);
+                g.lineTo(x1 + q.nx * 6 * side, y1 + q.ny * 6 * side);
+              }
+            }
             g.stroke();
           }
 
@@ -1818,7 +1840,7 @@ export class TiltRacer implements Scene {
           g.strokeStyle = '#3d4756';
           g.lineWidth = 2.5;
           g.beginPath();
-          for (let step = 14; step < leafLen - 10; step += 14) {
+          for (let step = 14; step < leafLen - 10; step += 15) {
             const bx = baseX - tx * step * dir, by = baseY - ty * step * dir;
             g.moveTo(bx + q.nx * (ext - 3), by + q.ny * (ext - 3));
             g.lineTo(bx - q.nx * (ext - 3), by - q.ny * (ext - 3));
@@ -1843,21 +1865,23 @@ export class TiltRacer implements Scene {
             g.beginPath();
             g.moveTo(tipX + q.nx * u0, tipY + q.ny * u0);
             g.lineTo(tipX + q.nx * u1, tipY + q.ny * u1);
-            g.lineTo(tipX + q.nx * u1 + tx * 11 * dir, tipY + q.ny * u1 + ty * 11 * dir);
-            g.lineTo(tipX + q.nx * u0 + tx * 11 * dir, tipY + q.ny * u0 + ty * 11 * dir);
+            g.lineTo(tipX + q.nx * u1 + tx * 12 * dir, tipY + q.ny * u1 + ty * 12 * dir);
+            g.lineTo(tipX + q.nx * u0 + tx * 12 * dir, tipY + q.ny * u0 + ty * 12 * dir);
             g.closePath();
             g.fill();
           }
 
-          // Мощные золотистые гидроцилиндры подъема пролёта
+          // Мощные золотистые гидроцилиндры подъема пролёта (крепятся к силовой балке створки)
+          const attachDist = 52; // Точка крепления гидроцилиндров на створке
+          const attX = baseX - tx * attachDist * dir, attY = baseY - ty * attachDist * dir;
           for (const side of [-1, 1]) {
-            const hx0 = baseX + q.nx * (ext + 5) * side - tx * 10 * dir, hy0 = baseY + q.ny * (ext + 5) * side - ty * 10 * dir;
-            const hx1 = tipX + q.nx * (ext - 2) * side + tx * 16 * dir, hy1 = tipY + q.ny * (ext - 2) * side + ty * 16 * dir;
-            g.strokeStyle = '#c8963e';
-            g.lineWidth = 6;
+            const hx0 = baseX + q.nx * (ext + 6) * side - tx * 12 * dir, hy0 = baseY + q.ny * (ext + 6) * side - ty * 12 * dir;
+            const hx1 = attX + q.nx * (ext - 2) * side, hy1 = attY + q.ny * (ext - 2) * side;
+            g.strokeStyle = '#9e7328';
+            g.lineWidth = 7.5;
             g.beginPath(); g.moveTo(hx0, hy0); g.lineTo(hx1, hy1); g.stroke();
             g.strokeStyle = '#f1c40f';
-            g.lineWidth = 2.5;
+            g.lineWidth = 3.2;
             g.beginPath(); g.moveTo(hx0, hy0); g.lineTo(hx1, hy1); g.stroke();
           }
 
@@ -1865,7 +1889,7 @@ export class TiltRacer implements Scene {
           for (const side of [-1, 1]) {
             const lx = tipX + q.nx * (ext - 1) * side, ly = tipY + q.ny * (ext - 1) * side;
             r.circle(lx, ly, 3.5, '#7dffb0');
-            r.glow(lx, ly, 12, '#7dffb0', 0.7);
+            r.glow(lx, ly, 14, '#7dffb0', 0.75);
           }
         }
 
