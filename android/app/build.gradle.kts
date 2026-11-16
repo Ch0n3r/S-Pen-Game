@@ -14,8 +14,8 @@ android {
         // S Pen Remote SDK требует Android 10+ (Note10 и новее)
         minSdk = 29
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.9.6"
+        versionCode = 11
+        versionName = "0.9.7"
     }
 
     // Подпись для RuStore и Google Play:
