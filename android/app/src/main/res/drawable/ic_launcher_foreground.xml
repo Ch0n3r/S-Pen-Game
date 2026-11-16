@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- S Pen по диагонали ведёт светящийся росчерк. Исходник — store/icon.svg. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- росчерк -->
+    <path android:pathData="M76,68 C68,85 45,89 35,77"
+        android:strokeColor="#475AD2FF" android:strokeWidth="10" android:strokeLineCap="round" />
+    <path android:pathData="M76,68 C68,85 45,89 35,77"
+        android:strokeColor="#FF7FE0FF" android:strokeWidth="4.4" android:strokeLineCap="round" />
+    <path android:pathData="M35,77 m-6.5,0 a6.5,6.5 0 1 0 13,0 a6.5,6.5 0 1 0 -13,0" android:fillColor="#595AD2FF" />
+    <!-- перо -->
+    <group android:translateX="35" android:translateY="77" android:rotation="40">
+        <path android:pathData="M-2.2,-61.5 L2.2,-61.5 L2.2,-58.5 L-2.2,-58.5 Z" android:fillColor="#FF9AA6CA" />
+        <path android:pathData="M-3.5,-13 L-3.5,-55.5 A3.5,3.5 0 0 1 3.5,-55.5 L3.5,-13 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="-3.5" android:startY="0" android:endX="3.5" android:endY="0">
+                    <item android:offset="0" android:color="#FFB8C4E4" />
+                    <item android:offset="0.38" android:color="#FFFFFFFF" />
+                    <item android:offset="1" android:color="#FF8794BC" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M3.5,-56.5 L5,-56.5 L5,-40 L3.5,-42 Z" android:fillColor="#FF7C89B0" />
+        <path android:pathData="M-2.3,-53 L-1.2,-53 L-1.2,-15 L-2.3,-15 Z" android:fillColor="#BFFFFFFF" />
+        <path android:pathData="M-1.7,-34 A1,1 0 0 1 -0.7,-35 L0.7,-35 A1,1 0 0 1 1.7,-34 L1.7,-24 A1,1 0 0 1 0.7,-23 L-0.7,-23 A1,1 0 0 1 -1.7,-24 Z" android:fillColor="#FF3FC3F7" />
+        <path android:pathData="M-3.5,-13 L3.5,-13 L1.3,-3 L-1.3,-3 Z" android:fillColor="#FF59648C" />
+        <path android:pathData="M-1.3,-3 L1.3,-3 L0,0.6 Z" android:fillColor="#FFF2FBFF" />
+    </group>
+    <!-- машинка из Tilt Racer -->
+    <group android:translateX="26" android:translateY="38" android:rotation="-28">
+        <path android:pathData="M-7,-6.6 h4 v2 h-4 Z M3,-6.6 h4 v2 h-4 Z M-7,4.6 h4 v2 h-4 Z M3,4.6 h4 v2 h-4 Z" android:fillColor="#FF0E1024" />
+        <path android:pathData="M-7,-5 L7,-5 A2.5,2.5 0 0 1 9.5,-2.5 L9.5,2.5 A2.5,2.5 0 0 1 7,5 L-7,5 A2.5,2.5 0 0 1 -9.5,2.5 L-9.5,-2.5 A2.5,2.5 0 0 1 -7,-5 Z" android:fillColor="#FFF04E4E" />
+        <path android:pathData="M-9.5,-0.8 h19 v1.6 h-19 Z" android:fillColor="#D9FFFFFF" />
+        <path android:pathData="M-2,-3.8 h5.5 v7.6 h-5.5 Z" android:fillColor="#FF16203C" />
+        <path android:pathData="M8.3,-4 h1.2 v2.2 h-1.2 Z M8.3,1.8 h1.2 v2.2 h-1.2 Z" android:fillColor="#FFFFF3C0" />
+    </group>
+    <!-- посадочный модуль из Moon Courier -->
+    <group android:translateX="82" android:translateY="49" android:rotation="14">
+        <path android:pathData="M-3,6 L0,13 L3,6 Z" android:fillColor="#FFFFB347" />
+        <path android:pathData="M-4.5,3 L-8.5,9 M4.5,3 L8.5,9 M-10.5,9 L-6.5,9 M10.5,9 L6.5,9"
+            android:strokeColor="#FFC9D6FF" android:strokeWidth="1.4" android:strokeLineCap="round" />
+        <path android:pathData="M-3.5,-7.5 L3.5,-7.5 A3,3 0 0 1 6.5,-4.5 L6.5,2 A3,3 0 0 1 3.5,5 L-3.5,5 A3,3 0 0 1 -6.5,2 L-6.5,-4.5 A3,3 0 0 1 -3.5,-7.5 Z" android:fillColor="#FFE6ECFF" />
+        <path android:pathData="M0,-1.5 m-3,0 a3,3 0 1 0 6,0 a3,3 0 1 0 -6,0" android:fillColor="#FF1B2A55" />
+        <path android:pathData="M-2.4,-11 h4.8 v3.5 h-4.8 Z" android:fillColor="#FFFFB347" />
+    </group>
+    <!-- искры -->
+    <path android:pathData="M57,16 Q57,21.5 62.5,21.5 Q57,21.5 57,27 Q57,21.5 51.5,21.5 Q57,21.5 57,16 Z" android:fillColor="#FFFFD166" />
+    <path android:pathData="M21,60 Q21,64 25,64 Q21,64 21,68 Q21,64 17,64 Q21,64 21,60 Z" android:fillColor="#FFFFD166" />
+    <path android:pathData="M86,72 Q86,75.5 89.5,75.5 Q86,75.5 86,79 Q86,75.5 82.5,75.5 Q86,75.5 86,72 Z" android:fillColor="#FF7FE0FF" />
+</vector>

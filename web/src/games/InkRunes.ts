@@ -1,42 +1,131 @@
-import { Scene, SceneContext } from '../core/Engine';
+import { Scene, SceneContext, owns } from '../core/Engine';
 import { Shell } from '../core/Shell';
-import { buildRuneTemplates, GestureRecognizer, Pt } from '../core/GestureRecognizer';
-import { clamp, makeRng, TAU } from '../core/math';
+import { buildRuneRecognizer, buildRuneTemplates, Pt } from '../core/GestureRecognizer';
+import { PointerCursor } from '../input/PointerCursor';
+import { clamp, compact, makeRng, TAU } from '../core/math';
 
+type FoeType = 'imp' | 'knight' | 'bat' | 'golem' | 'frost' | 'shaman' | 'boss';
+
+/** Стихия урона. У каждого врага своя слабость и своя неуязвимость. */
+type Elem = 'fire' | 'ice' | 'elec' | 'air' | 'steam';
+const ELEM: Record<Elem, { name: string; color: string; symbol: string }> = {
+  fire:  { name: 'огонь',  color: '#ff8a4a', symbol: '▲' },
+  ice:   { name: 'лёд',    color: '#8fe0ff', symbol: '✱' },
+  elec:  { name: 'молния', color: '#d8c8ff', symbol: 'ϟ' },
+  air:   { name: 'вихрь',  color: '#b388ff', symbol: '◎' },
+  steam: { name: 'пар',    color: '#f2f6ff', symbol: '≋' },
+};
 interface Foe {
   x: number; y: number; r: number; hp: number; maxHp: number;
-  speed: number; type: 'grunt' | 'armor' | 'swarm' | 'flyer';
-  frozen: number; burn: number; alive: boolean;
+  speed: number; type: FoeType;
+  frozen: number; burn: number; alive: boolean; wob: number; hurt: number;
+  /** Метка «уже задет этим заклинанием» — для цепной молнии. */
+  mark: number;
+  /** Номер точки маршрута, к которой идёт пеший враг; -1 — летит напрямик. */
+  wp: number;
+  /** Таймеры босса: призыв и огненный шар. */
+  t1: number; t2: number;
+  /** Щит-оберег шамана и босса: пробивается только этой стихией. */
+  ward: Elem | null;
+  /** Оберег сбит: враг оглушён и уязвим, сек. */
+  stun: number;
+  /** Чтобы «иммунитет» и «×2» не сыпались каждый кадр. */
+  msgT: number;
 }
+interface Bolt { x: number; y: number; vx: number; vy: number; life: number; }
 
 type Rune = 'fire' | 'ice' | 'shield' | 'chain' | 'vortex';
+const RUNES: Rune[] = ['fire', 'ice', 'chain', 'vortex', 'shield'];
+
+const RUNE_INFO: Record<Rune, { name: string; color: string; cost: number; cd: number }> = {
+  fire:   { name: 'ОГОНЬ',   color: '#ff8a4a', cost: 20, cd: 0.4 },
+  ice:    { name: 'ЛЁД',     color: '#8fe0ff', cost: 18, cd: 0.8 },
+  chain:  { name: 'МОЛНИЯ',  color: '#c8b6ff', cost: 24, cd: 1.0 },
+  vortex: { name: 'ВОРОНКА', color: '#b388ff', cost: 34, cd: 5.0 },
+  shield: { name: 'ЩИТ',     color: '#7dd6ff', cost: 26, cd: 3.0 },
+};
 
 /**
- * INK RUNES — «пишем» заклинания наклоном пера в воздухе.
+ * Комбо: две разные руны подряд (в любом порядке, не дольше WINDOW секунд
+ * между ними) дают третье, бесплатное заклинание. Открываются по волнам.
+ */
+type ComboId = 'steam' | 'ring' | 'shatter' | 'storm' | 'wall' | 'tornado';
+interface Combo { id: ComboId; a: Rune; b: Rune; name: string; color: string; wave: number; }
+const COMBOS: Combo[] = [
+  { id: 'steam',   a: 'fire',   b: 'ice',    name: 'ПАРОВОЙ ВЗРЫВ',   color: '#e8f4ff', wave: 2 },
+  { id: 'ring',    a: 'fire',   b: 'shield', name: 'ОГНЕННОЕ КОЛЬЦО', color: '#ffb347', wave: 3 },
+  { id: 'shatter', a: 'ice',    b: 'chain',  name: 'ЛЕДЯНОЙ РАЗРЯД',  color: '#bfeaff', wave: 4 },
+  { id: 'storm',   a: 'fire',   b: 'chain',  name: 'ОГНЕННАЯ ГРОЗА',  color: '#ffd166', wave: 6 },
+  { id: 'wall',    a: 'ice',    b: 'shield', name: 'ЛЕДЯНАЯ СТЕНА',   color: '#9fdcff', wave: 7 },
+  { id: 'tornado', a: 'fire',   b: 'vortex', name: 'ОГНЕННЫЙ СМЕРЧ',  color: '#ff7a3c', wave: 8 },
+];
+const COMBO_WINDOW = 5;
+
+/** Локация: сменяется каждые пять волн, после босса. */
+const HALLS = [
+  { name: 'ПОДЗЕМЕЛЬЕ',    sky: ['#0a0718', '#171034', '#2a1640'], arch: '#0d0920', col: ['#1d1538', '#161030'], cap: ['#2a2050', '#201844'],
+    floor: ['#1a1236', '#1e153c', '#221842', '#261b48', '#2b1f50'], wall: '#3a2e62', wallTop: '#5a4a8c', torch: '#ff9a3c' },
+  { name: 'ЛЕДЯНОЙ ГРОТ',  sky: ['#04101c', '#0c2a40', '#1a4a66'], arch: '#06141f', col: ['#16384e', '#102c40'], cap: ['#22506c', '#1a4058'],
+    floor: ['#0e2a3c', '#123246', '#163a50', '#1a425a', '#1e4a64'], wall: '#2c6484', wallTop: '#7cc4e4', torch: '#8fe0ff' },
+  { name: 'ОГНЕННЫЙ ХРАМ', sky: ['#160604', '#3a100a', '#6a2410'], arch: '#120403', col: ['#3a140e', '#2c0e0a'], cap: ['#541e14', '#421810'],
+    floor: ['#2a0e0a', '#32120c', '#3a160e', '#421a10', '#4a1e12'], wall: '#6a2a1a', wallTop: '#c8603a', torch: '#ffd166' },
+] as const;
+
+/** Тройное комбо лечения: щит, лёд и воронка подряд в любом порядке. */
+const HEAL_RUNES: Rune[] = ['shield', 'ice', 'vortex'];
+const HEAL_WAVE = 4;
+const HEAL_WINDOW = 10;
+
+/**
+ * Бестиарий. weak — стихия, от которой урон вдвое; immune — та, что не берёт
+ * вовсе. Огненного беса бесполезно жечь, голема — бить током, а рыцаря в
+ * латах не утащить вихрем.
+ */
+const FOE: Record<FoeType, { r: number; pts: number; dmg: number; weak: Elem | null; immune: Elem | null }> = {
+  imp:    { r: 14, pts: 60,   dmg: 7,  weak: 'ice',   immune: 'fire' },
+  bat:    { r: 17, pts: 120,  dmg: 10, weak: 'air',   immune: null },
+  knight: { r: 20, pts: 140,  dmg: 12, weak: 'elec',  immune: 'air' },
+  golem:  { r: 28, pts: 260,  dmg: 22, weak: 'steam', immune: 'elec' },
+  frost:  { r: 16, pts: 150,  dmg: 12, weak: 'fire',  immune: 'ice' },
+  shaman: { r: 24, pts: 700,  dmg: 30, weak: null,    immune: null },
+  boss:   { r: 44, pts: 2000, dmg: 60, weak: null,    immune: null },
+};
+
+/** Короткоживущий рисованный эффект заклинания. */
+interface Fx { kind: 'ring' | 'bolt'; x: number; y: number; t: number; life: number; radius: number; color: string; pts: number[]; }
+
+/**
+ * INK RUNES — «пишем» заклинания пером в воздухе.
  *
  * Управление:
- *   удерживай кнопку стилуса и наклоняй перо — курсор оставляет чернильный след
+ *   удерживай кнопку стилуса и веди перо — курсор оставляет чернильный след
  *   отпусти кнопку — след распознаётся как руна и кастуется заклинание
- *   без кнопки — курсор просто двигается (наводка для точечных заклинаний)
+ *   без кнопки — курсор просто двигается
  *
- * Здесь наклон интегрируется в ПОЗИЦИЮ курсора (не скорость): рисовать
- * инерционным курсором невозможно, $1 не разберёт такую кашу. Зато скорость
- * курсора завязана на модуль наклона нелинейно — мелкие детали руны выводятся
- * малым наклоном, крупные росчерки — большим.
+ * Заклинание бьёт туда, где руна НАРИСОВАНА (в центр росчерка), а не туда,
+ * где перо оказалось в конце: рисуй руну прямо поверх врагов.
  */
 export class InkRunes implements Scene {
   name = 'runes';
 
-  private rec = new GestureRecognizer();
+  private rec = buildRuneRecognizer();
+  /** Контуры рун для подсказки в HUD, приведённые к квадрату [-1;1]. */
+  private glyphs: Record<Rune, Pt[]>;
   private rng = makeRng(77);
 
-  private cx = 0; private cy = 0;
+  private cursor = new PointerCursor();
   private drawing = false;
   private stroke: Pt[] = [];
-  private lastSampleT = 0;
+  /** Последний росчерк догорает на экране — видно, что именно распозналось. */
+  private ghost: Pt[] = [];
+  private ghostT = 0;
+  private ghostColor = '#8fd6ff';
 
   private foes: Foe[] = [];
+  private bolts: Bolt[] = [];
+  private fx: Fx[] = [];
   private hp = 100;
+  private maxHp = 100;
   private mana = 100;
   private shield = 0;
   private score = 0;
@@ -44,45 +133,75 @@ export class InkRunes implements Scene {
   private waveDelay = 1.5;
   private over = false;
   private overTimer = 0;
+  private t = 0;
+  private kills = 0;
+  private stamp = 0;
 
-  private lastRune: { name: string; score: number; t: number } | null = null;
+  private message: { text: string; color: string; t: number } | null = null;
   private cooldowns: Record<Rune, number> = { fire: 0, ice: 0, shield: 0, chain: 0, vortex: 0 };
+  private vortexTimer = 0;
+  private vortexX = 0;
+  private vortexY = 0;
+  private vortexFire = false;
+  /** Огненное кольцо вокруг ядра, сек. */
+  private fireRing = 0;
+  /** Последняя руна — первая половина возможного комбо. */
+  private lastCast: { rune: Rune; t: number } | null = null;
+  private unlocked: ComboId[] = [];
+  private unlockFlash = 0;
+  /** Очередь врагов волны: они выходят группами, а не всей толпой сразу. */
+  private queue: { type: FoeType; x: number; at: number }[] = [];
+  private waveClock = 0;
+  /** Последние руны с отметкой времени — для тройного комбо лечения. */
+  private history: { rune: Rune; t: number }[] = [];
+  private healCd = 0;
 
   /** Во сколько ширин экрана превращается единичная дельта пера. */
   private static readonly CURSOR_GAIN = 1.0;
-  private static readonly SAMPLE_HZ = 60;
-  private static readonly MIN_SCORE = 0.74;     // ниже — «руна не распознана»
-  private static readonly COSTS: Record<Rune, number> = {
-    fire: 22, ice: 18, shield: 28, chain: 26, vortex: 35,
-  };
+  /** Ниже — «руна не распознана». Подобрано прогоном по зашумлённым росчеркам:
+   *  верные руны набирают 0.75–0.95. */
+  private static readonly MIN_SCORE = 0.72;
 
   private onEvent = (kind: string) => {
     if (this.over || this.ctxRef?.scene !== 'runes') return;
     if (this.shell.phase !== 'playing') return;
-    if (kind === 'button_down') this.beginStroke();
+    if (kind === 'button_down' && !this.drawing) this.beginStroke();
   };
   private bound = false;
-  private prevButton = false;
-  private shell = new Shell('runes', () => this.restart());
+  private shell = new Shell('runes', () => this.restart(), () => this.revive());
   private ctxRef: SceneContext | null = null;
+
+  constructor() {
+    const t = buildRuneTemplates();
+    const norm = (pts: Pt[]) => pts.map(p => ({ x: (p.x - 50) / 45, y: (p.y - 50) / 45 }));
+    this.glyphs = {
+      fire: norm(t.fire), ice: norm(t.ice), shield: norm(t.shield),
+      chain: norm(t.chain), vortex: norm(t.vortex),
+    };
+  }
 
   enter(ctx: SceneContext) {
     this.ctxRef = ctx;
     this.restart();
   }
 
+  suspend(ctx: SceneContext) { this.shell.pause(ctx); }
+
   private restart() {
     const ctx = this.ctxRef!;
     this.rng = makeRng((Date.now() & 0xffff) | 3);
-    const templates = buildRuneTemplates();
-    this.rec = new GestureRecognizer();
-    for (const [name, pts] of Object.entries(templates)) this.rec.addTemplate(name, pts);
 
-    this.cx = ctx.w / 2; this.cy = ctx.h / 2;
-    this.drawing = false; this.stroke = [];
-    this.foes = []; this.hp = 100; this.mana = 100; this.shield = 0;
-    this.score = 0; this.wave = 0; this.waveDelay = 1.5;
-    this.over = false; this.overTimer = 0; this.lastRune = null;
+    this.cursor.reset(ctx.w / 2, ctx.h * 0.4);
+    this.drawing = false; this.stroke.length = 0;
+    this.ghost.length = 0; this.ghostT = 0;
+    this.foes.length = 0; this.fx.length = 0; this.bolts.length = 0;
+    this.maxHp = owns(ctx.save, 'runes_core') ? 130 : 100;
+    this.hp = this.maxHp; this.mana = 100; this.shield = 0;
+    this.score = 0; this.wave = 0; this.waveDelay = 1.0; this.kills = 0;
+    this.over = false; this.overTimer = 0; this.message = null;
+    this.vortexTimer = 0; this.vortexFire = false; this.fireRing = 0;
+    this.lastCast = null; this.unlocked = []; this.unlockFlash = 0;
+    this.queue = []; this.waveClock = 0; this.history = []; this.healCd = 0;
     this.cooldowns = { fire: 0, ice: 0, shield: 0, chain: 0, vortex: 0 };
 
     if (!this.bound) { ctx.input.onEvent(this.onEvent); this.bound = true; }
@@ -91,128 +210,334 @@ export class InkRunes implements Scene {
     // при этом продолжает работать тряска.
     ctx.r.camX = ctx.w / 2; ctx.r.camY = ctx.h / 2;
     ctx.r.camZoom = 1; ctx.r.camRot = 0;
+    this.shell.score = () => this.score;
     this.shell.begin(ctx);
   }
 
+  private core(ctx: SceneContext) { return { x: ctx.w / 2, y: ctx.h - 62 }; }
+
+  private say(text: string, color: string, t = 1.3) { this.message = { text, color, t }; }
+
   private beginStroke() {
     this.drawing = true;
-    this.stroke = [{ x: this.cx, y: this.cy }];
-    this.lastSampleT = 0;
+    this.stroke.length = 0;
+    this.stroke.push({ x: this.cursor.x, y: this.cursor.y });
   }
 
   private endStroke(ctx: SceneContext) {
     this.drawing = false;
-    if (this.stroke.length < 12) { this.stroke = []; return; }
-
-    const match = this.rec.recognize(this.stroke);
+    const pts = this.stroke;
+    // Росчерк остаётся на экране ещё полсекунды.
+    this.ghost = pts.slice();
+    this.ghostT = 0.5;
+    this.ghostColor = '#8fd6ff';
     this.stroke = [];
-    if (!match) return;
 
-    this.lastRune = { name: match.name, score: match.score, t: 1.4 };
-    if (match.score < InkRunes.MIN_SCORE) {
+    let len = 0;
+    for (let i = 1; i < pts.length; i++) len += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+    // Короткий тычок — не руна, а случайное нажатие: молча игнорируем.
+    if (pts.length < 8 || len < 60) { this.ghostT = 0; return; }
+
+    const match = this.rec.recognize(pts);
+    if (!match || match.score < InkRunes.MIN_SCORE) {
+      this.ghostColor = '#ff7070';
+      this.say('руна не распознана', '#ff8080');
       ctx.audio.fail();
-      ctx.r.flash('#ff5a5a', 0.12);
       return;
     }
-    this.cast(ctx, match.name as Rune);
+    let cx = 0, cy = 0;
+    for (const p of pts) { cx += p.x; cy += p.y; }
+    this.cast(ctx, match.name as Rune, cx / pts.length, cy / pts.length);
   }
 
-  private cast(ctx: SceneContext, rune: Rune) {
-    const cost = InkRunes.COSTS[rune];
-    if (this.mana < cost || this.cooldowns[rune] > 0) {
+  private findCombo(a: Rune, b: Rune): Combo | null {
+    for (const c of COMBOS) {
+      if (!this.unlocked.includes(c.id)) continue;
+      if ((c.a === a && c.b === b) || (c.a === b && c.b === a)) return c;
+    }
+    return null;
+  }
+
+  private cast(ctx: SceneContext, rune: Rune, x: number, y: number) {
+    const info = RUNE_INFO[rune];
+    if (this.cooldowns[rune] > 0) {
+      this.say(`${info.name}: ещё заряжается`, '#ffd166');
+      ctx.audio.tick();
+      return;
+    }
+    if (this.mana < info.cost) {
+      this.say(`${info.name}: мало маны`, '#6b9cff');
       ctx.audio.fail();
       return;
     }
-    this.mana -= cost;
+    this.mana -= info.cost;
+    this.cooldowns[rune] = info.cd;
+    this.ghostColor = info.color;
+    this.say(info.name, info.color);
     ctx.input.vibrate(35);
-    ctx.audio.boost();
+    ctx.audio.cast();
+    const { r } = ctx;
 
     switch (rune) {
       case 'fire': {
-        // Огненный шар в точку курсора: урон по площади + горение
-        for (const f of this.foes) {
-          if (!f.alive) continue;
-          const d = Math.hypot(f.x - this.cx, f.y - this.cy);
-          if (d < 130) {
-            f.hp -= 40 * (1 - d / 190);
-            f.burn = 3;
-          }
-        }
-        ctx.r.burst(this.cx, this.cy, 46, 420, '#ff7a3c', 0.8);
-        ctx.r.addShake(10);
-        ctx.r.flash('#ff9a5c', 0.2);
-        this.cooldowns.fire = 0.5;
+        // Огненный шар: урон по площади + горение
+        this.blast(ctx, x, y, 140, 48, 'fire', (f) => { f.burn = 3; });
+        r.burst(x, y, 46, 420, '#ff7a3c', 0.8);
+        r.burst(x, y, 16, 200, '#ffe08a', 0.5);
+        this.addFx('ring', x, y, 140, info.color, 0.4);
+        r.addShake(10);
+        r.flash('#ff9a5c', 0.18);
+        ctx.audio.explode();
         break;
       }
       case 'ice': {
-        // Заморозка всех в широком конусе перед курсором
-        for (const f of this.foes) {
-          if (!f.alive) continue;
-          if (Math.hypot(f.x - this.cx, f.y - this.cy) < 220) {
-            f.frozen = 2.6;
-            f.hp -= 12;
-            ctx.r.burst(f.x, f.y, 8, 120, '#9fe8ff', 0.5);
-          }
-        }
-        this.cooldowns.ice = 0.8;
+        // Ледяная волна: заморозка всех вокруг точки
+        this.blast(ctx, x, y, 200, 12, 'ice', (f) => { f.frozen = 3; r.burst(f.x, f.y, 8, 120, '#9fe8ff', 0.5); }, true);
+        this.addFx('ring', x, y, 200, info.color, 0.5);
+        r.flash('#9fe8ff', 0.12);
         break;
       }
       case 'shield': {
         this.shield = Math.min(this.shield + 60, 100);
-        ctx.r.flash('#7dd6ff', 0.18);
-        this.cooldowns.shield = 3.0;
+        const c = this.core(ctx);
+        this.addFx('ring', c.x, c.y, 90, info.color, 0.5);
+        r.flash('#7dd6ff', 0.15);
         break;
       }
       case 'chain': {
-        // Цепная молния: 5 прыжков по ближайшим целям
-        let src = { x: this.cx, y: this.cy };
-        const hitSet = new Set<Foe>();
-        for (let jump = 0; jump < 5; jump++) {
-          let best: Foe | null = null;
-          let bestD = 330;
-          for (const f of this.foes) {
-            if (!f.alive || hitSet.has(f)) continue;
-            const d = Math.hypot(f.x - src.x, f.y - src.y);
-            if (d < bestD) { bestD = d; best = f; }
-          }
-          if (!best) break;
-          hitSet.add(best);
-          best.hp -= 34 - jump * 4;
-          // рисуем разряд частицами вдоль отрезка
-          const steps = Math.max(6, Math.floor(bestD / 14));
-          for (let i = 0; i <= steps; i++) {
-            const t = i / steps;
-            ctx.r.spawn(
-              src.x + (best.x - src.x) * t + (this.rng() - 0.5) * 18,
-              src.y + (best.y - src.y) * t + (this.rng() - 0.5) * 18,
-              0, 0, 0.3, 3, '#c8b6ff'
-            );
-          }
-          src = { x: best.x, y: best.y };
-        }
-        ctx.r.addShake(7);
-        this.cooldowns.chain = 1.0;
+        if (!this.lightning(ctx, x, y, 6, 40, info.color)) this.say('молнии не в кого бить', '#ffd166');
         break;
       }
       case 'vortex': {
-        // Воронка: тянет всех к курсору и наносит урон со временем
-        this.vortexTimer = 2.4;
-        this.vortexX = this.cx;
-        this.vortexY = this.cy;
-        this.cooldowns.vortex = 5.0;
+        // Воронка: тянет всех к точке и наносит урон со временем
+        this.vortexTimer = 2.6;
+        this.vortexX = x;
+        this.vortexY = y;
+        this.vortexFire = false;
         break;
       }
     }
+
+    // Вторая руна комбо? Тогда поверх неё срабатывает третье заклинание.
+    const prev = this.lastCast;
+    const combo = prev && prev.rune !== rune ? this.findCombo(prev.rune, rune) : null;
+    if (combo) {
+      this.lastCast = null;
+      this.combo(ctx, combo, x, y);
+    } else {
+      this.lastCast = { rune, t: COMBO_WINDOW };
+    }
+
+    // Лечение: три нужные руны подряд. Сложно собрать в бою — зато чинит ядро.
+    this.history.push({ rune, t: this.t });
+    if (this.history.length > 3) this.history.shift();
+    if (this.wave >= HEAL_WAVE && this.healCd <= 0 && this.history.length === 3
+        && this.t - this.history[0].t < HEAL_WINDOW
+        && HEAL_RUNES.every(h => this.history.some(x => x.rune === h))) {
+      this.history.length = 0;
+      this.healCd = 18;
+      this.hp = Math.min(this.maxHp, this.hp + 35);
+      const c = this.core(ctx);
+      this.addFx('ring', c.x, c.y, 120, '#7dffb0', 0.8);
+      r.burst(c.x, c.y, 40, 240, '#7dffb0', 0.9);
+      r.flash('#7dffb0', 0.25);
+      this.say('ИСЦЕЛЕНИЕ +35', '#7dffb0', 2);
+      ctx.audio.win();
+    }
   }
 
-  private vortexTimer = 0;
-  private vortexX = 0;
-  private vortexY = 0;
+  /** Урон по площади с линейным спадом; each — добавка для каждого задетого. */
+  private blast(_ctx: SceneContext, x: number, y: number, radius: number, dmg: number, elem: Elem,
+                each?: (f: Foe) => void, flat = false, combo = false) {
+    for (const f of this.foes) {
+      if (!f.alive) continue;
+      const d = Math.hypot(f.x - x, f.y - y);
+      if (d > radius + f.r) continue;
+      this.hurt(f, flat ? dmg : dmg * (1 - clamp(d / (radius * 1.6), 0, 0.7)), elem, combo);
+      if (this.affects(f, elem)) each?.(f);
+    }
+  }
+
+  /** Цепная молния от точки. Возвращает false, если бить некого. */
+  private lightning(ctx: SceneContext, x: number, y: number, jumps: number, dmg: number, color: string, combo = false): boolean {
+    const stamp = ++this.stamp;
+    let sx = x, sy = y;
+    let range = 420;
+    const pts: number[] = [x, y];
+    for (let jump = 0; jump < jumps; jump++) {
+      let best: Foe | null = null;
+      let bestD = range;
+      for (const f of this.foes) {
+        if (!f.alive || f.mark === stamp) continue;
+        const d = Math.hypot(f.x - sx, f.y - sy);
+        if (d < bestD) { bestD = d; best = f; }
+      }
+      if (!best) break;
+      best.mark = stamp;
+      this.hurt(best, Math.max(12, dmg - jump * 4), 'elec', combo);
+      ctx.r.burst(best.x, best.y, 8, 160, '#e0d6ff', 0.3);
+      pts.push(best.x, best.y);
+      sx = best.x; sy = best.y;
+      range = 260;
+    }
+    if (pts.length <= 2) return false;
+    const b = this.addFx('bolt', x, y, 0, color, 0.28);
+    b.pts = pts;
+    ctx.r.addShake(7);
+    ctx.audio.shot();
+    return true;
+  }
+
+  private combo(ctx: SceneContext, c: Combo, x: number, y: number) {
+    const { r } = ctx;
+    const core = this.core(ctx);
+    this.say(`КОМБО · ${c.name}`, c.color, 1.8);
+    this.score += 50;
+    r.flash(c.color, 0.22);
+    ctx.audio.win();
+    ctx.input.vibrate(60);
+    switch (c.id) {
+      case 'steam':
+        // Огонь по льду — взрыв пара втрое шире огненного шара.
+        this.blast(ctx, x, y, 250, 75, 'steam', (f) => { f.frozen = 0; }, false, true);
+        this.addFx('ring', x, y, 250, '#ffffff', 0.6);
+        for (let i = 0; i < 50; i++) {
+          const a = this.rng() * TAU, sp = 80 + this.rng() * 320;
+          r.spawn(x, y, Math.cos(a) * sp, Math.sin(a) * sp - 60, 1.1, 7, '#dfe9f5', { additive: false, drag: 1.8 });
+        }
+        r.addShake(16);
+        break;
+      case 'ring':
+        // Кольцо огня держится вокруг ядра и жжёт всех, кто подошёл.
+        this.fireRing = 7;
+        // сам взмах кольца — комбо-удар огнём по всем, кто уже внутри
+        this.blast(ctx, core.x, core.y, 170, 40, 'fire', (f) => { f.burn = 3; }, true, true);
+        this.addFx('ring', core.x, core.y, 170, c.color, 0.6);
+        break;
+      case 'shatter': {
+        // Замороженные раскалываются; если таких нет — бьёт обычной цепью.
+        let n = 0;
+        for (const f of this.foes) {
+          if (!f.alive || f.frozen <= 0) continue;
+          n++;
+          f.frozen = 0;
+          this.hurt(f, 95, 'ice', true);
+          r.burst(f.x, f.y, 22, 300, '#cfefff', 0.6);
+        }
+        if (n === 0) this.lightning(ctx, x, y, 4, 34, c.color, true);
+        else r.addShake(12);
+        break;
+      }
+      case 'storm': {
+        // Молнии с неба по восьми случайным врагам, каждый загорается.
+        let n = 0;
+        for (const f of this.foes) {
+          if (!f.alive || n >= 8) continue;
+          n++;
+          this.hurt(f, 48, 'elec', true);
+          if (this.affects(f, 'fire')) f.burn = 3;
+          const b = this.addFx('bolt', f.x, 0, 0, c.color, 0.35);
+          b.pts = [f.x + (this.rng() - 0.5) * 80, -20, f.x, f.y];
+          r.burst(f.x, f.y, 10, 200, '#ffd166', 0.4);
+        }
+        r.addShake(14);
+        ctx.audio.explode();
+        break;
+      }
+      case 'wall':
+        // Всё, что рядом с ядром, вмерзает и отлетает назад.
+        for (const f of this.foes) {
+          if (!f.alive) continue;
+          const dx = f.x - core.x, dy = f.y - core.y;
+          const d = Math.hypot(dx, dy) || 1;
+          if (d > 300) continue;
+          this.hurt(f, 20, 'ice', true);
+          if (this.affects(f, 'ice')) f.frozen = 4.5;
+          if (f.type !== 'boss') { f.x += (dx / d) * 70; f.y += (dy / d) * 70; }
+          r.burst(f.x, f.y, 8, 120, '#9fe8ff', 0.5);
+        }
+        this.shield = Math.min(100, this.shield + 30);
+        this.addFx('ring', core.x, core.y, 300, c.color, 0.7);
+        break;
+      case 'tornado':
+        // Воронка загорается: держит дольше и жжёт вдвое сильнее.
+        if (this.vortexTimer <= 0) { this.vortexX = x; this.vortexY = y; }
+        this.vortexTimer = Math.max(this.vortexTimer, 0) + 2.4;
+        this.vortexFire = true;
+        this.blast(ctx, this.vortexX, this.vortexY, 300, 45, 'air', undefined, true, true);
+        break;
+    }
+  }
+
+  private addFx(kind: Fx['kind'], x: number, y: number, radius: number, color: string, life: number): Fx {
+    const f: Fx = { kind, x, y, t: life, life, radius, color, pts: [] };
+    this.fx.push(f);
+    return f;
+  }
+
+  /**
+   * Урон с учётом стихии. combo — удар пришёл от комбо-заклинания: только
+   * такие пробивают оберег босса. silent — урон «по тикам» (горение, вихрь),
+   * без надписей.
+   */
+  private hurt(f: Foe, dmg: number, elem: Elem, combo = false, silent = false) {
+    const info = FOE[f.type];
+    const r = this.ctxRef?.r;
+    let mult = 1;
+    if (info.immune === elem) mult = 0;
+    else if (info.weak === elem) mult = 2;
+    if (f.ward) {
+      // Оберег: всё, кроме нужной стихии, почти не проходит. Боссу нужна
+      // именно комбо-атака этой стихии, шаману хватит и простой руны.
+      const breaks = f.ward === elem && (f.type !== 'boss' || combo);
+      if (breaks) {
+        mult = 3;
+        f.stun = f.type === 'boss' ? 3.5 : 5;
+        f.ward = null;
+        r?.burst(f.x, f.y, 30, 320, ELEM[elem].color, 0.7);
+        r?.popup(f.x, f.y - f.r - 26, 'ОБЕРЕГ СБИТ', ELEM[elem].color, 16);
+        this.ctxRef?.audio.explode();
+      } else if (f.stun <= 0) mult *= f.type === 'boss' ? 0.35 : 0.15;
+    }
+    if (f.stun > 0) mult *= 1.5;
+    if (!silent && f.msgT <= 0 && r) {
+      if (mult === 0) { r.popup(f.x, f.y - f.r - 14, 'иммунитет', '#9aa6c8', 11); f.msgT = 0.8; }
+      else if (info.weak === elem) { r.popup(f.x, f.y - f.r - 14, '×2', ELEM[elem].color, 15); f.msgT = 0.5; }
+      else if (f.ward && f.stun <= 0) { r.popup(f.x, f.y - f.r - 14, `нужен ${ELEM[f.ward].name}`, ELEM[f.ward].color, 11); f.msgT = 1; }
+    }
+    f.hp -= dmg * mult;
+    if (mult > 0) f.hurt = silent ? Math.max(f.hurt, 0.04) : 0.15;
+  }
+
+  /** Можно ли поджечь/заморозить: неуязвимых к стихии её эффекты не берут. */
+  private affects(f: Foe, elem: Elem) { return FOE[f.type].immune !== elem; }
+
+  /** Какими стихиями сейчас может быть оберег: теми, что игроку доступны. */
+  private wardPool(boss: boolean): Elem[] {
+    if (!boss) return ['fire', 'ice', 'elec', 'air'];
+    const pool: Elem[] = [];
+    const add = (e: Elem) => { if (!pool.includes(e)) pool.push(e); };
+    for (const c of COMBOS) {
+      if (!this.unlocked.includes(c.id)) continue;
+      if (c.id === 'steam') add('steam');
+      if (c.id === 'ring') add('fire');
+      if (c.id === 'shatter' || c.id === 'wall') add('ice');
+      if (c.id === 'storm') add('elec');
+      if (c.id === 'tornado') add('air');
+    }
+    return pool.length ? pool : ['steam'];
+  }
 
   update(ctx: SceneContext, dt: number) {
     this.ctxRef = ctx;
-    if (!this.shell.update(ctx, dt)) return;
+    if (!this.shell.update(ctx, dt)) {
+      // Пауза посреди росчерка: бросаем его, иначе по возвращении
+      // «дорисуется» мусор.
+      if (this.drawing) { this.drawing = false; this.stroke.length = 0; }
+      return;
+    }
     const { pen, r, audio } = ctx;
+    this.t += dt;
 
     if (this.over) {
       this.overTimer += dt;
@@ -220,7 +545,7 @@ export class InkRunes implements Scene {
         this.shell.finish(ctx, {
           title: 'ЯДРО ПАЛО',
           score: this.score,
-          note: `волна ${this.wave}`,
+          note: `волна ${this.wave} · повержено ${this.kills}`,
         });
       }
       return;
@@ -229,294 +554,995 @@ export class InkRunes implements Scene {
     // --- курсор ---------------------------------------------------------------
     //
     // Прямое перемещение: на сколько повернул перо — на столько уехал курсор.
-    // Раньше наклон задавал СКОРОСТЬ, и курсор продолжал ползти после
-    // остановки руки; нарисовать руну таким управлением невозможно.
-    const { dx, dy } = ctx.input.consumeDelta();
-    const gain = InkRunes.CURSOR_GAIN * ctx.input.sensitivity;
-
+    const d = ctx.input.consumeDelta();
     if (pen.hover && pen.hoverDistance < 0.5 && pen.source === 'native') {
       // Перо у экрана — ведём курсор прямо под кончик.
-      this.cx = pen.hoverX * ctx.w;
-      this.cy = pen.hoverY * ctx.h;
+      this.cursor.follow(pen.hoverX * ctx.w, pen.hoverY * ctx.h, dt);
     } else {
-      this.cx += dx * ctx.w * gain;
-      // Вертикальная дельта пера растёт вверх, экранная ось Y — вниз.
-      this.cy -= dy * ctx.h * gain;
+      this.cursor.move(d.dx * ctx.w * InkRunes.CURSOR_GAIN, d.dy * ctx.h * InkRunes.CURSOR_GAIN, dt,
+        10, 10, ctx.w - 10, ctx.h - 10);
     }
-    this.cx = clamp(this.cx, 12, ctx.w - 12);
-    this.cy = clamp(this.cy, 12, ctx.h - 12);
+    const cx = this.cursor.x, cy = this.cursor.y;
 
-    // Фолбэк-источники не шлют дискретные события кнопки — ловим фронт сами.
+    // Начало росчерка ловим событием (быстрые нажатия не теряются между
+    // кадрами), конец — по состоянию кнопки.
     if (pen.button && !this.prevButton && !this.drawing) this.beginStroke();
-    if (!pen.button && this.prevButton && this.drawing) this.endStroke(ctx);
+    if (!pen.button && this.drawing) this.endStroke(ctx);
     this.prevButton = pen.button;
 
     if (this.drawing) {
-      this.lastSampleT += dt;
-      const period = 1 / InkRunes.SAMPLE_HZ;
-      if (this.lastSampleT >= period) {
-        this.lastSampleT = 0;
-        const last = this.stroke[this.stroke.length - 1];
-        // Пропускаем точки ближе 3 px: дубли портят ресемплинг $1.
-        if (!last || Math.hypot(this.cx - last.x, this.cy - last.y) > 3) {
-          this.stroke.push({ x: this.cx, y: this.cy });
-          r.spawn(this.cx, this.cy, 0, 0, 0.5, 3, '#8fd6ff');
-        }
-        // Защита от бесконечного росчерка
-        if (this.stroke.length > 380) this.endStroke(ctx);
+      const last = this.stroke[this.stroke.length - 1];
+      // Пропускаем точки ближе 3 px: дубли портят ресемплинг $1.
+      if (!last || Math.hypot(cx - last.x, cy - last.y) > 3) {
+        this.stroke.push({ x: cx, y: cy });
+        if (this.rng() < 0.5) r.spawn(cx, cy, (this.rng() - 0.5) * 30, (this.rng() - 0.5) * 30, 0.5, 2.5, '#8fd6ff');
       }
+      // Защита от бесконечного росчерка
+      if (this.stroke.length > 420) this.endStroke(ctx);
     }
+    if (this.ghostT > 0) this.ghostT -= dt;
 
-    for (const k of Object.keys(this.cooldowns) as Rune[]) {
-      this.cooldowns[k] = Math.max(0, this.cooldowns[k] - dt);
-    }
-    this.mana = Math.min(100, this.mana + dt * 9);
+    for (const k of RUNES) this.cooldowns[k] = Math.max(0, this.cooldowns[k] - dt);
+    this.mana = Math.min(100, this.mana + dt * (owns(ctx.save, 'perk_mana') ? 12 : 9));
+    if (this.message) { this.message.t -= dt; if (this.message.t <= 0) this.message = null; }
+    if (this.lastCast) { this.lastCast.t -= dt; if (this.lastCast.t <= 0) this.lastCast = null; }
+    this.unlockFlash = Math.max(0, this.unlockFlash - dt);
+    for (const f of this.fx) f.t -= dt;
+    compact(this.fx, (f) => f.t > 0);
 
     // --- волны ----------------------------------------------------------------
     this.waveDelay -= dt;
-    const aliveCount = this.foes.reduce((n, f) => n + (f.alive ? 1 : 0), 0);
-    if (this.waveDelay <= 0 && aliveCount === 0) {
+    this.healCd = Math.max(0, this.healCd - dt);
+    // группы волны выходят по расписанию
+    this.waveClock += dt;
+    while (this.queue.length && this.queue[0].at <= this.waveClock) {
+      const q = this.queue.shift()!;
+      this.addFoe(ctx, q.type, q.x, -40);
+    }
+    if (this.waveDelay <= 0 && this.foes.length === 0 && this.queue.length === 0) {
       this.wave++;
       this.spawnWave(ctx);
-      this.waveDelay = 2.2;
+      this.waveDelay = 2.0;
       this.mana = Math.min(100, this.mana + 25);
+      if (this.wave > 1 && this.wave % 5 === 1) this.say(HALLS[this.hall()].name, '#ffffff', 2.4);
+      else if (this.wave > 1) { this.score += 100; this.say(this.wave % 5 === 0 ? 'АРХИДЕМОН' : `ВОЛНА ${this.wave}`, '#ffffff', 1.6); }
+      // Новое комбо открывается вместе с волной.
+      for (const c of COMBOS) {
+        // «Знаток рун» из магазина открывает каждое комбо на две волны раньше.
+        const at = Math.max(1, c.wave - (owns(ctx.save, 'runes_sage') ? 2 : 0));
+        if (at <= this.wave && !this.unlocked.includes(c.id)) {
+          this.unlocked.push(c.id);
+          this.unlockFlash = 4;
+          this.say(`НОВОЕ КОМБО · ${c.name}`, c.color, 2.6);
+          audio.win();
+        }
+      }
     }
+
+    const core = this.core(ctx);
 
     // --- воронка ---------------------------------------------------------------
     if (this.vortexTimer > 0) {
       this.vortexTimer -= dt;
+      const dps = this.vortexFire ? 55 : 26;
       for (const f of this.foes) {
         if (!f.alive) continue;
         const dx = this.vortexX - f.x, dy = this.vortexY - f.y;
-        const d = Math.hypot(dx, dy) || 1;
-        if (d < 320) {
-          f.x += (dx / d) * 220 * dt;
-          f.y += (dy / d) * 220 * dt;
-          f.hp -= 24 * dt;
+        const dist = Math.hypot(dx, dy) || 1;
+        if (dist < 300) {
+          // тяжёлых (рыцарь в латах, шаман под оберегом, босс) вихрь не утащит
+          if (this.affects(f, 'air') && f.type !== 'boss' && !(f.ward && f.stun <= 0)) {
+            const pull = Math.min(dist, 240 * dt);
+            f.x += (dx / dist) * pull;
+            f.y += (dy / dist) * pull;
+          }
+          this.hurt(f, dps * dt, 'air', false, true);
+          if (this.vortexFire && this.affects(f, 'fire')) f.burn = Math.max(f.burn, 1);
         }
       }
       for (let i = 0; i < 3; i++) {
         const a = this.rng() * TAU;
-        const rr = 40 + this.rng() * 260;
+        const rr = 40 + this.rng() * 240;
         r.spawn(this.vortexX + Math.cos(a) * rr, this.vortexY + Math.sin(a) * rr,
-          -Math.cos(a) * 240, -Math.sin(a) * 240, 0.5, 3, '#b388ff');
+          -Math.cos(a) * 240 - Math.sin(a) * 120, -Math.sin(a) * 240 + Math.cos(a) * 120, 0.5, 3,
+          this.vortexFire ? '#ff8a3c' : '#b388ff');
       }
     }
 
+    // --- огненное кольцо ---------------------------------------------------------
+    if (this.fireRing > 0) {
+      this.fireRing -= dt;
+      for (const f of this.foes) {
+        if (!f.alive) continue;
+        if (Math.hypot(f.x - core.x, f.y - core.y) < 170 + f.r) {
+          this.hurt(f, 32 * dt, 'fire', false, true);
+          if (this.affects(f, 'fire')) f.burn = Math.max(f.burn, 0.6);
+        }
+      }
+      const a = this.rng() * TAU;
+      r.spawn(core.x + Math.cos(a) * 170, core.y + Math.sin(a) * 170 * 0.6, 0, -90, 0.5, 4, '#ff9a3c');
+    }
+
+    // --- огненные шары босса --------------------------------------------------------
+    for (const b of this.bolts) {
+      b.x += b.vx * dt; b.y += b.vy * dt; b.life -= dt;
+      r.spawn(b.x, b.y, (this.rng() - 0.5) * 30, (this.rng() - 0.5) * 30, 0.35, 4, '#ff7a3c');
+      if (Math.hypot(b.x - core.x, b.y - core.y) < 34) {
+        b.life = 0;
+        this.hitCore(ctx, 14, b.x, b.y);
+      }
+    }
+    compact(this.bolts, (b) => b.life > 0);
+
     // --- враги ------------------------------------------------------------------
-    const coreX = ctx.w / 2, coreY = ctx.h - 60;
     for (const f of this.foes) {
       if (!f.alive) continue;
+      f.hurt = Math.max(0, f.hurt - dt);
+      f.msgT = Math.max(0, f.msgT - dt);
+      if (f.stun > 0) {
+        f.stun -= dt;
+        // оглушение прошло — оберег возвращается, уже другой стихии
+        if (f.stun <= 0 && (f.type === 'boss' || f.type === 'shaman')) {
+          const pool = this.wardPool(f.type === 'boss');
+          f.ward = pool[Math.floor(this.rng() * pool.length)];
+        }
+      }
 
-      if (f.burn > 0) { f.burn -= dt; f.hp -= 14 * dt;
-        if (this.rng() < 0.4) r.spawn(f.x, f.y, (this.rng() - 0.5) * 40, -60, 0.4, 3, '#ff9a4a'); }
-      const slow = f.frozen > 0 ? 0.25 : 1;
+      if (f.burn > 0) {
+        f.burn -= dt; this.hurt(f, 14 * dt, 'fire', false, true);
+        if (this.rng() < 0.4) r.spawn(f.x + (this.rng() - 0.5) * f.r, f.y, (this.rng() - 0.5) * 40, -70, 0.4, 3, '#ff9a4a');
+      }
+      const boss = f.type === 'boss';
+      // Босса лёд только притормаживает.
+      const slow = f.stun > 0 ? 0 : f.frozen > 0 ? (boss ? 0.55 : 0.2) : 1;
       if (f.frozen > 0) f.frozen -= dt;
+      // В воронке враг к ядру не идёт — она его держит.
+      const held = !boss && this.affects(f, 'air') && !(f.ward && f.stun <= 0)
+        && this.vortexTimer > 0 && Math.hypot(this.vortexX - f.x, this.vortexY - f.y) < 300;
 
-      const dx = coreX - f.x, dy = coreY - f.y;
-      const d = Math.hypot(dx, dy) || 1;
-      f.x += (dx / d) * f.speed * slow * dt;
-      f.y += (dy / d) * f.speed * slow * dt;
-      if (f.type === 'flyer') f.x += Math.sin(f.y * 0.03) * 60 * dt;
+      const dx = core.x - f.x, dy = core.y - f.y;
+      const dist = Math.hypot(dx, dy) || 1;
 
-      if (d < 44) {
-        f.alive = false;
-        const dmg = f.type === 'armor' ? 22 : 12;
-        const absorbed = Math.min(this.shield, dmg);
-        this.shield -= absorbed;
-        this.hp -= dmg - absorbed;
-        r.addShake(12);
-        r.flash('#ff4040', 0.25);
-        audio.explode();
-        ctx.input.vibrate(60);
-        if (this.hp <= 0) { this.hp = 0; this.over = true; audio.fail(); }
+      if (boss) {
+        // Архидемон подходит на дистанцию и осаждает ядро: призывает бесов
+        // и мечет огненные шары. Чем меньше у него здоровья, тем чаще.
+        const rage = 1 + (1 - f.hp / f.maxHp);
+        if (dist > 210) { f.x += (dx / dist) * f.speed * slow * dt; f.y += (dy / dist) * f.speed * slow * dt; }
+        else f.x += Math.sin(this.t * 0.7) * 30 * slow * dt;
+        f.t1 -= dt * rage * slow; f.t2 -= dt * rage * slow;
+        if (f.t1 <= 0) {
+          f.t1 = 4.2;
+          for (const s of [-1, 1]) this.addFoe(ctx, 'imp', f.x + s * 50, f.y + 10);
+          r.burst(f.x, f.y, 16, 200, '#ff5a6b', 0.5);
+        }
+        if (f.t2 <= 0) {
+          f.t2 = 5;
+          const sp = 190;
+          this.bolts.push({ x: f.x, y: f.y + 10, vx: (dx / dist) * sp, vy: (dy / dist) * sp, life: 4 });
+          audio.shot();
+        }
+      } else if (!held) {
+        // Пешие идут по коридорам лабиринта от точки к точке; летуны — напрямик.
+        const path = this.path(ctx);
+        let tx = core.x, ty = core.y;
+        if (f.wp >= 0 && f.wp < path.length) {
+          tx = path[f.wp].x; ty = path[f.wp].y;
+          if (Math.hypot(tx - f.x, ty - f.y) < 12) f.wp++;
+        }
+        const mx = tx - f.x, my = ty - f.y;
+        const md = Math.hypot(mx, my) || 1;
+        f.x += (mx / md) * f.speed * slow * dt;
+        f.y += (my / md) * f.speed * slow * dt;
+        if (f.type === 'bat') f.x += Math.sin(this.t * 3 + f.wob) * 70 * slow * dt;
+        if (f.type === 'shaman' && slow > 0) {
+          // шаман лечит свиту вокруг себя — его стоит выбить первым
+          for (const o of this.foes) {
+            if (o === f || !o.alive || o.hp >= o.maxHp) continue;
+            if (Math.hypot(o.x - f.x, o.y - f.y) < 150) o.hp = Math.min(o.maxHp, o.hp + 9 * dt);
+          }
+        }
       }
 
       if (f.hp <= 0) {
         f.alive = false;
-        const gain = f.type === 'armor' ? 260 : f.type === 'swarm' ? 60 : 140;
+        this.kills++;
+        const gain = FOE[f.type].pts;
         this.score += gain;
-        r.popup(f.x, f.y - 18, `+${gain}`, '#ffb86b');
-        ctx.save.coins += 1;
-        r.burst(f.x, f.y, 18, 260, '#ffb86b', 0.6);
-        audio.hit();
+        r.popup(f.x, f.y - f.r - 6, `+${gain}`, boss ? '#ffd166' : '#ffb86b', boss ? 22 : 15);
+        ctx.save.coins += boss ? 8 : 1;
+        r.burst(f.x, f.y, boss ? 70 : 18, boss ? 460 : 260, '#ffb86b', boss ? 1.1 : 0.6);
+        if (boss) { r.addShake(22); r.flash('#ffd166', 0.3); audio.explode(); this.mana = 100; }
+        else audio.hit();
+        continue;
+      }
+
+      if (!boss && dist < 40 + f.r * 0.5) {
+        f.alive = false;
+        this.hitCore(ctx, FOE[f.type].dmg, f.x, f.y);
       }
     }
-    this.foes = this.foes.filter(f => f.alive);
+    compact(this.foes, (f) => f.alive);
 
-    this.score += dt * 4;
-    if (this.lastRune) {
-      this.lastRune.t -= dt;
-      if (this.lastRune.t <= 0) this.lastRune = null;
-    }
     r.camX = ctx.w / 2; r.camY = ctx.h / 2;
   }
 
-  private spawnWave(ctx: SceneContext) {
-    const n = 3 + Math.floor(this.wave * 1.6);
-    for (let i = 0; i < n; i++) {
-      const roll = this.rng();
-      const type: Foe['type'] =
-        this.wave > 3 && roll < 0.18 ? 'armor'
-        : roll < 0.42 ? 'swarm'
-        : roll < 0.66 ? 'flyer'
-        : 'grunt';
-      const hp = type === 'armor' ? 150 + this.wave * 14
-               : type === 'swarm' ? 26
-               : 55 + this.wave * 6;
-      // Держим дистанцию от ядра по горизонтали: иначе первая же волна
-      // падает прямо на него и отнимает здоровье до первого заклинания.
-      const coreX = ctx.w / 2;
-      let fx = this.rng() * ctx.w;
-      if (Math.abs(fx - coreX) < ctx.w * 0.12) fx = coreX + Math.sign(fx - coreX || 1) * ctx.w * 0.2;
-      this.foes.push({
-        x: clamp(fx, 20, ctx.w - 20),
-        y: -80 - this.rng() * 340,
-        r: type === 'armor' ? 26 : type === 'swarm' ? 11 : 17,
-        hp, maxHp: hp,
-        speed: type === 'swarm' ? 92 + this.wave * 3
-             : type === 'armor' ? 34
-             : 58 + this.wave * 2,
-        type,
-        frozen: 0, burn: 0, alive: true,
-      });
+  private hitCore(ctx: SceneContext, dmg: number, x: number, y: number) {
+    const { r, audio } = ctx;
+    const core = this.core(ctx);
+    const absorbed = Math.min(this.shield, dmg);
+    this.shield -= absorbed;
+    this.hp -= dmg - absorbed;
+    r.burst(x, y, 14, 220, absorbed >= dmg ? '#7dd6ff' : '#ff6060', 0.5);
+    r.addShake(absorbed >= dmg ? 5 : 12);
+    if (absorbed < dmg) r.flash('#ff4040', 0.22);
+    audio.explode();
+    ctx.input.vibrate(60);
+    if (this.hp <= 0 && !this.over) {
+      this.hp = 0; this.over = true; audio.fail();
+      r.burst(core.x, core.y, 60, 420, '#ffd166', 1);
     }
   }
+
+  private prevButton = false;
+
+  /** Возрождение: ядро с половиной здоровья, враги у самого ядра отброшены. */
+  private revive() {
+    const ctx = this.ctxRef;
+    if (!ctx) return;
+    this.over = false; this.overTimer = 0;
+    this.hp = Math.round(this.maxHp * 0.5);
+    this.shield = 60; this.mana = 100;
+    const core = this.core(ctx);
+    for (const f of this.foes) {
+      const dx = f.x - core.x, dy = f.y - core.y;
+      const d = Math.hypot(dx, dy) || 1;
+      if (d < 260 && f.type !== 'boss') { f.x += (dx / d) * (260 - d); f.y += (dy / d) * (260 - d); f.frozen = 2; }
+    }
+    this.bolts.length = 0;
+    this.drawing = false; this.stroke.length = 0;
+  }
+
+  private addFoe(ctx: SceneContext, type: FoeType, x: number, y: number) {
+    const w = this.wave;
+    const hp = type === 'golem' ? 140 + w * 12
+             : type === 'imp' ? 24 + w
+             : type === 'bat' ? 40 + w * 4
+             : type === 'boss' ? 520 + w * 70
+             : type === 'shaman' ? 240 + w * 28
+             : type === 'frost' ? 46 + w * 5
+             : 50 + w * 5;
+    this.foes.push({
+      x: clamp(x, 24, ctx.w - 24), y,
+      r: FOE[type].r, hp, maxHp: hp,
+      speed: type === 'imp' ? 46 + w * 1.6
+           : type === 'golem' ? 22 + w * 0.4
+           : type === 'boss' ? 16
+           : type === 'shaman' ? 20
+           : type === 'bat' ? 36 + w * 1.1
+           : 34 + w * 1.1,
+      type, frozen: 0, burn: 0, alive: true, wob: this.rng() * TAU, hurt: 0, mark: 0, t1: 3, t2: 4.5,
+      ward: null, stun: 0, msgT: 0,
+      wp: type === 'knight' || type === 'golem' || type === 'shaman' ? 0 : -1,
+    });
+    if (type === 'boss' || type === 'shaman') {
+      const pool = this.wardPool(type === 'boss');
+      this.foes[this.foes.length - 1].ward = pool[Math.floor(this.rng() * pool.length)];
+    }
+  }
+
+  /** Номер локации: каждые пять волн — следующая. */
+  private hall() { return Math.floor(Math.max(0, this.wave - 1) / 5) % HALLS.length; }
+
+  /** Зеркалим лабиринт в нечётных локациях — вход с другой стороны. */
+  private mirror() { return this.hall() % 2 === 1; }
+
+  /** Маршрут пеших врагов: змейка между двумя стенами. */
+  private pathBuf: { x: number; y: number }[] = [];
+  private path(ctx: SceneContext) {
+    const w = ctx.w, h = ctx.h, m = this.mirror();
+    const X = (u: number) => (m ? 1 - u : u) * w;
+    const pts: [number, number][] = [[0.14, 0.2], [0.86, 0.2], [0.86, 0.475], [0.26, 0.475], [0.26, 0.73]];
+    const buf = this.pathBuf;
+    for (let i = 0; i < pts.length; i++) {
+      if (!buf[i]) buf[i] = { x: 0, y: 0 };
+      buf[i].x = X(pts[i][0]); buf[i].y = pts[i][1] * h;
+    }
+    buf.length = pts.length;
+    return buf;
+  }
+
+  /** Стены лабиринта: отрезки [x0, x1, y] в долях экрана. */
+  private wallsOf(): [number, number, number][] {
+    const m = this.mirror();
+    const f = (a: number, b: number, y: number): [number, number, number] => m ? [1 - b, 1 - a, y] : [a, b, y];
+    return [f(0, 0.74, 0.335), f(0.38, 1, 0.605)];
+  }
+
+  private spawnWave(ctx: SceneContext) {
+    this.queue = [];
+    this.waveClock = 0;
+    const entry = (this.mirror() ? 0.86 : 0.14) * ctx.w;
+    if (this.wave % 5 === 0) {
+      // Каждая пятая волна — Архидемон со свитой.
+      this.addFoe(ctx, 'boss', ctx.w / 2, -70);
+      for (let i = 0; i < 4; i++) this.queue.push({ type: 'imp', x: ctx.w * (0.15 + i * 0.23), at: 1 + i * 1.5 });
+      return;
+    }
+    // За две волны до босса приходит шаман с оберегом.
+    if (this.wave % 5 === 3) this.queue.push({ type: 'shaman', x: entry, at: 6 });
+    const n = Math.min(3 + Math.floor(this.wave * 1.3), 14);
+    // Группы по три-четыре врага с передышкой между ними.
+    const groupSize = 3 + (this.wave > 4 ? 1 : 0);
+    for (let i = 0; i < n; i++) {
+      const roll = this.rng();
+      const type: FoeType =
+        this.wave > 3 && roll < 0.16 ? 'golem'
+        : roll < 0.4 ? 'imp'
+        : roll < 0.6 ? 'bat'
+        : this.wave > 1 && roll < 0.78 ? 'frost'
+        : 'knight';
+      const walker = type === 'knight' || type === 'golem';
+      const group = Math.floor(i / groupSize);
+      this.queue.push({
+        type,
+        // пешие входят в лабиринт через ворота, летуны — откуда угодно сверху
+        x: walker ? entry + (this.rng() - 0.5) * 40 : ctx.w * (0.12 + this.rng() * 0.76),
+        at: group * 5.5 + (i % groupSize) * 0.9,
+      });
+    }
+    this.queue.sort((a, b) => a.at - b.at);
+  }
+
+  // ===========================================================================
+  // Отрисовка
+  // ===========================================================================
 
   render(ctx: SceneContext, _alpha: number) {
     const { r } = ctx;
     const g = r.ctx;
-    r.clear('#080612');
+    const w = ctx.w, h = ctx.h;
+    const hall = HALLS[this.hall()];
+    r.gradient([[0, hall.sky[0]], [0.55, hall.sky[1]], [1, hall.sky[2]]]);
 
     r.camera();
+    const core = this.core(ctx);
 
-    // ядро, которое защищаем: пульс тем тревожнее, чем меньше здоровья
-    const coreX = ctx.w / 2, coreY = ctx.h - 60;
-    const urgency = 1 - this.hp / 100;
-    const pulse = 1 + Math.sin(this.score * 0.05 + this.wave) * (0.05 + urgency * 0.12);
+    // ---- зал: арка в глубине, колонны с факелами, плиты пола ----------------
+    g.fillStyle = hall.arch;
+    g.beginPath();
+    g.moveTo(0, 0); g.lineTo(w, 0); g.lineTo(w, h * 0.2);
+    g.quadraticCurveTo(w / 2, -h * 0.12, 0, h * 0.2);
+    g.fill();
+    for (const side of [-1, 1]) {
+      for (let k = 0; k < 2; k++) {
+        const px = w / 2 + side * (w * 0.47 - k * w * 0.11);
+        const top = h * (0.02 + k * 0.05), bot = h * (0.74 - k * 0.2), pw = 22 - k * 7;
+        g.fillStyle = hall.col[k];
+        g.fillRect(px - pw / 2, top, pw, bot - top);
+        g.fillStyle = hall.cap[k];
+        g.fillRect(px - pw / 2 - 4, bot - 8, pw + 8, 8);
+        g.fillRect(px - pw / 2 - 4, top, pw + 8, 7);
+        // факел
+        const fy = top + (bot - top) * 0.42;
+        const fl = 1 + Math.sin(this.t * 11 + k * 3 + side) * 0.18;
+        r.glow(px, fy, (60 - k * 20) * fl, hall.torch, 0.5);
+        g.fillStyle = hall.torch;
+        g.beginPath(); g.moveTo(px - 4, fy + 5); g.quadraticCurveTo(px, fy - 14 * fl, px + 4, fy + 5); g.fill();
+        g.fillStyle = '#3a2a1a'; g.fillRect(px - 2.5, fy + 5, 5, 11);
+      }
+    }
+    // пол: кольца плит и лучи швов в перспективе
+    g.save();
+    g.translate(core.x, core.y);
+    g.scale(1, 0.42);
+    for (const [rad, fill] of [[620, hall.floor[0]], [470, hall.floor[1]], [330, hall.floor[2]], [210, hall.floor[3]], [120, hall.floor[4]]] as const) {
+      g.fillStyle = fill;
+      g.beginPath(); g.arc(0, 0, rad, 0, TAU); g.fill();
+    }
+    g.strokeStyle = 'rgba(8,5,20,0.55)';
+    g.lineWidth = 3;
+    for (const rad of [120, 210, 330, 470]) { g.beginPath(); g.arc(0, 0, rad, 0, TAU); g.stroke(); }
+    g.beginPath();
+    for (let k = 0; k < 16; k++) {
+      const a = (k / 16) * TAU + 0.1;
+      g.moveTo(Math.cos(a) * 120, Math.sin(a) * 120);
+      g.lineTo(Math.cos(a) * 620, Math.sin(a) * 620);
+    }
+    g.stroke();
+    // рунный круг
+    g.rotate(this.t * 0.08);
+    g.setLineDash([14, 22]);
+    g.strokeStyle = 'rgba(179,136,255,0.4)';
+    g.lineWidth = 2.5;
+    g.beginPath(); g.arc(0, 0, 165, 0, TAU); g.stroke();
+    g.setLineDash([]);
+    g.restore();
 
-    g.globalCompositeOperation = 'lighter';
-    const coreGlow = g.createRadialGradient(coreX, coreY, 0, coreX, coreY, 90 * pulse);
-    coreGlow.addColorStop(0, `rgba(255,209,102,${0.35 + urgency * 0.25})`);
-    coreGlow.addColorStop(1, 'rgba(255,209,102,0)');
-    g.fillStyle = coreGlow;
-    g.fillRect(coreX - 120, coreY - 120, 240, 240);
-    g.globalCompositeOperation = 'source-over';
-
-    g.strokeStyle = this.shield > 0 ? 'rgba(125,214,255,0.85)' : 'rgba(255,209,102,0.5)';
-    g.lineWidth = this.shield > 0 ? 4 : 3;
-    g.beginPath(); g.arc(coreX, coreY, 40 * pulse, 0, TAU); g.stroke();
-    r.circle(coreX, coreY, 22, '#ffd166');
-
-    if (this.vortexTimer > 0) {
-      g.strokeStyle = 'rgba(179,136,255,0.5)';
-      g.lineWidth = 2;
-      g.beginPath(); g.arc(this.vortexX, this.vortexY, 300 * (this.vortexTimer / 2.4), 0, TAU); g.stroke();
+    // огненное кольцо
+    if (this.fireRing > 0) {
+      const k = clamp(this.fireRing, 0, 1);
+      g.save();
+      g.translate(core.x, core.y);
+      g.scale(1, 0.6);
+      g.globalAlpha = k;
+      g.strokeStyle = '#ff9a3c'; g.lineWidth = 6 + Math.sin(this.t * 14) * 2;
+      g.beginPath(); g.arc(0, 0, 170, 0, TAU); g.stroke();
+      g.strokeStyle = '#ffe08a'; g.lineWidth = 2;
+      g.beginPath(); g.arc(0, 0, 170, 0, TAU); g.stroke();
+      g.restore();
+      r.glow(core.x, core.y, 230, '#ff7a3c', 0.25 * k);
     }
 
-    for (const f of this.foes) {
-      const color = f.frozen > 0 ? '#8fd6ff'
-                  : f.type === 'armor' ? '#c06a6a'
-                  : f.type === 'swarm' ? '#9a7ad6'
-                  : f.type === 'flyer' ? '#6ac0a0'
-                  : '#d0d6e8';
-      g.save();
-      g.translate(f.x, f.y);
-      g.fillStyle = color;
-      if (f.type === 'armor') {
-        // бронированный — шестиугольник, видно издалека
+    // ---- ядро на постаменте ---------------------------------------------------
+    const urgency = 1 - this.hp / this.maxHp;
+    const pulse = 1 + Math.sin(this.t * (2 + urgency * 6)) * (0.04 + urgency * 0.1);
+    const coreColor = urgency > 0.6 ? '#ff8a5c' : '#ffd166';
+    g.fillStyle = '#3a2c5c';
+    g.beginPath(); g.moveTo(core.x - 30, core.y + 34); g.lineTo(core.x + 30, core.y + 34); g.lineTo(core.x + 20, core.y + 14); g.lineTo(core.x - 20, core.y + 14); g.fill();
+    g.fillStyle = '#4b3a72';
+    g.fillRect(core.x - 24, core.y + 10, 48, 6);
+    r.glow(core.x, core.y - 6, 110 * pulse, coreColor, 0.55);
+    g.save();
+    g.translate(core.x, core.y - 8 + Math.sin(this.t * 2) * 3);
+    // кристалл: вытянутый ромб с гранями
+    const cw = 17 * pulse, chh = 28 * pulse;
+    g.fillStyle = coreColor;
+    g.beginPath(); g.moveTo(0, -chh); g.lineTo(cw, 0); g.lineTo(0, chh * 0.7); g.lineTo(-cw, 0); g.closePath(); g.fill();
+    g.fillStyle = 'rgba(255,255,255,0.55)';
+    g.beginPath(); g.moveTo(0, -chh); g.lineTo(cw * 0.25, 0); g.lineTo(-cw, 0); g.closePath(); g.fill();
+    g.fillStyle = 'rgba(0,0,0,0.18)';
+    g.beginPath(); g.moveTo(cw, 0); g.lineTo(0, chh * 0.7); g.lineTo(cw * 0.25, 0); g.closePath(); g.fill();
+    g.restore();
+    if (this.shield > 0) {
+      g.globalAlpha = 0.35 + (this.shield / 100) * 0.55;
+      r.ring(core.x, core.y - 6, 46 * pulse, '#7dd6ff', 3.5);
+      g.globalAlpha = 1;
+      r.glow(core.x, core.y - 6, 76, '#7dd6ff', 0.25);
+    }
+
+    if (this.vortexTimer > 0) {
+      const k = clamp(this.vortexTimer / 2.6, 0, 1);
+      const vc = this.vortexFire ? '#ff7a3c' : '#b388ff';
+      r.glow(this.vortexX, this.vortexY, 160, vc, 0.35 * k);
+      g.strokeStyle = vc;
+      g.globalAlpha = 0.6 * k;
+      g.lineWidth = 2.5;
+      for (let i = 0; i < 3; i++) {
+        const a0 = this.t * 5 + i * (TAU / 3);
         g.beginPath();
-        for (let k = 0; k < 6; k++) {
-          const a = (k / 6) * TAU;
-          g.lineTo(Math.cos(a) * f.r, Math.sin(a) * f.r);
+        for (let s = 0; s <= 24; s++) {
+          const tt = s / 24;
+          const rad = 300 * tt * k + 8;
+          const a = a0 + tt * 3.2;
+          const px = this.vortexX + Math.cos(a) * rad, py = this.vortexY + Math.sin(a) * rad;
+          s === 0 ? g.moveTo(px, py) : g.lineTo(px, py);
         }
-        g.closePath();
-        g.fill();
-        g.strokeStyle = 'rgba(255,255,255,0.35)';
-        g.lineWidth = 2;
         g.stroke();
-      } else if (f.type === 'flyer') {
-        g.beginPath();
-        g.moveTo(0, -f.r);
-        g.lineTo(f.r, f.r * 0.7);
-        g.lineTo(-f.r, f.r * 0.7);
-        g.closePath();
-        g.fill();
+      }
+      g.globalAlpha = 1;
+    }
+
+    // стены лабиринта и ворота, через которые входят пешие
+    for (const [a, b, y] of this.wallsOf()) {
+      const x0 = a * w, x1 = b * w, wy = y * h;
+      g.fillStyle = 'rgba(0,0,0,0.35)';
+      g.fillRect(x0, wy + 6, x1 - x0, 12);
+      g.fillStyle = hall.wall;
+      g.fillRect(x0, wy - 9, x1 - x0, 18);
+      g.fillStyle = hall.wallTop;
+      g.fillRect(x0, wy - 9, x1 - x0, 5);
+      g.fillStyle = 'rgba(0,0,0,0.25)';
+      for (let x = x0 + 24; x < x1 - 6; x += 34) g.fillRect(x, wy - 4, 2, 13);
+    }
+    {
+      const ex = (this.mirror() ? 0.86 : 0.14) * w;
+      g.fillStyle = hall.wall;
+      g.fillRect(ex - 34, 0, 8, h * 0.1); g.fillRect(ex + 26, 0, 8, h * 0.1);
+      g.fillStyle = hall.wallTop;
+      g.fillRect(ex - 38, h * 0.1 - 4, 16, 5); g.fillRect(ex + 22, h * 0.1 - 4, 16, 5);
+      r.glow(ex, h * 0.03, 50, hall.torch, 0.35);
+    }
+
+    // враги: дальние раньше, ближние поверх
+    this.foes.sort((a, b) => a.y - b.y);
+    for (const f of this.foes) this.drawFoe(ctx, f);
+
+    for (const b of this.bolts) {
+      r.glow(b.x, b.y, 34, '#ff7a3c', 0.9);
+      r.circle(b.x, b.y, 8, '#ffe08a');
+    }
+
+    // эффекты заклинаний
+    for (const f of this.fx) {
+      const k = f.t / f.life;
+      if (f.kind === 'ring') {
+        g.globalAlpha = k;
+        r.ring(f.x, f.y, f.radius * (1 - k * k), f.color, 2 + k * 6);
+        g.globalAlpha = 1;
+        r.glow(f.x, f.y, f.radius * 1.2, f.color, 0.35 * k);
       } else {
-        g.beginPath();
-        g.arc(0, 0, f.r, 0, TAU);
-        g.fill();
-      }
-      if (f.frozen > 0) {
-        g.strokeStyle = 'rgba(200,240,255,0.9)';
-        g.lineWidth = 2;
-        g.beginPath(); g.arc(0, 0, f.r + 4, 0, TAU); g.stroke();
-      }
-      g.restore();
-      if (f.hp < f.maxHp) {
-        const w = f.r * 2;
-        r.roundRect(f.x - f.r, f.y - f.r - 9, w, 3, 1.5, 'rgba(0,0,0,0.5)');
-        r.roundRect(f.x - f.r, f.y - f.r - 9, w * (f.hp / f.maxHp), 3, 1.5, '#7dffb0');
+        g.lineJoin = 'round';
+        for (const [lw, a, col] of [[9, 0.25, f.color], [2.5, 1, '#ffffff']] as const) {
+          g.globalAlpha = a * k;
+          g.strokeStyle = col;
+          g.lineWidth = lw;
+          g.beginPath();
+          for (let i = 0; i + 3 < f.pts.length; i += 2) {
+            const x0 = f.pts[i], y0 = f.pts[i + 1], x1 = f.pts[i + 2], y1 = f.pts[i + 3];
+            const segs = Math.max(3, Math.floor(Math.hypot(x1 - x0, y1 - y0) / 22));
+            g.moveTo(x0, y0);
+            for (let s = 1; s <= segs; s++) {
+              const tt = s / segs;
+              const jit = s === segs ? 0 : 9;
+              g.lineTo(x0 + (x1 - x0) * tt + Math.sin(i * 7 + s * 13 + Math.floor(this.t * 40)) * jit,
+                       y0 + (y1 - y0) * tt + Math.cos(i * 5 + s * 17 + Math.floor(this.t * 40)) * jit);
+            }
+          }
+          g.stroke();
+        }
+        g.globalAlpha = 1;
       }
     }
 
     r.drawParticles();
-    r.drawPopups();
 
-    // чернильный след
-    if (this.stroke.length > 1) {
-      g.lineJoin = 'round';
-      g.lineCap = 'round';
-      // два прохода: широкий светящийся и тонкий яркий поверх
-      g.globalCompositeOperation = 'lighter';
-      for (const [w, a] of [[14, 0.18], [4, 0.95]] as const) {
-        g.strokeStyle = `rgba(140,210,255,${a})`;
-        g.lineWidth = w;
-        g.beginPath();
-        g.moveTo(this.stroke[0].x, this.stroke[0].y);
-        for (let i = 1; i < this.stroke.length; i++) g.lineTo(this.stroke[i].x, this.stroke[i].y);
-        g.stroke();
-      }
-      g.globalCompositeOperation = 'source-over';
-    }
+    // чернильный след: текущий росчерк и догорающий прошлый
+    if (this.ghostT > 0 && this.ghost.length > 1) this.drawStroke(g, this.ghost, this.ghostColor, this.ghostT / 0.5);
+    if (this.stroke.length > 1) this.drawStroke(g, this.stroke, '#8fd6ff', 1);
 
     // курсор пера
-    g.strokeStyle = this.drawing ? '#8fd6ff' : 'rgba(255,255,255,0.7)';
-    g.lineWidth = 2;
-    g.beginPath(); g.arc(this.cx, this.cy, this.drawing ? 9 : 6, 0, TAU); g.stroke();
+    const cx = this.cursor.x, cy = this.cursor.y;
+    r.glow(cx, cy, this.drawing ? 26 : 16, '#8fd6ff', this.drawing ? 0.8 : 0.4);
+    r.ring(cx, cy, this.drawing ? 8 : 6, this.drawing ? '#d8f2ff' : 'rgba(255,255,255,0.8)', 2);
+    r.circle(cx, cy, 1.8, '#ffffff');
 
+    r.drawPopups();
     r.restore();
 
-    r.ui();
-    r.roundRect(20, 22, 160, 10, 5, 'rgba(255,255,255,0.15)');
-    r.roundRect(20, 22, 160 * (this.hp / 100), 10, 5, '#ff6b6b');
-    r.roundRect(20, 38, 160, 8, 4, 'rgba(255,255,255,0.15)');
-    r.roundRect(20, 38, 160 * (this.mana / 100), 8, 4, '#6b9cff');
-    if (this.shield > 0) {
-      r.roundRect(20, 52, 160 * (this.shield / 100), 6, 3, '#7dd6ff');
-    }
-    r.text(`${Math.floor(this.score)}`, ctx.w - 82, 30, 26, '#ffffff', 'right');
-    r.text(`волна ${this.wave}`, ctx.w - 82, 56, 13, '#a9bbe0', 'right');
+    this.hud(ctx);
+  }
 
-    // подсказка по рунам + кулдауны
-    const runes: Rune[] = ['fire', 'ice', 'shield', 'chain', 'vortex'];
-    const labels: Record<Rune, string> = {
-      fire: 'молния ⚡ огонь', ice: 'треугольник △ лёд', shield: 'дуга ⌒ щит',
-      chain: 'зигзаг ⌁ цепь', vortex: 'спираль ◎ воронка',
-    };
-    runes.forEach((rn, i) => {
-      const y = ctx.h - 24 - (runes.length - 1 - i) * 20;
+  private drawStroke(g: CanvasRenderingContext2D, pts: Pt[], color: string, alpha: number) {
+    g.lineJoin = 'round';
+    g.lineCap = 'round';
+    // два прохода: широкий светящийся и тонкий яркий поверх
+    g.globalCompositeOperation = 'lighter';
+    for (const [lw, a] of [[14, 0.2], [4, 0.95]] as const) {
+      g.globalAlpha = a * alpha;
+      g.strokeStyle = color;
+      g.lineWidth = lw;
+      g.beginPath();
+      g.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i++) g.lineTo(pts[i].x, pts[i].y);
+      g.stroke();
+    }
+    g.globalAlpha = 1;
+    g.globalCompositeOperation = 'source-over';
+    g.lineCap = 'butt';
+  }
+
+  private drawFoe(ctx: SceneContext, f: Foe) {
+    const { r } = ctx;
+    const g = r.ctx;
+    const frozen = f.frozen > 0;
+    const R = f.r;
+    const walk = frozen ? 0 : Math.sin(this.t * 8 + f.wob);
+    const bob = f.type === 'bat' || f.type === 'boss' || f.type === 'frost' ? (frozen ? 0 : Math.sin(this.t * 5 + f.wob) * 3) : Math.abs(walk) * -2;
+    const flying = f.type === 'bat' || f.type === 'imp' || f.type === 'boss' || f.type === 'frost';
+
+    // тень на полу
+    g.fillStyle = 'rgba(0,0,0,0.35)';
+    g.beginPath(); g.ellipse(f.x, f.y + R * (flying ? 1.5 : 1.05), R * 0.9, R * 0.3, 0, 0, TAU); g.fill();
+    if (f.burn > 0) r.glow(f.x, f.y, R * 2.4, '#ff7a3c', 0.35);
+
+    g.save();
+    g.translate(f.x, f.y + bob);
+    switch (f.type) {
+      case 'imp': {
+        const flap = frozen ? 0.2 : Math.sin(this.t * 18 + f.wob);
+        // крылья
+        g.fillStyle = '#7a1f2e';
+        for (const s of [-1, 1]) {
+          g.beginPath();
+          g.moveTo(s * R * 0.5, -R * 0.1);
+          g.lineTo(s * R * 1.7, -R * (0.5 + flap * 0.7));
+          g.lineTo(s * R * 1.25, R * 0.1);
+          g.lineTo(s * R * 1.5, R * 0.45);
+          g.lineTo(s * R * 0.6, R * 0.35);
+          g.fill();
+        }
+        // хвост
+        g.strokeStyle = '#b23040'; g.lineWidth = 2.5; g.lineCap = 'round';
+        g.beginPath(); g.moveTo(0, R * 0.7); g.quadraticCurveTo(R * 0.9, R * 1.2, R * 0.7 + walk * 2, R * 1.7); g.stroke();
+        g.lineCap = 'butt';
+        // тело и голова
+        g.fillStyle = '#d94452';
+        g.beginPath(); g.ellipse(0, R * 0.25, R * 0.62, R * 0.72, 0, 0, TAU); g.fill();
+        g.beginPath(); g.arc(0, -R * 0.45, R * 0.62, 0, TAU); g.fill();
+        g.fillStyle = '#f0a0a8';
+        g.beginPath(); g.ellipse(0, R * 0.35, R * 0.36, R * 0.42, 0, 0, TAU); g.fill();
+        // рога
+        g.fillStyle = '#f4e3c0';
+        for (const s of [-1, 1]) {
+          g.beginPath(); g.moveTo(s * R * 0.28, -R * 0.9); g.lineTo(s * R * 0.72, -R * 1.5); g.lineTo(s * R * 0.58, -R * 0.75); g.fill();
+        }
+        // глаза и пасть
+        g.fillStyle = '#ffe14a';
+        g.beginPath(); g.ellipse(-R * 0.25, -R * 0.5, R * 0.17, R * 0.12, 0.4, 0, TAU); g.ellipse(R * 0.25, -R * 0.5, R * 0.17, R * 0.12, -0.4, 0, TAU); g.fill();
+        g.fillStyle = '#2a0810';
+        g.beginPath(); g.arc(0, -R * 0.2, R * 0.2, 0, Math.PI); g.fill();
+        break;
+      }
+      case 'bat': {
+        const flap = frozen ? 0.3 : Math.sin(this.t * 14 + f.wob);
+        g.fillStyle = '#3d2a66';
+        for (const s of [-1, 1]) {
+          const tipY = -R * (0.3 + flap * 0.9);
+          g.beginPath();
+          g.moveTo(s * R * 0.4, -R * 0.2);
+          g.lineTo(s * R * 2.0, tipY);
+          g.quadraticCurveTo(s * R * 1.7, tipY + R * 0.5, s * R * 1.45, tipY + R * 0.9);
+          g.quadraticCurveTo(s * R * 1.2, tipY + R * 0.55, s * R * 0.95, R * 0.55);
+          g.quadraticCurveTo(s * R * 0.7, R * 0.3, s * R * 0.4, R * 0.5);
+          g.fill();
+          g.strokeStyle = '#6a4fa0'; g.lineWidth = 1.5;
+          g.beginPath(); g.moveTo(s * R * 0.4, -R * 0.2); g.lineTo(s * R * 2.0, tipY); g.stroke();
+        }
+        // тело, уши
+        g.fillStyle = '#56408c';
+        g.beginPath(); g.ellipse(0, R * 0.1, R * 0.6, R * 0.8, 0, 0, TAU); g.fill();
+        for (const s of [-1, 1]) {
+          g.beginPath(); g.moveTo(s * R * 0.15, -R * 0.55); g.lineTo(s * R * 0.55, -R * 1.35); g.lineTo(s * R * 0.6, -R * 0.35); g.fill();
+        }
+        g.fillStyle = '#ff5a6b';
+        g.beginPath(); g.arc(-R * 0.24, -R * 0.2, R * 0.13, 0, TAU); g.arc(R * 0.24, -R * 0.2, R * 0.13, 0, TAU); g.fill();
+        g.fillStyle = '#ffffff';
+        g.beginPath(); g.moveTo(-R * 0.14, R * 0.12); g.lineTo(-R * 0.07, R * 0.36); g.lineTo(0, R * 0.12);
+        g.lineTo(R * 0.07, R * 0.36); g.lineTo(R * 0.14, R * 0.12); g.fill();
+        break;
+      }
+      case 'knight': {
+        // ноги
+        g.fillStyle = '#2b3350';
+        g.fillRect(-R * 0.42, R * 0.5, R * 0.32, R * (0.5 + walk * 0.12));
+        g.fillRect(R * 0.1, R * 0.5, R * 0.32, R * (0.5 - walk * 0.12));
+        // меч
+        g.save();
+        g.translate(R * 0.85, R * 0.05);
+        g.rotate(0.25 + walk * 0.15);
+        g.fillStyle = '#dfe6f5'; g.fillRect(-1.6, -R * 1.5, 3.2, R * 1.4);
+        g.fillStyle = '#c9a23a'; g.fillRect(-R * 0.26, -R * 0.14, R * 0.52, R * 0.12);
+        g.restore();
+        // торс
+        g.fillStyle = '#56628c';
+        g.beginPath(); g.moveTo(-R * 0.62, -R * 0.2); g.lineTo(R * 0.62, -R * 0.2); g.lineTo(R * 0.48, R * 0.6); g.lineTo(-R * 0.48, R * 0.6); g.fill();
+        g.fillStyle = '#7584b4';
+        g.fillRect(-R * 0.62, -R * 0.2, R * 1.24, R * 0.2);
+        // щит
+        g.fillStyle = '#8c2f3a';
+        g.beginPath(); g.moveTo(-R * 1.2, -R * 0.25); g.lineTo(-R * 0.35, -R * 0.25); g.lineTo(-R * 0.35, R * 0.3);
+        g.quadraticCurveTo(-R * 0.78, R * 0.85, -R * 1.2, R * 0.3); g.fill();
+        g.strokeStyle = '#e0c56a'; g.lineWidth = 1.8; g.stroke();
+        g.fillStyle = '#e0c56a';
+        g.fillRect(-R * 0.82, -R * 0.12, R * 0.1, R * 0.55); g.fillRect(-R * 1.0, R * 0.06, R * 0.46, R * 0.1);
+        // шлем
+        g.fillStyle = '#8a97c4';
+        g.beginPath(); g.arc(0, -R * 0.62, R * 0.5, Math.PI, 0); g.lineTo(R * 0.5, -R * 0.2); g.lineTo(-R * 0.5, -R * 0.2); g.fill();
+        g.fillStyle = '#12162a';
+        g.fillRect(-R * 0.36, -R * 0.66, R * 0.72, R * 0.16);
+        g.fillStyle = '#ff5a4a';
+        g.fillRect(-R * 0.26, -R * 0.63, R * 0.16, R * 0.09); g.fillRect(R * 0.1, -R * 0.63, R * 0.16, R * 0.09);
+        // плюмаж
+        g.fillStyle = '#d9434f';
+        g.beginPath(); g.moveTo(0, -R * 1.1); g.quadraticCurveTo(R * 0.6, -R * 1.6, R * 0.35 + walk * 1.5, -R * 0.95); g.lineTo(0, -R * 0.98); g.fill();
+        break;
+      }
+      case 'golem': {
+        const sw = walk * 0.2;
+        // руки
+        g.fillStyle = '#5c5a6e';
+        for (const s of [-1, 1]) {
+          g.save();
+          g.translate(s * R * 0.95, -R * 0.35);
+          g.rotate(s * (0.15 + sw * s));
+          g.fillRect(-R * 0.24, 0, R * 0.48, R * 0.95);
+          g.fillStyle = '#7b7890';
+          g.fillRect(-R * 0.3, R * 0.8, R * 0.6, R * 0.36);
+          g.restore();
+          g.fillStyle = '#5c5a6e';
+        }
+        // ноги
+        g.fillRect(-R * 0.6, R * 0.55, R * 0.46, R * 0.5);
+        g.fillRect(R * 0.14, R * 0.55, R * 0.46, R * 0.5);
+        // корпус из блоков
+        g.fillStyle = '#75728a';
+        g.beginPath(); g.moveTo(-R * 0.8, -R * 0.6); g.lineTo(R * 0.8, -R * 0.6); g.lineTo(R * 0.68, R * 0.62); g.lineTo(-R * 0.68, R * 0.62); g.fill();
+        g.fillStyle = '#8d8aa4';
+        g.fillRect(-R * 0.8, -R * 0.6, R * 1.6, R * 0.22);
+        g.strokeStyle = '#3d3b4e'; g.lineWidth = 1.6;
+        g.beginPath(); g.moveTo(-R * 0.5, -R * 0.38); g.lineTo(-R * 0.2, R * 0.05); g.lineTo(-R * 0.45, R * 0.4);
+        g.moveTo(R * 0.55, -R * 0.2); g.lineTo(R * 0.3, R * 0.25); g.stroke();
+        // руна в груди
+        const glow = frozen ? '#9fdcff' : '#ffb347';
+        r.glow(0, R * 0.02, R * 0.7, glow, 0.8);
+        g.strokeStyle = glow; g.lineWidth = 2.2;
+        g.beginPath(); g.arc(0, R * 0.02, R * 0.22, 0, TAU);
+        g.moveTo(0, -R * 0.2); g.lineTo(0, R * 0.24); g.stroke();
+        // голова
+        g.fillStyle = '#8d8aa4';
+        g.fillRect(-R * 0.36, -R * 1.08, R * 0.72, R * 0.5);
+        g.fillStyle = glow;
+        g.fillRect(-R * 0.24, -R * 0.9, R * 0.16, R * 0.1); g.fillRect(R * 0.08, -R * 0.9, R * 0.16, R * 0.1);
+        break;
+      }
+      case 'frost': {
+        // ледяной дух: парящий кристалл с осколками вокруг
+        r.glow(0, 0, R * 1.8, '#8fe0ff', 0.45);
+        g.fillStyle = '#bfeeff';
+        g.beginPath(); g.moveTo(0, -R * 1.3); g.lineTo(R * 0.75, -R * 0.1); g.lineTo(R * 0.35, R * 1.0); g.lineTo(-R * 0.35, R * 1.0); g.lineTo(-R * 0.75, -R * 0.1); g.closePath(); g.fill();
+        g.fillStyle = '#6fc4ee';
+        g.beginPath(); g.moveTo(0, -R * 1.3); g.lineTo(R * 0.75, -R * 0.1); g.lineTo(0, R * 0.2); g.closePath(); g.fill();
+        g.fillStyle = '#e8fbff';
+        g.beginPath(); g.moveTo(0, -R * 1.3); g.lineTo(0, R * 0.2); g.lineTo(-R * 0.75, -R * 0.1); g.closePath(); g.fill();
+        for (let k = 0; k < 3; k++) {
+          const a = this.t * 2 + f.wob + k * (TAU / 3);
+          const sx = Math.cos(a) * R * 1.35, sy = Math.sin(a) * R * 0.5 + R * 0.1;
+          g.fillStyle = '#d6f6ff';
+          g.beginPath(); g.moveTo(sx, sy - R * 0.3); g.lineTo(sx + R * 0.16, sy); g.lineTo(sx, sy + R * 0.3); g.lineTo(sx - R * 0.16, sy); g.fill();
+        }
+        g.fillStyle = '#1b3a5c';
+        g.beginPath(); g.arc(-R * 0.22, -R * 0.25, R * 0.1, 0, TAU); g.arc(R * 0.22, -R * 0.25, R * 0.1, 0, TAU); g.fill();
+        break;
+      }
+      case 'shaman': {
+        // шаман: балахон, рогатая маска, посох с шаром стихии оберега
+        const wc = f.ward ? ELEM[f.ward].color : '#8a8fa8';
+        g.fillStyle = '#2f2a4a';
+        g.beginPath(); g.moveTo(-R * 0.75, R * 1.05); g.lineTo(-R * 0.5, -R * 0.4); g.lineTo(R * 0.5, -R * 0.4); g.lineTo(R * 0.75, R * 1.05); g.closePath(); g.fill();
+        g.fillStyle = '#4a4274';
+        g.beginPath(); g.moveTo(-R * 0.3, R * 1.05); g.lineTo(-R * 0.14, -R * 0.2); g.lineTo(R * 0.14, -R * 0.2); g.lineTo(R * 0.3, R * 1.05); g.fill();
+        // маска
+        g.fillStyle = '#e8dcc0';
+        g.beginPath(); g.ellipse(0, -R * 0.75, R * 0.42, R * 0.5, 0, 0, TAU); g.fill();
+        g.fillStyle = '#2a1c1c';
+        g.beginPath(); g.ellipse(-R * 0.17, -R * 0.82, R * 0.1, R * 0.14, 0.3, 0, TAU); g.ellipse(R * 0.17, -R * 0.82, R * 0.1, R * 0.14, -0.3, 0, TAU); g.fill();
+        g.fillRect(-R * 0.12, -R * 0.52, R * 0.24, R * 0.05);
+        g.fillStyle = '#c9b48a';
+        for (const s of [-1, 1]) { g.beginPath(); g.moveTo(s * R * 0.3, -R * 1.1); g.lineTo(s * R * 0.7, -R * 1.7); g.lineTo(s * R * 0.42, -R * 0.95); g.fill(); }
+        // посох
+        g.strokeStyle = '#7a5a3a'; g.lineWidth = 3;
+        g.beginPath(); g.moveTo(R * 0.95, R * 1.05); g.lineTo(R * 0.95, -R * 1.2); g.stroke();
+        r.glow(R * 0.95, -R * 1.4, R * 0.9, wc, 0.8);
+        r.circle(R * 0.95, -R * 1.4, R * 0.24, wc);
+        break;
+      }
+      case 'boss': {
+        const flap = Math.sin(this.t * 4 + f.wob);
+        r.glow(0, 0, R * 2.6, '#ff3a4a', 0.3);
+        // крылья
+        g.fillStyle = '#3a0c18';
+        for (const s of [-1, 1]) {
+          g.beginPath();
+          g.moveTo(s * R * 0.5, -R * 0.4);
+          g.lineTo(s * R * 2.3, -R * (1.1 + flap * 0.3));
+          g.lineTo(s * R * 2.0, -R * 0.2);
+          g.lineTo(s * R * 2.4, R * 0.5);
+          g.lineTo(s * R * 1.6, R * 0.3);
+          g.lineTo(s * R * 1.5, R * 0.9);
+          g.lineTo(s * R * 0.6, R * 0.5);
+          g.fill();
+        }
+        // тело
+        g.fillStyle = '#7a1622';
+        g.beginPath(); g.moveTo(-R * 0.85, -R * 0.5); g.lineTo(R * 0.85, -R * 0.5); g.lineTo(R * 0.6, R * 1.0); g.lineTo(-R * 0.6, R * 1.0); g.fill();
+        g.fillStyle = '#a02434';
+        g.beginPath(); g.ellipse(0, R * 0.2, R * 0.5, R * 0.6, 0, 0, TAU); g.fill();
+        // когтистые лапы
+        g.fillStyle = '#5a0f1a';
+        for (const s of [-1, 1]) {
+          g.beginPath(); g.moveTo(s * R * 0.85, -R * 0.4); g.lineTo(s * R * 1.25, R * 0.35 + flap * 4); g.lineTo(s * R * 0.95, R * 0.45); g.lineTo(s * R * 0.7, -R * 0.1); g.fill();
+        }
+        // голова и рога
+        g.fillStyle = '#8c1c2a';
+        g.beginPath(); g.arc(0, -R * 0.8, R * 0.52, 0, TAU); g.fill();
+        g.fillStyle = '#efe0c0';
+        for (const s of [-1, 1]) {
+          g.beginPath();
+          g.moveTo(s * R * 0.3, -R * 1.15);
+          g.quadraticCurveTo(s * R * 1.1, -R * 1.5, s * R * 0.95, -R * 2.05);
+          g.quadraticCurveTo(s * R * 0.7, -R * 1.45, s * R * 0.48, -R * 1.0);
+          g.fill();
+        }
+        // глаза и пасть горят
+        const eye = frozen ? '#9fdcff' : '#ffd166';
+        r.glow(0, -R * 0.8, R * 0.7, eye, 0.5);
+        g.fillStyle = eye;
+        g.beginPath(); g.moveTo(-R * 0.36, -R * 0.95); g.lineTo(-R * 0.08, -R * 0.82); g.lineTo(-R * 0.34, -R * 0.76); g.fill();
+        g.beginPath(); g.moveTo(R * 0.36, -R * 0.95); g.lineTo(R * 0.08, -R * 0.82); g.lineTo(R * 0.34, -R * 0.76); g.fill();
+        g.beginPath(); g.moveTo(-R * 0.26, -R * 0.56); g.lineTo(-R * 0.13, -R * 0.46); g.lineTo(0, -R * 0.56); g.lineTo(R * 0.13, -R * 0.46); g.lineTo(R * 0.26, -R * 0.56); g.lineTo(R * 0.14, -R * 0.38); g.lineTo(-R * 0.14, -R * 0.38); g.fill();
+        break;
+      }
+    }
+
+    // лёд поверх: полупрозрачный панцирь и иглы; вспышка попадания
+    if (frozen) {
+      g.fillStyle = 'rgba(160,225,255,0.38)';
+      g.beginPath(); g.arc(0, 0, R * 1.15, 0, TAU); g.fill();
+      g.strokeStyle = 'rgba(225,246,255,0.9)'; g.lineWidth = 2;
+      g.beginPath();
+      for (let k = 0; k < 6; k++) {
+        const a = (k / 6) * TAU;
+        g.moveTo(Math.cos(a) * (R * 1.15), Math.sin(a) * (R * 1.15));
+        g.lineTo(Math.cos(a) * (R * 1.15 + 7), Math.sin(a) * (R * 1.15 + 7));
+      }
+      g.stroke();
+    }
+    if (f.ward && f.stun <= 0) {
+      // оберег: пузырь цвета стихии, которой его можно сбить
+      const wc = ELEM[f.ward].color;
+      g.strokeStyle = wc; g.lineWidth = 2.5;
+      g.globalAlpha = 0.55 + Math.sin(this.t * 5) * 0.2;
+      g.beginPath(); g.arc(0, -R * 0.15, R * (f.type === 'boss' ? 2.0 : 1.75), 0, TAU); g.stroke();
+      g.globalAlpha = 0.1;
+      g.fillStyle = wc; g.fill();
+      g.globalAlpha = 1;
+    }
+    if (f.stun > 0) {
+      // оглушён: звёздочки по кругу над головой
+      g.fillStyle = '#ffd166';
+      for (let k = 0; k < 3; k++) {
+        const a = this.t * 6 + k * (TAU / 3);
+        g.beginPath(); g.arc(Math.cos(a) * R * 0.7, -R * 1.5 + Math.sin(a) * R * 0.2, 2.5, 0, TAU); g.fill();
+      }
+    }
+    if (f.hurt > 0.03) {
+      g.globalAlpha = clamp(f.hurt * 5, 0, 0.7);
+      g.fillStyle = '#ffffff';
+      g.beginPath(); g.arc(0, 0, R * 1.1, 0, TAU); g.fill();
+      g.globalAlpha = 1;
+    }
+    g.restore();
+
+    // Значок над врагом: чем его бить. У обычных — слабость, у шамана и
+    // босса — стихия, которой сбивается оберег.
+    const hint = f.ward && f.stun <= 0 ? f.ward : FOE[f.type].weak;
+    if (hint) {
+      const e = ELEM[hint];
+      const hy = f.y - R * (f.type === 'boss' ? 2.5 : f.type === 'knight' || f.type === 'shaman' ? 2.25 : 1.95) - 6;
+      r.circle(f.x, hy, f.ward ? 9 : 6.5, 'rgba(8,10,26,0.8)');
+      r.ring(f.x, hy, f.ward ? 9 : 6.5, e.color, 1.5);
+      r.text(e.symbol, f.x, hy + 0.5, f.ward ? 11 : 8, e.color, 'center', 800);
+    }
+    if (f.type !== 'boss' && f.hp < f.maxHp) {
+      r.bar(f.x - R, f.y - R * (f.type === 'knight' ? 1.9 : 1.6) - 6, R * 2, 3.5, f.hp / f.maxHp, '#7dffb0', 'rgba(0,0,0,0.55)');
+    }
+  }
+
+  /** Маленький контур руны — для подсказок и списка комбо. */
+  private glyph(g: CanvasRenderingContext2D, rn: Rune, x: number, y: number, s: number, color: string, lw = 2) {
+    const pts = this.glyphs[rn];
+    g.strokeStyle = color;
+    g.lineWidth = lw;
+    g.lineJoin = 'round'; g.lineCap = 'round';
+    g.beginPath();
+    for (let k = 0; k < pts.length; k++) {
+      const px = x + pts[k].x * s, py = y + pts[k].y * s;
+      k === 0 ? g.moveTo(px, py) : g.lineTo(px, py);
+    }
+    g.stroke();
+    g.lineCap = 'butt';
+  }
+
+  private hud(ctx: SceneContext) {
+    const { r } = ctx;
+    const g = r.ctx;
+    const w = ctx.w, h = ctx.h;
+    r.ui();
+    r.vignette(0.45);
+
+    r.panel(12, 12, 176, this.shield > 0 ? 54 : 42, 10, 0.5);
+    r.bar(40, 20, 140, 9, this.hp / this.maxHp, this.hp < 30 ? '#ff5050' : '#ff7676');
+    r.text('♥', 20, 25, 13, '#ff7676');
+    r.bar(40, 35, 140, 8, this.mana / 100, '#6b9cff');
+    r.text('✦', 20, 39.5, 12, '#6b9cff');
+    if (this.shield > 0) {
+      r.bar(40, 49, 140, 6, this.shield / 100, '#7dd6ff');
+      r.text('◈', 20, 52.5, 11, '#7dd6ff');
+    }
+    r.label(`${Math.floor(this.score)}`, w - 70, 28, 26, '#ffffff', 'right', 800);
+    r.label(`волна ${Math.max(1, this.wave)}`, w - 70, 50, 12, '#c0b4e6', 'right');
+
+    // полоса здоровья босса
+    const boss = this.foes.find(f => f.type === 'boss');
+    if (boss) {
+      const bw = Math.min(320, w * 0.38);
+      const need = boss.ward && boss.stun <= 0 ? ` · бей комбо: ${ELEM[boss.ward].name}` : boss.stun > 0 ? ' · оглушён!' : '';
+      r.label(`АРХИДЕМОН${need}`, w / 2, 20, 11, boss.ward && boss.stun <= 0 ? ELEM[boss.ward].color : '#ff9aa5', 'center', 800);
+      r.bar(w / 2 - bw / 2, 29, bw, 9, boss.hp / boss.maxHp, '#ff4d5e', 'rgba(8,12,26,0.6)');
+    }
+
+    // руны столбиком слева: внизу по центру стоит ядро
+    const top = this.shield > 0 ? 74 : 62;
+    const cell = Math.min(54, (h - top - 10) / RUNES.length - 5);
+    RUNES.forEach((rn, i) => {
+      const info = RUNE_INFO[rn];
+      const x = 12;
+      const y0 = top + i * (cell + 5);
       const cd = this.cooldowns[rn];
-      const ready = cd <= 0 && this.mana >= InkRunes.COSTS[rn];
-      r.text(labels[rn], 20, y, 12, ready ? '#cfe0ff' : 'rgba(180,195,225,0.35)');
+      const ready = cd <= 0 && this.mana >= info.cost;
+      const first = this.lastCast?.rune === rn;
+      r.panel(x, y0, cell, cell, 10, 0.6);
+      if (first) { g.strokeStyle = info.color; g.lineWidth = 2; g.stroke(); }
+      g.globalAlpha = ready ? 1 : 0.35;
+      const gx = x + cell / 2, gy = y0 + cell * 0.42, s = cell * 0.27;
+      this.glyph(g, rn, gx, gy, s, info.color, 2.2);
+      // точка — откуда удобно начать
+      r.circle(gx + this.glyphs[rn][0].x * s, gy + this.glyphs[rn][0].y * s, 2.2, '#ffffff');
+      r.text(info.name, gx, y0 + cell - 9, Math.min(9.5, cell * 0.17), info.color, 'center', 700);
+      g.globalAlpha = 1;
+      if (cd > 0) r.roundRect(x, y0 + cell - 3, cell * clamp(cd / info.cd, 0, 1), 3, 1.5, info.color);
     });
 
-    if (this.lastRune) {
-      const ok = this.lastRune.score >= InkRunes.MIN_SCORE;
-      r.text(
-        ok ? `${this.lastRune.name.toUpperCase()} ${(this.lastRune.score * 100).toFixed(0)}%` : 'руна не распознана',
-        ctx.w / 2, 80, 20, ok ? '#7dffb0' : '#ff8080', 'center'
-      );
+    // комбо столбиком справа: открытые — парой рун, следующее — с номером волны
+    const rowH = 25, colW = 150;
+    const cx0 = w - colW - 12;
+    let cy = 74;
+    for (const c of COMBOS) {
+      const open = this.unlocked.includes(c.id);
+      if (!open && c.wave > this.wave + 2) continue;
+      if (cy + rowH > h - 8) break;
+      const armed = open && !!this.lastCast && (this.lastCast.rune === c.a || this.lastCast.rune === c.b);
+      const fresh = open && this.unlockFlash > 0 && this.unlocked[this.unlocked.length - 1] === c.id;
+      r.panel(cx0, cy, colW, rowH - 3, 8, armed ? 0.85 : 0.5);
+      if (armed || fresh) {
+        g.globalAlpha = fresh ? 0.5 + Math.sin(this.t * 10) * 0.5 : 1;
+        g.strokeStyle = c.color; g.lineWidth = 1.5; g.stroke();
+        g.globalAlpha = 1;
+      }
+      if (open) {
+        this.glyph(g, c.a, cx0 + 14, cy + 11, 6.5, RUNE_INFO[c.a].color, 1.6);
+        r.text('+', cx0 + 27, cy + 11, 10, '#8fa3cc', 'center', 700);
+        this.glyph(g, c.b, cx0 + 40, cy + 11, 6.5, RUNE_INFO[c.b].color, 1.6);
+        r.text(c.name, cx0 + 54, cy + 11.5, 8.5, armed ? '#ffffff' : c.color, 'left', 700);
+      } else {
+        r.text(`🔒 комбо · волна ${c.wave}`, cx0 + 12, cy + 11.5, 9, '#6f7ea6', 'left', 600);
+      }
+      cy += rowH;
+    }
+
+    // тройное комбо лечения — отдельной строкой под остальными
+    if (this.wave >= HEAL_WAVE - 1 && cy + rowH <= h - 8) {
+      const open = this.wave >= HEAL_WAVE;
+      const ready = open && this.healCd <= 0;
+      r.panel(cx0, cy, colW, rowH - 3, 8, 0.5);
+      if (open) {
+        HEAL_RUNES.forEach((rn, i) => {
+          const done = this.history.some(x => x.rune === rn && this.t - x.t < HEAL_WINDOW);
+          g.globalAlpha = ready ? 1 : 0.35;
+          this.glyph(g, rn, cx0 + 13 + i * 18, cy + 11, 6, done ? '#7dffb0' : RUNE_INFO[rn].color, 1.6);
+        });
+        g.globalAlpha = 1;
+        r.text(ready ? 'ИСЦЕЛЕНИЕ' : `лечение ${Math.ceil(this.healCd)} с`, cx0 + 68, cy + 11.5, 8.5, ready ? '#7dffb0' : '#6f7ea6', 'left', 700);
+      } else {
+        r.text(`🔒 лечение · волна ${HEAL_WAVE}`, cx0 + 12, cy + 11.5, 9, '#6f7ea6', 'left', 600);
+      }
+    }
+
+    // окно комбо: первая руна уже есть, ждём вторую
+    if (this.lastCast && this.unlocked.length > 0) {
+      const info = RUNE_INFO[this.lastCast.rune];
+      const k = this.lastCast.t / COMBO_WINDOW;
+      const bx = w / 2, by = boss ? 58 : 34;
+      r.circle(bx, by, 15, 'rgba(8,12,26,0.7)');
+      this.glyph(g, this.lastCast.rune, bx, by, 8, info.color, 1.8);
+      g.strokeStyle = info.color; g.lineWidth = 2.5;
+      g.beginPath(); g.arc(bx, by, 15, -Math.PI / 2, -Math.PI / 2 + TAU * k); g.stroke();
+    }
+
+    if (this.message) {
+      g.globalAlpha = clamp(this.message.t * 2.5, 0, 1);
+      r.label(this.message.text, w / 2, boss ? 100 : 84, 20, this.message.color, 'center', 800);
+      g.globalAlpha = 1;
     }
 
     r.restore();

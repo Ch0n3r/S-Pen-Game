@@ -1,30 +1,37 @@
-import { Scene, SceneContext } from '../core/Engine';
+import { duel } from '../core/Duel';
+import { Scene, SceneContext, owns } from '../core/Engine';
+import { skinColor } from '../core/Shop';
 import { Shell } from '../core/Shell';
-import { clamp, damp, fbm, lerp, makeNoise1D, makeRng, TAU } from '../core/math';
+import { clamp, compact, damp, fbm, lerp, makeNoise1D, makeRng, mixHex, TAU } from '../core/math';
 
-/** Смешение двух hex-цветов. Нужно для плавной смены времени суток. */
-function mix(a: string, b: string, t: number): string {
-  const pa = parseInt(a.slice(1), 16);
-  const pb = parseInt(b.slice(1), 16);
-  const ch = (sh: number) => Math.round(
-    lerp((pa >> sh) & 255, (pb >> sh) & 255, t)
-  );
-  return `rgb(${ch(16)},${ch(8)},${ch(0)})`;
-}
+interface Ring { x: number; y: number; r: number; taken: boolean; missed: boolean; }
+/** Камень. amp > 0 — он ходит вверх-вниз вокруг baseY. */
+interface Rock { x: number; y: number; baseY: number; amp: number; phase: number; r: number; spin: number; rot: number; dead: boolean; }
+/** Вращающаяся перекладина: ось в середине коридора, пролетать надо в просвет. */
+interface Spinner { x: number; y: number; len: number; rot: number; spin: number; }
 
-interface Ring { x: number; y: number; r: number; taken: boolean; }
-interface Rock { x: number; y: number; r: number; spin: number; }
+/** Локация: набор цветов. Сменяются каждые ZONE_LEN пикселей пути. */
+interface Zone { name: string; sky: [string, string, string]; far: [string, string]; rock: [string, string]; rim: string; stone: string; sun: string; mote: string; }
+const ZONES: Zone[] = [
+  { name: 'НОЧНОЙ КАНЬОН', sky: ['#060818', '#0d1533', '#1a2a5c'], far: ['#0d1536', '#131d47'], rock: ['#1a2a5e', '#0c1434'], rim: '#6f8fe0', stone: '#46578f', sun: '#8fa8ff', mote: '#ffffff' },
+  { name: 'ЛАВОВЫЕ ПЕЩЕРЫ', sky: ['#140406', '#3a0d0a', '#7a2a10'], far: ['#240a0a', '#3a1210'], rock: ['#3a1512', '#150606'], rim: '#ff8a3c', stone: '#6a3a30', sun: '#ff7a3c', mote: '#ffb347' },
+  { name: 'ЛЕДНИК', sky: ['#0a2038', '#2a5f86', '#a8d8ea'], far: ['#1d4666', '#2f6a8e'], rock: ['#3f7fa6', '#173450'], rim: '#e6fbff', stone: '#8fc4dc', sun: '#ffffff', mote: '#ffffff' },
+  { name: 'РАССВЕТ', sky: ['#2a1c4a', '#7a3f70', '#e08a52'], far: ['#4a2c5e', '#5e3464'], rock: ['#3b2748', '#1c1226'], rim: '#ffb07a', stone: '#6a4a5e', sun: '#ffb070', mote: '#ffe2b0' },
+];
+interface Orb { x: number; y: number; taken: boolean; }
 
 /**
  * SKY DRIFTER — самолёт в процедурном каньоне.
  *
  * Управление:
- *   наклон пера влево/вправо  — крен, самолёт доворачивает
- *   наклон вперёд/назад       — тангаж (набор/снижение)
- *   кнопка стилуса            — форсаж (греется, нужен отпуск)
+ *   наклон вперёд/назад  — набор и снижение
+ *   наклон влево/вправо  — сбросить или прибавить ход
+ *   кнопка стилуса       — форсаж (греется, нужен отпуск)
  *
- * Ключевая идея физики: наклон задаёт не позицию, а УГЛОВОЕ УСКОРЕНИЕ.
- * Позиционное управление ощущается как "мышь", инерционное — как полёт.
+ * Наклон задаёт вертикальную СКОРОСТЬ, к которой самолёт плавно приходит.
+ * Раньше он задавал ускорение почти без сопротивления: машина продолжала
+ * набирать высоту секундами после того, как перо вернули в нейтраль, и её
+ * приходилось «ловить» встречным наклоном. Теперь отпустил — выровнялся.
  */
 export class SkyDrifter implements Scene {
   name = 'sky';
@@ -35,7 +42,7 @@ export class SkyDrifter implements Scene {
 
   // самолёт
   private px = 0; private py = 0;
-  private vx = 0; private vy = 0;
+  private vy = 0;
   private roll = 0;          // визуальный крен
   private heading = 0;       // направление носа, рад
   private speed = 0;
@@ -43,42 +50,62 @@ export class SkyDrifter implements Scene {
 
   private heat = 0;          // 0..1, форсаж
   private overheated = false;
-  private shield = 0;
+  private boosting = false;
+  private shield = 0;        // сколько ударов ещё выдержит
+  /** Рычаги: тангаж и ход. Держатся там, куда их поставили. */
+  private leverX = 0; private leverY = 0;
+  private shieldFlash = 0;
 
   private rings: Ring[] = [];
   private rocks: Rock[] = [];
+  private spinners: Spinner[] = [];
+  private zoneBanner = 0;
+  private lastZone = 0;
+  private orbs: Orb[] = [];
   private distance = 0;
   private score = 0;
   private combo = 1;
   private comboTimer = 0;
   private alive = true;
   private deadTimer = 0;
+  private crashReason = '';
   private spawnCursor = 0;
+  private lastOrbAt = 0;
+  private lastSpinnerAt = 0;
+  private t = 0;
   /** Звёзды дальнего плана. Хранятся в мировых координатах и зацикливаются
    *  по мере полёта — так не нужен бесконечный массив. */
   private stars: { x: number; y: number; z: number }[] = [];
-  private shell = new Shell('sky', () => this.restart());
+  private shell = new Shell('sky', () => this.restart(), () => this.revive());
   private ctxRef: SceneContext | null = null;
 
   /** Сколько мира впереди старта держим пустым, px. */
   private static readonly SAFE_ZONE = 900;
 
-  private static readonly BASE_SPEED = 260;
-  private static readonly BOOST_SPEED = 520;
-  private static readonly VERT_ACCEL = 1000;  // px/с² при полном наклоне
+  private static readonly BASE_SPEED = 250;
+  private static readonly BOOST_SPEED = 480;
+  /** Угол тангажа при полном наклоне, рад (~66°). */
+  private static readonly MAX_PITCH = 1.15;
   /** Насколько наклон вбок меняет ход относительно крейсерского. */
-  private static readonly SPEED_RANGE = 170;
-  private static readonly MIN_SPEED = 120;
+  private static readonly SPEED_RANGE = 190;
+  private static readonly MIN_SPEED = 95;
+  private static readonly ZONE_LEN = 9000;
+  /** Сколько движения пера (в долях экрана) даёт полный ход рычага. */
+  private static readonly LEVER_GAIN = 3.6;
   private static readonly SEG = 40;           // шаг сэмплирования каньона, px
+  private static readonly HULL = 12;
 
   enter(ctx: SceneContext) {
     this.ctxRef = ctx;
     this.restart();
   }
 
+  suspend(ctx: SceneContext) { this.shell.pause(ctx); }
+
   private restart() {
     const ctx = this.ctxRef!;
-    const seed = (Date.now() & 0xffff) || 7;
+    // В игре вдвоём пещера общая: оба летят по одному и тому же зерну.
+    const seed = duel.connected ? duel.seed : (Date.now() & 0xffff) || 7;
     this.noiseTop = makeNoise1D(seed);
     this.noiseBot = makeNoise1D(seed ^ 0x9e37);
     this.rng = makeRng(seed);
@@ -87,48 +114,64 @@ export class SkyDrifter implements Scene {
     // а коридор в этой точке мог быть смещён шумом — и раунд начинался
     // мгновенным ударом о скалу.
     this.px = 0;
-    const start = this.corridor(0);
-    this.py = (start.top + start.bottom) / 2;
+    this.py = this.mid(0);
     this.prevX = this.px; this.prevY = this.py;
-    this.vx = SkyDrifter.BASE_SPEED; this.vy = 0;
+    this.vy = 0;
     this.heading = 0; this.roll = 0; this.speed = SkyDrifter.BASE_SPEED;
-    this.heat = 0; this.overheated = false; this.shield = 1.5;
-    this.rings = []; this.rocks = [];
-    this.stars = [];
-    for (let i = 0; i < 140; i++) {
-      this.stars.push({ x: this.rng() * 2400, y: (this.rng() * 2 - 1) * 900, z: 0.15 + this.rng() * 0.5 });
+    this.heat = 0; this.overheated = false; this.boosting = false;
+    this.leverX = 0; this.leverY = 0;
+    this.shield = owns(ctx.save, 'perk_shield') ? 2 : 1; this.shieldFlash = 0;
+    this.rings.length = 0; this.rocks.length = 0; this.orbs.length = 0; this.spinners.length = 0;
+    this.zoneBanner = 0; this.lastZone = 0;
+    this.stars.length = 0;
+    for (let i = 0; i < 120; i++) {
+      this.stars.push({ x: this.rng() * 2400, y: this.rng(), z: 0.1 + this.rng() * 0.4 });
     }
     this.distance = 0; this.score = 0; this.combo = 1; this.comboTimer = 0;
-    this.alive = true; this.deadTimer = 0; this.spawnCursor = 0;
+    this.alive = true; this.deadTimer = 0; this.spawnCursor = 200; this.lastOrbAt = 0; this.lastSpinnerAt = 0;
 
-    ctx.r.camX = this.px;
+    ctx.r.camX = this.px + 180;
     ctx.r.camY = this.py;
     ctx.r.camZoom = 1;
+    ctx.r.camRot = 0;
+    this.generateAhead(ctx);
+    this.shell.score = () => this.score;
     this.shell.begin(ctx);
   }
 
-  /** Границы каньона в мировой точке x. Ширина сужается с дистанцией. */
-  private corridor(x: number): { top: number; bottom: number } {
-    const s = x * 0.0016;
-    const mid = fbm(this.noiseTop, s, 4) * 220;
-    const tighten = clamp(1 - x / 60000, 0.42, 1);      // к 60 км коридор вдвое уже
-    const halfWidth = (200 + fbm(this.noiseBot, s * 1.7 + 50, 3) * 80) * tighten;
-    return { top: mid - halfWidth, bottom: mid + halfWidth };
+  /** Осевая линия туннеля. Чем дальше, тем сильнее его «ломает» по вертикали:
+   *  пологий каньон превращается в крутые подъёмы и провалы. */
+  private mid(x: number) {
+    const steep = clamp((x - 2500) / 26000, 0, 1);
+    return fbm(this.noiseTop, x * 0.0016, 4) * (220 + steep * 520);
+  }
+
+  private halfWidth(x: number) {
+    // Каньон сужается с дистанцией, но не до непроходимого: раньше к 60 км
+    // щель становилась уже самолёта с камнем — проигрыш без вариантов.
+    const tighten = clamp(1 - x / 70000, 0.6, 1);
+    // Ширина меряется по вертикали, а на крутом склоне проход «поперёк» уже.
+    // Растягиваем её по уклону, чтобы просвет оставался тем же.
+    // Уклон берём по широкой базе: по узкой он скачет, и стены идут «пилой».
+    const slope = (this.mid(x + 150) - this.mid(x - 150)) / 300;
+    const stretch = Math.min(Math.sqrt(1 + slope * slope), 1.9);
+    return (205 + fbm(this.noiseBot, x * 0.0027 + 50, 3) * 65) * tighten * stretch;
   }
 
   update(ctx: SceneContext, dt: number) {
     this.ctxRef = ctx;
     if (!this.shell.update(ctx, dt)) return;
     const { pen, r, audio } = ctx;
+    this.t += dt;
 
     if (!this.alive) {
       this.deadTimer += dt;
-      r.camZoom = damp(r.camZoom, 1.6, 0.4, dt);
-      if (this.deadTimer > 1.4) {
+      r.camZoom = damp(r.camZoom, 1.35, 0.4, dt);
+      if (this.deadTimer > 1.2) {
         this.shell.finish(ctx, {
-          title: 'РАЗБИЛСЯ',
+          title: this.crashReason,
           score: this.score,
-          note: `${(this.distance / 1000).toFixed(2)} км пройдено`,
+          note: `${(this.distance / 1000).toFixed(2)} км`,
         });
       }
       return;
@@ -138,113 +181,209 @@ export class SkyDrifter implements Scene {
 
     // --- форсаж с перегревом ---------------------------------------------
     const wantBoost = pen.button && !this.overheated;
+    if (wantBoost && !this.boosting) audio.boost();
+    this.boosting = wantBoost;
     if (wantBoost) {
-      this.heat = clamp(this.heat + dt * 0.42, 0, 1);
-      if (this.heat >= 1) { this.overheated = true; audio.fail(); r.addShake(6); }
+      this.heat = clamp(this.heat + dt * (owns(ctx.save, 'sky_cool') ? 0.26 : 0.4), 0, 1);
+      if (this.heat >= 1) { this.overheated = true; audio.fail(); r.addShake(6); ctx.input.vibrate(40); }
     } else {
-      this.heat = clamp(this.heat - dt * 0.30, 0, 1);
-      if (this.overheated && this.heat < 0.25) this.overheated = false;
+      this.heat = clamp(this.heat - dt * 0.32, 0, 1);
+      if (this.overheated && this.heat < 0.3) this.overheated = false;
     }
-    // --- управление --------------------------------------------------------
-    //
-    // Две оси разведены честно:
-    //   наклон вперёд/назад — нос вверх и вниз;
-    //   наклон влево/вправо — ход вперёд и назад, самолёт ездит по экрану.
-    //
-    // Раньше tiltX крутил heading, а синус heading прибавлялся к вертикальной
-    // скорости — из-за чего наклон вбок поднимал машину, а горизонтального
-    // управления не было вовсе: скорость держалась константой.
-    const tiltY = pen.tiltY;
 
-    // Вертикаль: наклон задаёт ускорение, не позицию — так чувствуется полёт.
-    this.vy += tiltY * SkyDrifter.VERT_ACCEL * dt;
-    this.vy = damp(this.vy, this.vy * 0.88, 0.32, dt);
-    this.vy = clamp(this.vy, -640, 640);
+    // --- управление --------------------------------------------------------
+    // Наклон пера — это ТАНГАЖ: нос вверх или вниз. Скорость остаётся той же
+    // и просто раскладывается по курсу. Раньше наклон задавал вертикальную
+    // скорость отдельно от хода: на самом малом ходу самолёт всё равно
+    // взмывал свечкой.
+    // Рычаги набираются движением пера и остаются на месте: вверх-вниз —
+    // тангаж, влево-вправо — ход. Наклон пера больше не используется: он сам
+    // возвращался к нулю, и держать курс приходилось постоянным движением.
+    const d = ctx.input.consumeDelta();
+    this.leverY = clamp(this.leverY + d.dy * SkyDrifter.LEVER_GAIN, -1, 1);
+    this.leverX = clamp(this.leverX + d.dx * SkyDrifter.LEVER_GAIN, -1, 1);
+    this.heading = damp(this.heading, this.leverY * SkyDrifter.MAX_PITCH, 0.09, dt);
 
     // Горизонталь: наклон вбок сдвигает целевую скорость относительно потока.
-    const cruise = wantBoost ? SkyDrifter.BOOST_SPEED : SkyDrifter.BASE_SPEED;
-    const target = cruise + pen.tiltX * SkyDrifter.SPEED_RANGE;
-    this.speed = damp(this.speed, target, wantBoost ? 0.16 : 0.26, dt);
-    this.speed = clamp(this.speed, SkyDrifter.MIN_SPEED, SkyDrifter.BOOST_SPEED * 1.15);
-    this.vx = this.speed;
+    const cruise = wantBoost ? SkyDrifter.BOOST_SPEED : SkyDrifter.BASE_SPEED + Math.min(this.distance / 400, 70);
+    const target = cruise + this.leverX * SkyDrifter.SPEED_RANGE;
+    this.speed = damp(this.speed, target, wantBoost ? 0.16 : 0.28, dt);
+    this.speed = Math.max(this.speed, SkyDrifter.MIN_SPEED);
 
-    this.px += this.vx * dt;
+    this.px += Math.cos(this.heading) * this.speed * dt;
+    this.vy = Math.sin(this.heading) * this.speed;
     this.py += this.vy * dt;
     this.distance = this.px;
 
     // Нос смотрит туда, куда самолёт реально летит.
-    this.heading = damp(this.heading, Math.atan2(this.vy, this.vx), 0.07, dt);
-
-    this.roll = damp(this.roll, pen.tiltX * 0.7, 0.1, dt);
+    this.roll = damp(this.roll, this.leverY * 0.8, 0.1, dt);
+    this.shieldFlash = Math.max(0, this.shieldFlash - dt);
 
     // --- мир ---------------------------------------------------------------
     this.generateAhead(ctx);
-    this.cull();
+    const behind = this.px - 500;
+    compact(this.rings, (o) => o.x >= behind);
+    compact(this.rocks, (o) => o.x >= behind && !o.dead);
+    compact(this.spinners, (o) => o.x >= behind);
+    for (const sp of this.spinners) sp.rot += sp.spin * dt;
+    this.zoneBanner = Math.max(0, this.zoneBanner - dt);
+    const zone = Math.floor(this.px / SkyDrifter.ZONE_LEN);
+    if (zone !== this.lastZone) { this.lastZone = zone; this.zoneBanner = 2.6; audio.pickup(); }
+    compact(this.orbs, (o) => o.x >= behind && !o.taken);
+    for (const rock of this.rocks) {
+      rock.rot += rock.spin * dt;
+      if (rock.amp > 0) rock.y = rock.baseY + Math.sin(this.t * 1.6 + rock.phase) * rock.amp;
+    }
 
     // выхлоп
+    const ca = Math.cos(this.heading), sa = Math.sin(this.heading);
     if (wantBoost) {
-      const a = this.heading + Math.PI;
-      r.spawn(this.px + Math.cos(a) * 18, this.py + Math.sin(a) * 18,
-        Math.cos(a) * 180 + (this.rng() - 0.5) * 60, Math.sin(a) * 180 + (this.rng() - 0.5) * 60,
-        0.35, 4, this.heat > 0.7 ? '#ff5a3c' : '#5ad2ff', { drag: 2.4 });
+      for (let i = 0; i < 2; i++) {
+        r.spawn(this.px - ca * 18, this.py - sa * 18,
+          -ca * 160 + (this.rng() - 0.5) * 70, -sa * 160 + (this.rng() - 0.5) * 70,
+          0.35, 4.5, this.heat > 0.7 ? '#ff7a4a' : '#7fdcff', { drag: 2.4 });
+      }
+    } else if (this.rng() < 0.5) {
+      r.spawn(this.px - ca * 16, this.py - sa * 16, -ca * 60, -sa * 60 + (this.rng() - 0.5) * 20,
+        0.3, 2.5, '#9fd8ff', { drag: 2 });
     }
 
     // --- столкновения -------------------------------------------------------
-    const c = this.corridor(this.px);
-    const margin = 14;
-    if (this.py - margin < c.top || this.py + margin > c.bottom) {
-      this.crash(ctx, 'СТЕНА КАНЬОНА');
-      return;
+    const m = this.mid(this.px), hw = this.halfWidth(this.px);
+    const top = m - hw, bottom = m + hw;
+    const hull = SkyDrifter.HULL;
+    if (this.py - hull < top || this.py + hull > bottom) {
+      if (this.shield > 0) {
+        // Щит отбрасывает от стены — шанс на ошибку.
+        const hitTop = this.py - hull < top;
+        this.py = hitTop ? top + hull + 4 : bottom - hull - 4;
+        this.heading = hitTop ? 0.6 : -0.6;
+        this.leverY = hitTop ? 0.3 : -0.3;
+        this.breakShield(ctx);
+      } else {
+        this.crash(ctx, 'СТЕНА КАНЬОНА');
+        return;
+      }
     }
 
     for (const rock of this.rocks) {
+      if (rock.dead) continue;
       const dx = rock.x - this.px, dy = rock.y - this.py;
-      if (dx * dx + dy * dy < (rock.r + 13) * (rock.r + 13)) {
+      const rr = rock.r * 0.9 + hull;
+      if (dx * dx + dy * dy < rr * rr) {
         if (this.shield > 0) {
-          this.shield = 0;
-          rock.r = -1;
+          rock.dead = true;
           r.burst(rock.x, rock.y, 26, 320, '#8fd6ff', 0.7);
-          r.addShake(12); audio.explode();
+          this.breakShield(ctx);
         } else {
           this.crash(ctx, 'СТОЛКНОВЕНИЕ');
           return;
         }
       }
     }
-    this.rocks = this.rocks.filter(rk => rk.r > 0);
+
+    // Перекладины: расстояние от самолёта до отрезка.
+    for (const sp of this.spinners) {
+      if (Math.abs(sp.x - this.px) > sp.len + 30) continue;
+      const ex = Math.cos(sp.rot) * sp.len, ey = Math.sin(sp.rot) * sp.len;
+      const tt = clamp(((this.px - sp.x) * ex + (this.py - sp.y) * ey) / (sp.len * sp.len), -1, 1);
+      const qx = sp.x + ex * tt, qy = sp.y + ey * tt;
+      if (Math.hypot(this.px - qx, this.py - qy) < 6 + hull * 0.75) {
+        if (this.shield > 0) {
+          // Щит выталкивает за перекладину, чтобы не снять второй заряд тем же касанием.
+          this.px = sp.x + sp.len + 34;
+          this.breakShield(ctx);
+        } else { this.crash(ctx, 'ПЕРЕКЛАДИНА'); return; }
+      }
+    }
 
     for (const ring of this.rings) {
-      if (ring.taken) continue;
-      const dx = ring.x - this.px, dy = ring.y - this.py;
-      if (Math.abs(dx) < 16 && Math.abs(dy) < ring.r) {
+      if (ring.taken || ring.missed) continue;
+      const dx = ring.x - this.px;
+      if (dx < -20) {
+        // Кольцо осталось позади невзятым — серия обрывается, но само кольцо
+        // никуда не девается: оно просто гаснет.
+        ring.missed = true;
+        if (this.combo > 1) { this.combo = 1; }
+        continue;
+      }
+      // Магнит из магазина: кольцо засчитывается и при пролёте рядом.
+      const reach = owns(ctx.save, 'sky_magnet') ? 60 : 4;
+      if (Math.abs(dx) < 18 && Math.abs(ring.y - this.py) < ring.r + reach) {
         ring.taken = true;
         this.combo = Math.min(this.combo + 1, 12);
-        this.comboTimer = 3.2;
-        this.score += 50 * this.combo;
+        this.comboTimer = 4;
+        const gain = 50 * this.combo;
+        this.score += gain;
         ctx.save.coins += 1;
         audio.pickup();
-        r.popup(ring.x, ring.y - 20, `+${50 * this.combo}`, '#ffd166');
-        r.burst(ring.x, ring.y, 14, 220, '#ffd166', 0.5);
+        r.popup(ring.x, ring.y - ring.r - 8, `+${gain}`, '#ffd166');
+        r.burst(ring.x, ring.y, 16, 220, '#ffd166', 0.5);
         ctx.input.vibrate(12);
       }
     }
 
+    for (const orb of this.orbs) {
+      if (orb.taken) continue;
+      const dx = orb.x - this.px, dy = orb.y - this.py;
+      if (dx * dx + dy * dy < 30 * 30) {
+        orb.taken = true;
+        this.shield = Math.min(this.shield + 1, owns(ctx.save, 'perk_shield') ? 2 : 1);
+        this.shieldFlash = 0.5;
+        this.score += 100;
+        audio.pickup();
+        r.popup(orb.x, orb.y - 22, 'ЩИТ', '#8fd6ff');
+        r.burst(orb.x, orb.y, 18, 200, '#8fd6ff', 0.5);
+      }
+    }
+
     this.comboTimer -= dt;
-    if (this.comboTimer <= 0 && this.combo > 1) { this.combo = 1; }
+    if (this.comboTimer <= 0 && this.combo > 1) this.combo = 1;
 
     this.score += this.speed * dt * 0.08;
-    this.shield = Math.max(0, this.shield - dt * 0);
 
     // камера ведёт с опережением по курсу — игрок видит, куда летит
-    r.camX = damp(r.camX, this.px + 180 + this.speed * 0.30, 0.16, dt);
-    r.camY = damp(r.camY, this.py + this.vy * 0.18, 0.14, dt);
-    r.camZoom = damp(r.camZoom, wantBoost ? 0.88 : 1, 0.3, dt);
-    r.camRot = damp(r.camRot, this.roll * 0.05, 0.2, dt);
+    r.camX = damp(r.camX, this.px + ctx.w * 0.22 + this.speed * 0.2, 0.16, dt);
+    // По вертикали камера заглядывает вперёд по туннелю: на крутом участке
+    // иначе не видно, куда он уходит.
+    r.camY = damp(r.camY, lerp(this.py, this.mid(this.px + 220), 0.42) + this.vy * 0.08, 0.16, dt);
+    // Масштаб «дышит» вместе с ходом: разгон отодвигает камеру, торможение приближает.
+    const fast = (this.speed - SkyDrifter.BASE_SPEED) / SkyDrifter.SPEED_RANGE;
+    r.camZoom = damp(r.camZoom, clamp(0.96 - fast * 0.11, 0.78, 1.08), 0.25, dt);
+    r.camRot = 0;
   }
 
-  private crash(ctx: SceneContext, _reason: string) {
+  /** Возрождение: самолёт возвращается в середину коридора со щитом. */
+  private revive() {
+    this.alive = true; this.deadTimer = 0;
+    this.py = this.mid(this.px);
+    this.prevX = this.px; this.prevY = this.py;
+    this.heading = 0; this.vy = 0; this.speed = SkyDrifter.BASE_SPEED;
+    this.leverX = 0; this.leverY = 0;
+    this.shield = Math.max(this.shield, 1); this.shieldFlash = 0.5;
+    this.heat = 0; this.overheated = false;
+    // ближайшие препятствия убираем — иначе возродился бы прямо в камень
+    for (const rock of this.rocks) if (rock.x < this.px + 500) rock.dead = true;
+    compact(this.spinners, (s) => s.x > this.px + 500);
+    const r = this.ctxRef?.r;
+    if (r) { r.camZoom = 0.96; r.camY = this.py; }
+  }
+
+  private breakShield(ctx: SceneContext) {
+    this.shield = Math.max(0, this.shield - 1);
+    this.shieldFlash = 0.5;
+    ctx.r.addShake(12);
+    ctx.r.flash('#8fd6ff', 0.25);
+    ctx.audio.explode();
+    ctx.input.vibrate(50);
+    ctx.r.popup(this.px, this.py - 30, '−◈', '#ff9f6b', 16);
+  }
+
+  private crash(ctx: SceneContext, reason: string) {
     this.alive = false;
+    this.crashReason = reason;
     ctx.r.burst(this.px, this.py, 70, 520, '#ff6b4a', 1.1, 220);
+    ctx.r.burst(this.px, this.py, 24, 260, '#ffd166', 0.8, 120);
     ctx.r.addShake(26);
     ctx.r.flash('#ff8a5c', 0.6);
     ctx.audio.explode();
@@ -253,150 +392,267 @@ export class SkyDrifter implements Scene {
 
   /** Генерируем контент только впереди камеры — мир бесконечный. */
   private generateAhead(ctx: SceneContext) {
-    const horizon = this.px + ctx.w * 1.6;
+    const horizon = this.px + ctx.w * 2;
     while (this.spawnCursor < horizon) {
-      this.spawnCursor += 160;
+      this.spawnCursor += 170;
       const x = this.spawnCursor;
-      const c = this.corridor(x);
-      const h = c.bottom - c.top;
+      const m = this.mid(x), hw = this.halfWidth(x);
+      const top = m - hw, bottom = m + hw, h = hw * 2;
 
+      let ringY = NaN;
       if (this.rng() < 0.55) {
-        const r = clamp(h * 0.16, 26, 54);
-        const y = lerp(c.top + r + 10, c.bottom - r - 10, this.rng());
-        this.rings.push({ x, y, r, taken: false });
+        const r = clamp(h * 0.15, 26, 46);
+        ringY = lerp(top + r + 16, bottom - r - 16, this.rng());
+        this.rings.push({ x, y: ringY, r, taken: false, missed: false });
       }
       // В стартовой зоне препятствий нет: игрок должен успеть взять перо
       // и понять, куда летит, прежде чем появится первый камень.
       if (x < SkyDrifter.SAFE_ZONE) continue;
 
+      // Камень стоит между «столбами» колец, а не в одной точке с кольцом.
+      const rx = x + 85;
+      const rm = this.mid(rx), rhw = this.halfWidth(rx);
+      const rtop = rm - rhw, rbot = rm + rhw, rh = rhw * 2;
+
       // Плотность камней растёт с дистанцией — естественная кривая сложности.
-      const rockChance = clamp(0.18 + x / 90000, 0.18, 0.72);
-      if (this.rng() < rockChance) {
-        const rr = 14 + this.rng() * 26;
-        const y = lerp(c.top + rr + 8, c.bottom - rr - 8, this.rng());
-        this.rocks.push({ x, y, r: rr, spin: this.rng() * TAU });
+      const rockChance = clamp(0.2 + x / 80000, 0.2, 0.62);
+      // Вращающаяся перекладина — с третьего километра, не чаще раза в ~900 px.
+      if (x > 3000 && x - this.lastSpinnerAt > 900 && this.rng() < 0.22) {
+        this.lastSpinnerAt = x;
+        this.spinners.push({ x: rx, y: rm, len: rhw * 0.62, rot: this.rng() * TAU,
+          spin: (this.rng() < 0.5 ? -1 : 1) * (0.9 + Math.min(x / 60000, 0.8)) });
+      } else if (this.rng() < rockChance) {
+        const rr = Math.min(14 + this.rng() * 26, rh * 0.2);
+        let y = lerp(rtop + rr, rbot - rr, this.rng());
+        // Не ставим камень прямо за кольцом: взял кольцо — и сразу в скалу.
+        if (!Number.isNaN(ringY) && Math.abs(y - ringY) < rr + 46) {
+          y = ringY + (ringY > rm ? -1 : 1) * (rr + 60);
+        }
+        // Проход обязан оставаться: если по обе стороны тесно, прижимаем
+        // камень к ближней стене.
+        const gapTop = y - rr - rtop, gapBot = rbot - (y + rr);
+        if (Math.max(gapTop, gapBot) < 84) y = gapTop < gapBot ? rtop + rr * 0.3 : rbot - rr * 0.3;
+        // Часть камней «плавает» вверх-вниз: мимо такого надо проскочить вовремя.
+        const moving = x > 2000 && this.rng() < 0.3;
+        const amp = moving ? Math.min(rh * 0.28, 90) : 0;
+        if (moving) y = rm;
+        this.rocks.push({ x: rx, y: clamp(y, rtop, rbot), baseY: clamp(y, rtop, rbot), amp, phase: this.rng() * TAU, r: rr,
+          spin: (this.rng() - 0.5) * 0.8, rot: this.rng() * TAU, dead: false });
+      } else if (this.shield < 1 && x - this.lastOrbAt > 2600 && this.rng() < 0.35) {
+        this.lastOrbAt = x;
+        this.orbs.push({ x: rx, y: lerp(rtop + 50, rbot - 50, this.rng()), taken: false });
       }
     }
   }
 
-  private cull() {
-    const behind = this.px - 400;
-    if (this.rings.length && this.rings[0].x < behind) this.rings = this.rings.filter(r => r.x >= behind);
-    if (this.rocks.length && this.rocks[0].x < behind) this.rocks = this.rocks.filter(r => r.x >= behind);
-  }
+  // Буферы контура каньона: считаем шум один раз за кадр, рисуем много раз.
+  private xs: number[] = [];
+  private tops: number[] = [];
+  private bots: number[] = [];
 
   render(ctx: SceneContext, alpha: number) {
     const { r } = ctx;
     const g = r.ctx;
+    const w = ctx.w, h = ctx.h;
 
     // Небо теплеет с дистанцией: полёт из ночи в рассвет читается как прогресс.
-    const dayT = clamp(this.distance / 45000, 0, 1);
-    const sky = g.createLinearGradient(0, 0, 0, ctx.h);
-    sky.addColorStop(0, mix('#05070f', '#2a1c4a', dayT));
-    sky.addColorStop(0.6, mix('#0a1024', '#6b3b6e', dayT));
-    sky.addColorStop(1, mix('#111a3a', '#c9724a', dayT));
-    g.setTransform(r.dpr, 0, 0, r.dpr, 0, 0);
-    g.fillStyle = sky;
-    g.fillRect(0, 0, ctx.w, ctx.h);
+    // Локации сменяются по пути; последние 10% зоны цвета перетекают в следующую.
+    const zf = Math.max(0, this.distance) / SkyDrifter.ZONE_LEN;
+    const zi = Math.floor(zf);
+    const blend = clamp((zf - zi - 0.9) / 0.1, 0, 1);
+    const A = ZONES[zi % ZONES.length], B = ZONES[(zi + 1) % ZONES.length];
+    const mx = (a: string, b: string) => mixHex(a, b, blend);
+    const starA = zi % ZONES.length === 0 ? 1 - blend : (zi + 1) % ZONES.length === 0 ? blend : 0.15;
+    r.gradient([
+      [0, mx(A.sky[0], B.sky[0])],
+      [0.55, mx(A.sky[1], B.sky[1])],
+      [1, mx(A.sky[2], B.sky[2])],
+    ]);
+    r.ui();
+    // Светило низко над горизонтом
+    const sunX = w * 0.72 - (r.camX * 0.004) % (w * 0.4), sunY = h * 0.5;
+    r.glow(sunX, sunY, 180, blend > 0.5 ? B.sun : A.sun, 0.35);
+    r.circle(sunX, sunY, 18, '#f2f5ff');
 
     // Звёзды: собственный параллакс, гаснут к рассвету.
-    g.globalAlpha = 0.7 * (1 - dayT * 0.75);
     g.fillStyle = '#ffffff';
     for (const st of this.stars) {
-      const sx = ((st.x - r.camX * st.z) % 2400 + 2400) % 2400 - 400;
-      const sy = ctx.h / 2 + st.y * 0.35 - r.camY * st.z * 0.25;
-      if (sy < -10 || sy > ctx.h + 10) continue;
-      const size = st.z * 2.4;
+      const sx = ((st.x - r.camX * st.z) % 2400 + 2400) % 2400 - 200;
+      if (sx > w + 4) continue;
+      const sy = st.y * h * 0.8;
+      g.globalAlpha = (0.35 + st.z) * starA;
+      const size = 0.8 + st.z * 2.4;
       g.fillRect(sx, sy, size, size);
     }
     g.globalAlpha = 1;
 
+    // Дальние гряды — узкие полосы у верхнего и нижнего края, с параллаксом.
+    // Середина экрана остаётся небу: там летит самолёт и видно светило.
+    for (let layer = 0; layer < 2; layer++) {
+      const k = 0.18 + layer * 0.2;
+      g.fillStyle = mx(A.far[layer], B.far[layer]);
+      for (const side of [-1, 1]) {
+        const base = side < 0 ? h * (0.2 - layer * 0.09) : h * (0.8 + layer * 0.09);
+        g.beginPath();
+        g.moveTo(-10, side < 0 ? -10 : h + 10);
+        for (let x = -10; x <= w + 30; x += 30) {
+          const u = (x + r.camX * k) * 0.004 + layer * 37 + (side < 0 ? 0 : 91);
+          g.lineTo(x, base + fbm(this.noiseBot, u, 3) * 46 * side - r.camY * k * 0.12);
+        }
+        g.lineTo(w + 30, side < 0 ? -10 : h + 10);
+        g.fill();
+      }
+    }
+    r.restore();
+
     r.camera();
 
-    const left = r.camX - ctx.w / r.camZoom;
-    const right = r.camX + ctx.w / r.camZoom;
+    const SEG = SkyDrifter.SEG;
+    const halfW = w / 2 / r.camZoom + SEG * 2;
+    const halfH = h / 2 / r.camZoom + 60;
+    const left = Math.floor((r.camX - halfW) / SEG) * SEG;
+    const right = r.camX + halfW;
+    const yTop = r.camY - halfH, yBot = r.camY + halfH;
 
-    // параллакс-слои дальних скал
-    for (let layer = 0; layer < 2; layer++) {
-      const k = 0.35 + layer * 0.3;
-      g.beginPath();
-      g.moveTo(left, -4000);
-      for (let x = left; x < right; x += SkyDrifter.SEG * 2) {
-        const c = this.corridor(x * k + this.px * (1 - k));
-        g.lineTo(x, c.top * k - 60 * layer);
-      }
-      g.lineTo(right, -4000);
-      g.closePath();
-      g.fillStyle = layer === 0 ? '#0d1430' : '#121c44';
-      g.fill();
+    // контур коридора
+    const xs = this.xs, tops = this.tops, bots = this.bots;
+    let n = 0;
+    for (let x = left; x <= right + SEG; x += SEG) {
+      const m = this.mid(x), hw = this.halfWidth(x);
+      xs[n] = x; tops[n] = m - hw; bots[n] = m + hw; n++;
     }
 
-    // сам коридор
-    g.beginPath();
-    g.moveTo(left, -6000);
-    for (let x = left; x < right; x += SkyDrifter.SEG) g.lineTo(x, this.corridor(x).top);
-    g.lineTo(right, -6000);
-    g.closePath();
-    g.fillStyle = '#1b2b5e';
-    g.fill();
-
-    g.beginPath();
-    g.moveTo(left, 6000);
-    for (let x = left; x < right; x += SkyDrifter.SEG) g.lineTo(x, this.corridor(x).bottom);
-    g.lineTo(right, 6000);
-    g.closePath();
-    g.fill();
-
-    for (const ring of this.rings) {
-      if (ring.taken) continue;
-      const pulse = 0.75 + Math.sin(this.distance * 0.01 + ring.y) * 0.25;
-      g.strokeStyle = '#ffd166';
-      g.globalAlpha = 0.25 * pulse;
-      g.lineWidth = 12;
+    const rock0 = mx(A.rock[0], B.rock[0]);
+    const rock1 = mx(A.rock[1], B.rock[1]);
+    const rim = mx(A.rim, B.rim);
+    for (const side of [-1, 1]) {
+      const arr = side < 0 ? tops : bots;
+      const far = side < 0 ? yTop - 40 : yBot + 40;
+      const grad = g.createLinearGradient(0, r.camY + side * 60, 0, far);
+      grad.addColorStop(0, rock0);
+      grad.addColorStop(1, rock1);
+      g.fillStyle = grad;
       g.beginPath();
-      g.ellipse(ring.x, ring.y, 10, ring.r, 0, 0, TAU);
-      g.stroke();
-      g.globalAlpha = 0.95;
+      g.moveTo(xs[0], far);
+      for (let i = 0; i < n; i++) g.lineTo(xs[i], arr[i]);
+      g.lineTo(xs[n - 1], far);
+      g.closePath();
+      g.fill();
+      // слои породы: тот же контур, сдвинутый вглубь
+      g.strokeStyle = 'rgba(255,255,255,0.045)';
+      g.lineWidth = 2;
+      for (let d = 1; d <= 3; d++) {
+        g.beginPath();
+        for (let i = 0; i < n; i++) {
+          const y = arr[i] + side * (d * 26 + Math.sin(xs[i] * 0.011 + d) * 7);
+          i === 0 ? g.moveTo(xs[i], y) : g.lineTo(xs[i], y);
+        }
+        g.stroke();
+      }
+      // светящаяся кромка — граница опасности должна читаться мгновенно
+      g.strokeStyle = rim;
       g.lineWidth = 3;
+      g.lineJoin = 'round';
       g.beginPath();
-      g.ellipse(ring.x, ring.y, 10, ring.r, 0, 0, TAU);
+      for (let i = 0; i < n; i++) i === 0 ? g.moveTo(xs[i], arr[i]) : g.lineTo(xs[i], arr[i]);
+      g.stroke();
+      g.globalAlpha = 0.18;
+      g.lineWidth = 10;
       g.stroke();
       g.globalAlpha = 1;
     }
 
+    for (const ring of this.rings) {
+      if (ring.taken) continue;
+      if (ring.missed) {
+        // пропущенное кольцо остаётся в мире, просто погасшим
+        g.globalAlpha = 0.3;
+        g.strokeStyle = '#8a7a4a';
+        g.lineWidth = 3;
+        g.beginPath(); g.ellipse(ring.x, ring.y, 9, ring.r, 0, 0, TAU); g.stroke();
+        g.globalAlpha = 1;
+        continue;
+      }
+      const pulse = 0.75 + Math.sin(this.t * 5 + ring.x) * 0.25;
+      r.glow(ring.x, ring.y, ring.r * 1.5, '#ffd166', 0.28 * pulse);
+      g.strokeStyle = '#ffd166';
+      g.lineWidth = 4;
+      g.beginPath(); g.ellipse(ring.x, ring.y, 9, ring.r, 0, 0, TAU); g.stroke();
+      g.strokeStyle = '#fff3c4';
+      g.lineWidth = 1.5;
+      g.beginPath(); g.ellipse(ring.x, ring.y, 6, ring.r - 4, 0, 0, TAU); g.stroke();
+    }
+
+    for (const orb of this.orbs) {
+      if (orb.taken) continue;
+      const bob = Math.sin(this.t * 3 + orb.x) * 5;
+      r.glow(orb.x, orb.y + bob, 34, '#8fd6ff', 0.6);
+      r.circle(orb.x, orb.y + bob, 9, '#d8f2ff');
+      r.ring(orb.x, orb.y + bob, 14, 'rgba(143,214,255,0.8)', 2);
+    }
+
+    // перекладины: ось, штанга и светящиеся концы
+    for (const sp of this.spinners) {
+      const ex = Math.cos(sp.rot) * sp.len, ey = Math.sin(sp.rot) * sp.len;
+      g.strokeStyle = 'rgba(0,0,0,0.35)'; g.lineWidth = 13; g.lineCap = 'round';
+      g.beginPath(); g.moveTo(sp.x - ex, sp.y - ey + 3); g.lineTo(sp.x + ex, sp.y + ey + 3); g.stroke();
+      g.strokeStyle = mx(A.stone, B.stone); g.lineWidth = 11;
+      g.beginPath(); g.moveTo(sp.x - ex, sp.y - ey); g.lineTo(sp.x + ex, sp.y + ey); g.stroke();
+      g.strokeStyle = '#ff5a5a'; g.lineWidth = 3; g.setLineDash([10, 12]);
+      g.beginPath(); g.moveTo(sp.x - ex, sp.y - ey); g.lineTo(sp.x + ex, sp.y + ey); g.stroke();
+      g.setLineDash([]); g.lineCap = 'butt';
+      r.glow(sp.x + ex, sp.y + ey, 22, '#ff5a5a', 0.7);
+      r.glow(sp.x - ex, sp.y - ey, 22, '#ff5a5a', 0.7);
+      r.circle(sp.x, sp.y, 9, '#20263f');
+      r.ring(sp.x, sp.y, 9, rim, 2);
+    }
+
     for (const rock of this.rocks) {
+      if (rock.dead) continue;
+      if (rock.amp > 0) {
+        // направляющая подвижного камня — видно, где он будет ходить
+        g.strokeStyle = 'rgba(255,255,255,0.12)'; g.lineWidth = 2; g.setLineDash([4, 8]);
+        g.beginPath(); g.moveTo(rock.x, rock.baseY - rock.amp); g.lineTo(rock.x, rock.baseY + rock.amp); g.stroke();
+        g.setLineDash([]);
+      }
       g.save();
       g.translate(rock.x, rock.y);
-      g.rotate(rock.spin);
-      g.fillStyle = '#5b6ea8';
+      g.rotate(rock.rot);
       g.beginPath();
-      for (let i = 0; i < 7; i++) {
-        const a = (i / 7) * TAU;
-        const rr = rock.r * (0.78 + ((i * 37) % 11) / 34);
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * TAU;
+        const rr = rock.r * (0.8 + ((i * 37 + Math.floor(rock.x)) % 11) / 40);
         g.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
       }
       g.closePath();
+      g.fillStyle = mx(A.stone, B.stone);
+      g.fill();
+      g.strokeStyle = rim;
+      g.lineWidth = 2;
+      g.stroke();
+      g.fillStyle = 'rgba(0,0,0,0.22)';
+      g.beginPath();
+      g.arc(rock.r * 0.2, rock.r * 0.2, rock.r * 0.55, 0, TAU);
       g.fill();
       g.restore();
     }
 
     r.drawParticles();
-    r.drawPopups();
 
     // Скоростные штрихи: чем быстрее, тем гуще — ход читается телом.
-    const over = (this.speed - SkyDrifter.BASE_SPEED) /
-                 (SkyDrifter.BOOST_SPEED - SkyDrifter.BASE_SPEED);
-    if (over > 0.15) {
-      g.strokeStyle = `rgba(190,225,255,${clamp(over * 0.35, 0, 0.35)})`;
+    const over = clamp((this.speed - SkyDrifter.BASE_SPEED - 70) /
+                 (SkyDrifter.BOOST_SPEED - SkyDrifter.BASE_SPEED - 70), 0, 1);
+    if (over > 0.1) {
+      g.strokeStyle = `rgba(200,230,255,${over * 0.3})`;
       g.lineWidth = 2;
-      for (let i = 0; i < 16; i++) {
-        const sy = this.py + ((i * 137) % 700) - 350;
-        const sx = this.px + 260 - ((this.px * 1.4 + i * 211) % 900);
-        g.beginPath();
+      g.beginPath();
+      for (let i = 0; i < 18; i++) {
+        const sy = r.camY + ((i * 137) % 600) - 300;
+        const sx = r.camX + halfW - ((this.px * 1.6 + i * 211) % (halfW * 2));
         g.moveTo(sx, sy);
-        g.lineTo(sx - 40 - over * 70, sy);
-        g.stroke();
+        g.lineTo(sx - 40 - over * 80, sy);
       }
+      g.stroke();
     }
 
     if (this.alive) {
@@ -405,35 +661,58 @@ export class SkyDrifter implements Scene {
       g.save();
       g.translate(ix, iy);
       g.rotate(this.heading);
-      g.scale(1, Math.cos(this.roll * 0.8));   // крен как сжатие силуэта
-      // Свечение сопла тем ярче, чем выше ход
-      const glow = clamp(over, 0, 1);
-      if (glow > 0.05) {
-        g.globalCompositeOperation = 'lighter';
-        g.fillStyle = `rgba(90,210,255,${glow * 0.5})`;
-        g.beginPath();
-        g.arc(-14, 0, 10 + glow * 12, 0, TAU);
-        g.fill();
-        g.globalCompositeOperation = 'source-over';
-      }
-      g.fillStyle = '#e9f2ff';
+      // пламя сопла
+      const flame = 10 + over * 26 + (this.boosting ? 14 : 0) + Math.sin(this.t * 40) * 3;
+      r.glow(-16, 0, 14 + flame * 0.7, this.heat > 0.7 ? '#ff7a4a' : '#5ad2ff', 0.7);
+      g.fillStyle = this.heat > 0.7 ? '#ffb38a' : '#bfeeff';
+      g.beginPath(); g.moveTo(-12, -4); g.lineTo(-12 - flame, 0); g.lineTo(-12, 4); g.closePath(); g.fill();
+
+      const squash = Math.cos(clamp(this.roll, -1, 1) * 0.9);
+      // дальнее крыло
+      g.fillStyle = '#8ea4cf';
+      g.beginPath(); g.moveTo(2, 0); g.lineTo(-12, -15 * squash - 3); g.lineTo(-16, -13 * squash - 3); g.lineTo(-8, 0); g.closePath(); g.fill();
+      // фюзеляж
+      g.fillStyle = skinColor(ctx.save, 'plane', '#eef4ff');
       g.beginPath();
-      g.moveTo(22, 0); g.lineTo(-14, -11); g.lineTo(-7, 0); g.lineTo(-14, 11);
+      g.moveTo(26, 0);
+      g.quadraticCurveTo(10, -7, -14, -5);
+      g.lineTo(-18, -11); g.lineTo(-22, -11); g.lineTo(-18, 0);
+      g.lineTo(-14, 5);
+      g.quadraticCurveTo(10, 7, 26, 0);
       g.closePath();
       g.fill();
-      g.fillStyle = '#5ad2ff';
-      g.beginPath();
-      g.moveTo(8, 0); g.lineTo(-6, -4); g.lineTo(-6, 4);
-      g.closePath();
-      g.fill();
-      if (this.shield > 0) {
-        g.strokeStyle = 'rgba(140,220,255,0.75)';
-        g.lineWidth = 2;
-        g.beginPath(); g.arc(0, 0, 24, 0, TAU); g.stroke();
-      }
+      // ближнее крыло
+      g.fillStyle = '#c4d3f2';
+      g.beginPath(); g.moveTo(6, 2); g.lineTo(-10, 15 * squash + 4); g.lineTo(-15, 13 * squash + 4); g.lineTo(-6, 2); g.closePath(); g.fill();
+      // кабина
+      g.fillStyle = '#39b6ee';
+      g.beginPath(); g.ellipse(9, -2, 6, 3, -0.1, 0, TAU); g.fill();
       g.restore();
+
+      if (this.shield > 0 || this.shieldFlash > 0) {
+        const a = this.shield > 0 ? 0.55 + Math.sin(this.t * 4) * 0.15 : this.shieldFlash * 1.6;
+        r.glow(ix, iy, 46, '#8fd6ff', a * 0.4);
+        g.globalAlpha = clamp(a, 0, 1);
+        r.ring(ix, iy, 27 + (this.shield > 0 ? 0 : (0.5 - this.shieldFlash) * 60), '#aee4ff', 2);
+        if (this.shield > 1) r.ring(ix, iy, 32, '#aee4ff', 1.5);
+        g.globalAlpha = 1;
+      }
     }
 
+    if (duel.connected) {
+      duel.reportPos(this.px, this.py, 0);
+      const o = duel.opp;
+      if (o) {
+        // призрак соперника: силуэт самолёта там, где он сейчас летит
+        g.globalAlpha = 0.6;
+        g.fillStyle = '#ffd166';
+        g.beginPath(); g.moveTo(o.x + 20, o.y); g.lineTo(o.x - 14, o.y - 9); g.lineTo(o.x - 8, o.y); g.lineTo(o.x - 14, o.y + 9); g.fill();
+        g.globalAlpha = 1;
+        r.glow(o.x, o.y, 34, '#ffd166', 0.35);
+      }
+    }
+
+    r.drawPopups();
     r.restore();
     this.hud(ctx);
   }
@@ -441,17 +720,36 @@ export class SkyDrifter implements Scene {
   private hud(ctx: SceneContext) {
     const { r } = ctx;
     r.ui();
-    r.text(`${Math.floor(this.score)}`, 20, 34, 30, '#ffffff');
-    r.text(`${(this.distance / 1000).toFixed(2)} км`, 20, 64, 14, '#8fa5d8');
-    if (this.combo > 1) r.text(`x${this.combo}`, 20, 90, 20, '#ffd166');
+    r.vignette(0.4);
+    r.label(`${Math.floor(this.score)}`, 18, 30, 28, '#ffffff', 'left', 800);
+    r.label(`${(this.distance / 1000).toFixed(2)} км`, 18, 56, 13, '#a9bde8');
+    if (this.combo > 1) {
+      r.juice(`×${this.combo}`, 34, 78, 15, '#ffd166', clamp(this.combo / 10, 0, 1));
+      r.bar(18, 90, 80, 4, this.comboTimer / 4, '#ffd166');
+    }
+    if (this.shield > 0) r.label('◈'.repeat(this.shield), 18, this.combo > 1 ? 108 : 78, 13, '#8fd6ff');
+    if (this.zoneBanner > 0) {
+      const zone = ZONES[Math.floor(Math.max(0, this.distance) / SkyDrifter.ZONE_LEN) % ZONES.length];
+      r.ctx.globalAlpha = clamp(this.zoneBanner, 0, 1);
+      r.label(zone.name, ctx.w / 2, ctx.h * 0.2, 20, zone.rim, 'center', 800);
+      r.ctx.globalAlpha = 1;
+    }
 
     // шкала перегрева
-    const bw = 130, bh = 8, bx = ctx.w - bw - 82, by = 26;
-    r.roundRect(bx, by, bw, bh, 4, 'rgba(255,255,255,0.15)');
-    r.roundRect(bx, by, bw * this.heat, bh, 4, this.overheated ? '#ff4d4d' : '#5ad2ff');
-    r.text(this.overheated ? 'ПЕРЕГРЕВ' : 'ФОРСАЖ', ctx.w - 82, 50, 12,
-      this.overheated ? '#ff8080' : '#7fb6ff', 'right');
+    const bw = 130, bx = ctx.w - bw - 72, by = 22;
+    r.bar(bx, by, bw, 9, this.heat,
+      this.overheated ? '#ff4d4d' : this.heat > 0.7 ? '#ff9f5a' : '#5ad2ff', 'rgba(8,12,26,0.6)');
 
+    // положение рычагов: точка в кружке — тангаж по вертикали, ход по горизонтали
+    {
+      const cx = 34, cy = ctx.h - 34, R = 20;
+      r.circle(cx, cy, R, 'rgba(8,12,26,0.6)');
+      r.ring(cx, cy, R, 'rgba(143,214,255,0.5)', 1.5);
+      const g2 = r.ctx;
+      g2.strokeStyle = 'rgba(143,214,255,0.25)'; g2.lineWidth = 1;
+      g2.beginPath(); g2.moveTo(cx - R, cy); g2.lineTo(cx + R, cy); g2.moveTo(cx, cy - R); g2.lineTo(cx, cy + R); g2.stroke();
+      r.circle(cx + this.leverX * (R - 5), cy + this.leverY * (R - 5), 5, '#5ad2ff');
+    }
     r.restore();
     this.shell.render(ctx);
   }

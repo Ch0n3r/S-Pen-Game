@@ -5,15 +5,27 @@ plugins {
 
 android {
     namespace = "com.spenarcade"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "com.spenarcade"
         // S Pen Remote SDK требует Android 10+ (Note10 и новее)
         minSdk = 29
-        targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
+        targetSdk = 35
+        versionCode = 10
+        versionName = "0.9.6"
+    }
+
+    // Подпись для Play: ключ приходит из переменных окружения (секреты CI).
+    // Без них release собирается с debug-ключом — годится только для своей установки.
+    val keystorePath = System.getenv("KEYSTORE_FILE")
+    signingConfigs {
+        if (keystorePath != null) create("upload") {
+            storeFile = file(keystorePath)
+            storePassword = System.getenv("KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("KEY_ALIAS")
+            keyPassword = System.getenv("KEY_PASSWORD")
+        }
     }
 
     buildTypes {
@@ -21,7 +33,7 @@ android {
             isMinifyEnabled = false
             // Подписываем debug-ключом, чтобы release-APK ставился без возни
             // с keystore. Для публикации в Play ключ, разумеется, нужен свой.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (keystorePath != null) "upload" else "debug")
         }
     }
 
@@ -37,6 +49,15 @@ dependencies {
     implementation("androidx.activity:activity:1.9.2")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
+
+    // Google Play Игры: таблицы лидеров и сохранённые игры (облачный прогресс).
+    implementation("com.google.android.gms:play-services-games-v2:20.1.2")
+
+    // AdMob: ролик за возрождение.
+    implementation("com.google.android.gms:play-services-ads:23.6.0")
+
+    // Nearby Connections: игра вдвоём на телефонах рядом.
+    implementation("com.google.android.gms:play-services-nearby:19.3.0")
 
     // Samsung Pen Remote SDK v1.0.1 — лежит в app/libs/ и коммитится вместе
     // с проектом: Samsung не публикует его в Maven, только ZIP-архивом с сайта.
@@ -54,11 +75,12 @@ val copyWebBuild by tasks.registering(Copy::class) {
         if (!webDist.exists()) {
             throw GradleException(
                 "Не найдена сборка игры: ${webDist.path}\n" +
-                "Сначала выполни:  cd spen-arcade/web && npm ci && npm run build"
+                "Сначала выполни:  cd web && npm ci && npm run build"
             )
         }
     }
-    from(webDist)
+    // Вся сборка целиком: index.html и папка music/ рядом с ним.
+    from(webDist.parentFile)
     into(layout.projectDirectory.dir("src/main/assets/game"))
 }
 

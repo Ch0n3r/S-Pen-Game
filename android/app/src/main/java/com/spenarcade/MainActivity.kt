@@ -13,6 +13,8 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var webView: WebView
     private lateinit var bridge: SPenBridge
+    private lateinit var games: PlayGamesBridge
+    private lateinit var nearby: NearbyBridge
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -48,6 +50,20 @@ class MainActivity : ComponentActivity() {
         webView.addJavascriptInterface(bridge, "SPenNative")
         HoverTiltTracker(bridge).attach(webView)
 
+        // Лидеры и облачное сохранение — отдельным объектом в JS.
+        games = PlayGamesBridge(this, webView)
+        webView.addJavascriptInterface(games, "PlayGamesNative")
+        games.start()
+
+        // Игра вдвоём: устройства рядом.
+        nearby = NearbyBridge(this, webView)
+        webView.addJavascriptInterface(nearby, "NearbyNative")
+
+        // Реклама за возрождение.
+        val ads = AdsBridge(this, webView)
+        webView.addJavascriptInterface(ads, "AdsNative")
+        ads.start()
+
         bridge.connect { connected ->
             webView.post {
                 webView.evaluateJavascript(
@@ -69,10 +85,17 @@ class MainActivity : ComponentActivity() {
             )
     }
 
+    // Шторка или системный диалог возвращают панели навигации — прячем снова.
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) goFullscreen()
+    }
+
     override fun onResume() {
         super.onResume()
         goFullscreen()
         webView.onResume()
+        bridge.reconnectIfNeeded()
     }
 
     override fun onPause() {
@@ -80,7 +103,15 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, permissions, results)
+        if (code == NearbyBridge.RC_PERMISSIONS) {
+            nearby.onPermissions(results.isNotEmpty() && results.all { it == android.content.pm.PackageManager.PERMISSION_GRANTED })
+        }
+    }
+
     override fun onDestroy() {
+        nearby.disconnect()
         bridge.disconnect()
         webView.destroy()
         super.onDestroy()

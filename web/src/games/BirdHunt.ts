@@ -1,27 +1,116 @@
-import { Scene, SceneContext } from '../core/Engine';
+import { drawGun, gunLen } from '../core/GunArt';
+import { Scene, SceneContext, owns } from '../core/Engine';
+import { equipped } from '../core/Shop';
+import { drawIcon, IconId } from '../core/Icons';
 import { Shell } from '../core/Shell';
-import { clamp, damp, lerp, makeRng, segmentHitsCircle, SpatialHash, TAU } from '../core/math';
+import { PointerCursor } from '../input/PointerCursor';
+import { clamp, compact, damp, lerp, makeRng, segmentHitsCircle, SpatialHash, TAU } from '../core/math';
 
 interface Bird {
   x: number; y: number; r: number;
   vx: number; vy: number;
-  flap: number; hp: number; kind: 0 | 1 | 2; // 0 обычная, 1 быстрая, 2 жирная
+  flap: number; hp: number; maxHp: number; kind: 0 | 1 | 2 | 3 | 4; // 0 обычная, 1 быстрая, 2 жирная, 3 золотая, 4 босс
   alive: boolean; panic: number;
+  /** Птица уже показалась на экране. До этого она «за кулисами» и не может
+   *  считаться улетевшей. */
+  entered: boolean;
+  /** Подбитая птица ещё падает — рисуем, но в неё уже не попасть. */
+  falling: boolean; spin: number; hurt: number;
+  /** Налёт на поле: 0 — нет, 1 — пикирует за зерном, 2 — уносит зерно. */
+  raid: 0 | 1 | 2; tx: number;
 }
-interface Pellet { x: number; y: number; px: number; py: number; vx: number; vy: number; life: number; }
+/** Один выстрел: каких птиц он уже задел. Дробь не прошивает стаю насквозь —
+ *  выстрел достаёт одну птицу (с улучшением «пробивная» — больше). */
+interface Shot { birds: Bird[]; }
+interface Pellet { x: number; y: number; px: number; py: number; vx: number; vy: number; life: number; shot: Shot; }
+
+/** То, что меняют улучшения. */
+interface Mods {
+  pellets: number; spread: number; reload: number; mag: number;
+  pierce: number; auto: boolean; explosive: boolean; scoreMul: number; slow: number;
+  /** Урон одной дробины/пули. */
+  dmg: number;
+  /** Пуля не гаснет на первой птице, а летит дальше (винтовка). */
+  through: boolean;
+  /** Минимальная пауза между выстрелами, сек. */
+  rate: number;
+  crit: number; coinBonus: number; hitPad: number;
+  /** Один раз вернуть 30 секунд, когда время вышло. */
+  secondWind: boolean;
+  /** Какое оружие в руках: от него зависят вид, звук и рисунок патронов. */
+  weapon: string;
+  /** Урон по дальней цели (доля от полного): у дробовика падает сильнее всех. */
+  farDmg: number;
+  /** Насколько мимо прицела ещё полный урон и как быстро он спадает дальше. */
+  aimTol: number; aimRange: number;
+  /** Увод ствола за выстрел при стрельбе очередью и его потолок. */
+  bloom: number; bloomMax: number;
+  /** Сила отдачи: подброс прицела. */
+  kick: number;
+  /** Оружие бьёт пулями, а не дробью: один снаряд, яркий трассер. */
+  bullet: boolean;
+}
+interface Upgrade {
+  id: string; title: string; /** ключ значка */ symbol: IconId; tier: number; max: number;
+  apply(m: Mods, game: BirdHunt): void;
+}
+
+/** Редкость улучшения: от голубого «обычного» до золотого «легендарного». */
+const TIERS = [
+  { name: 'ОБЫЧНОЕ',     color: '#7fd4ff', weight: 50 },
+  { name: 'НЕОБЫЧНОЕ',   color: '#4a7dff', weight: 28 },
+  { name: 'РЕДКОЕ',      color: '#b388ff', weight: 14 },
+  { name: 'ЭПИЧЕСКОЕ',   color: '#ff5a5a', weight: 6 },
+  { name: 'ЛЕГЕНДАРНОЕ', color: '#ffd166', weight: 2 },
+] as const;
+
+const UPGRADES: Upgrade[] = [
+  // обычные
+  { id: 'pellets', title: 'Картечь +2', symbol: 'pellets', tier: 0, max: 4, apply: (m) => { m.pellets += 2; } },
+  { id: 'mag', title: 'Магазин +2', symbol: 'mag', tier: 0, max: 3, apply: (m) => { m.mag += 2; } },
+  { id: 'reload', title: 'Быстрая зарядка', symbol: 'reload', tier: 0, max: 3, apply: (m) => { m.reload *= 0.78; } },
+  { id: 'choke', title: 'Кучность', symbol: 'choke', tier: 0, max: 2, apply: (m) => { m.spread *= 0.7; m.bloomMax *= 0.6; m.aimRange *= 1.3; } },
+  { id: 'range', title: 'Дальнобойность', symbol: 'pierce', tier: 1, max: 2, apply: (m) => { m.farDmg = Math.min(1, m.farDmg + (1 - m.farDmg) * 0.5); } },
+  { id: 'time', title: '+10 секунд', symbol: 'time', tier: 0, max: 99, apply: (_m, g) => { g.addTime(10); } },
+  // необычные
+  { id: 'rate', title: 'Скорострельность', symbol: 'rate', tier: 1, max: 3, apply: (m) => { m.rate *= 0.8; } },
+  { id: 'bigshot', title: 'Крупная дробь', symbol: 'bigshot', tier: 1, max: 2, apply: (m) => { m.hitPad += 4; } },
+  { id: 'greed', title: 'Трофеи: +1 монета', symbol: 'coin', tier: 1, max: 2, apply: (m) => { m.coinBonus += 1; } },
+  // редкие
+  { id: 'pierce', title: 'Пробивная: +1 птица', symbol: 'pierce', tier: 2, max: 3, apply: (m) => { m.pierce += 1; } },
+  { id: 'slow', title: 'Сонные птицы', symbol: 'slow', tier: 2, max: 2, apply: (m) => { m.slow *= 0.8; } },
+  { id: 'crit', title: 'Меткий глаз: крит 25%', symbol: 'crit', tier: 2, max: 2, apply: (m) => { m.crit += 0.25; } },
+  // эпические
+  { id: 'explosive', title: 'Разрывная дробь', symbol: 'explosive', tier: 3, max: 1, apply: (m) => { m.explosive = true; } },
+  { id: 'auto', title: 'Автомат', symbol: 'auto', tier: 3, max: 1, apply: (m) => { m.auto = true; m.mag += 4; m.rate = Math.min(m.rate, 0.16); } },
+  { id: 'dmg', title: 'Тяжёлый заряд: урон +50%', symbol: 'dmg', tier: 3, max: 2, apply: (m) => { m.dmg *= 1.5; } },
+  // легендарные
+  { id: 'double', title: 'Очки ×2', symbol: 'double', tier: 4, max: 1, apply: (m) => { m.scoreMul *= 2; } },
+  { id: 'wind', title: 'Второе дыхание: +30 с', symbol: 'wind', tier: 4, max: 1, apply: (m) => { m.secondWind = true; } },
+];
+
+const KINDS = [
+  { body: '#2b3550', wing: '#1b2238', belly: '#56658f', pts: 100, name: '' },
+  { body: '#7a3fa0', wing: '#4d2470', belly: '#b07fd0', pts: 180, name: 'стриж' },
+  { body: '#8a5a2b', wing: '#5c3a18', belly: '#d9a35c', pts: 260, name: 'гусь' },
+  { body: '#ffcf3a', wing: '#e09a12', belly: '#fff2b0', pts: 500, name: 'золотая' },
+  { body: '#5a1420', wing: '#2e0a12', belly: '#b03a48', pts: 1500, name: 'босс' },
+] as const;
 
 /**
- * BIRD HUNT — стрельба наклоном пера.
+ * BIRD HUNT — стрельба пером.
  *
  * Управление:
- *   наклон             — ведёт прицел (скорость прицела ∝ наклону = «джойстик»)
- *   короткое нажатие   — выстрел дробью (разлёт + отдача, подбрасывающая прицел)
- *   долгое удержание   — перезарядка
+ *   перо               — ведёт прицел напрямую, как ствол
+ *   нажатие кнопки     — выстрел дробью (сразу по нажатию, а не по отпусканию)
+ *   удержание кнопки   — перезарядка; пустой магазин заряжается сам
+ *
+ * Между волнами — передышка. Набрал очередной порог очков — после волны
+ * дают выбрать одно из трёх улучшений. Сбил золотую птицу — выбор из редких.
  *   перо у экрана      — снайперский режим: прицел прыгает под кончик пера
  *
- * Сложная часть: стая ведёт себя по правилам boids + паника от выстрела,
- * а пули летят с конечной скоростью, поэтому по быстрым птицам нужно
- * брать упреждение. Индикатор упреждения включается перком «трассеры».
+ * Стая ведёт себя по правилам boids + паника от выстрела, а дробь летит
+ * с конечной скоростью, поэтому по быстрым птицам нужно брать упреждение.
  */
 export class BirdHunt implements Scene {
   name = 'hunt';
@@ -29,23 +118,92 @@ export class BirdHunt implements Scene {
   private rng = makeRng(42);
   private birds: Bird[] = [];
   private pellets: Pellet[] = [];
-  private hash = new SpatialHash<{ x: number; y: number; r: number }>(72);
+  private hash = new SpatialHash<Bird>(72);
 
-  private aimX = 0; private aimY = 0;
+  private aim = new PointerCursor();
   private recoil = 0;
-  private recoilKickY = 0;
+  /** Отдача — визуальный подброс прицела, сам затухает. */
+  private kick = 0;
 
   private ammo = 6;
   private maxAmmo = 6;
+  private mods: Mods = BirdHunt.baseMods();
+  private taken: Record<string, number> = {};
+  /** Передышка между волнами, сек. Время раунда на ней стоит. */
+  private intermission = 0;
+  private choosing: { options: Upgrade[]; rare: boolean; t: number } | null = null;
+  private usedWind = false;
+  private nextUpgradeAt = 1200;
+  private prevUpgradeAt = 0;
+  /** Цена следующего улучшения в очках; растёт после каждого. */
+  private upgradeStep = 1200;
+  private boss: Bird | null = null;
+  private minionT = 0;
+  private raidT = 6;
+  /** Тип вожака: 0 — зовёт стаю, 1 — крикун (обнуляет магазин), 2 — бомбардир (клинит ружьё). */
+  private bossKind = 0;
+  private abilT = 5;
+  /** Крик набирает силу: пока > 0, его можно сорвать попаданиями. */
+  private screamT = 0;
+  private screamHits = 0;
+  /** «Снаряды» бомбардира: летят в ружьё, их можно сбить. */
+  private poops: { x: number; y: number; vx: number; vy: number; alive: boolean }[] = [];
+  /** Ружьё заклинило, сек. */
+  private jamT = 0;
+  /** Раскрутка стволов минигана. */
+  private spin = 0;
+  /** Раскрутка минигана 0..1: стреляет только раскрученным. */
+  private spinUp = 0;
+  /** Увод ствола от очереди. */
+  private heat = 0;
+  private grain = 0;       // сколько зерна унесли за раунд
+  private upgradesDue = 0;
+  private rareDue = 0;
+  private fireCd = 0;
+
+  /** Стартовые параметры зависят от оружия, надетого в магазине. */
+  private static baseMods(weapon = ''): Mods {
+    // Пистолет — стартовое оружие: точный и быстро заряжается, но слабый.
+    const m: Mods = { pellets: 1, spread: 0.012, reload: 0.9, mag: 7, pierce: 0, auto: false,
+      explosive: false, scoreMul: 1, slow: 1, dmg: 1, through: true,
+      rate: 0.38, crit: 0, coinBonus: 0, hitPad: 0, secondWind: false, weapon, bullet: true,
+      farDmg: 0.6, aimTol: 30, aimRange: 150, bloom: 0, bloomMax: 0, kick: 12 };
+    if (weapon === 'gun_double') {
+      // + залп накрывает стаю и рвёт вблизи; − всего два патрона, вдали почти
+      //   не бьёт, и целиться надо точно: в стороне от прицела урон тает.
+      Object.assign(m, { pellets: 9, spread: 0.085, mag: 2, reload: 1.1, rate: 0.3, dmg: 1, pierce: 2,
+        through: false, bullet: false, farDmg: 0.2, aimTol: 12, aimRange: 70, kick: 30 });
+    } else if (weapon === 'gun_rifle') {
+      // + убойная пуля на любую дальность, шьёт троих, криты; − медленная, сильная отдача.
+      Object.assign(m, { spread: 0, mag: 4, reload: 1.3, rate: 0.7, dmg: 8, pierce: 2, crit: 0.2,
+        farDmg: 1, kick: 34 });
+    } else if (weapon === 'gun_smg') {
+      // + очередь и большой магазин; − ствол уводит, вдали слабее.
+      Object.assign(m, { spread: 0.02, mag: 24, reload: 1.3, rate: 0.11, dmg: 1.6, auto: true,
+        farDmg: 0.65, bloom: 0.012, bloomMax: 0.07, kick: 5 });
+    } else if (weapon === 'gun_mini') {
+      // + шквал, лента на 120, пуля шьёт двоих; − раскрутка, разброс, долгая зарядка.
+      Object.assign(m, { spread: 0.04, mag: 120, reload: 2.6, rate: 0.045, dmg: 1.5, pierce: 1, auto: true,
+        farDmg: 0.75, bloom: 0.004, bloomMax: 0.035, kick: 3 });
+    }
+    return m;
+  }
+  addTime(sec: number) { this.timeLeft = Math.min(this.timeLeft + sec, 90); }
   private reloading = 0;
+  private emptyTimer = 0;
+  private holdTime = 0;
   private score = 0;
   private streak = 0;
   private misses = 0;
+  private kills = 0;
   private wave = 1;
   private waveTimer = 0;
+  private waveBanner = 0;
   private timeLeft = 60;
   private over = false;
   private overTimer = 0;
+  private t = 0;
+  private hitMark = 0;
 
   /**
    * Во сколько ширин экрана превращается единичная дельта пера.
@@ -55,23 +213,77 @@ export class BirdHunt implements Scene {
    * иначе невозможно навестись на точку и удержать её.
    */
   private static readonly AIM_GAIN = 1.0;
-  private static readonly PELLET_SPEED = 1500;
-  private static readonly PELLETS = 7;
-  private static readonly SPREAD = 0.075;     // рад
-  private static readonly RELOAD_TIME = 1.1;
+  private static readonly PELLET_SPEED = 2600;
+  /** Щедрость попадания: в воздухе пером целиться труднее, чем мышью. */
+  private static readonly HIT_PAD = 5;
 
   private onEvent = (kind: string) => {
     if (this.over || this.ctxRef?.scene !== 'hunt') return;
     if (this.shell.phase !== 'playing') return;
-    if (kind === 'button_tap') this.wantShot = true;
-    if (kind === 'button_long') this.wantReload = true;
+    // Стреляем по НАЖАТИЮ. Раньше выстрел шёл по отпусканию кнопки —
+    // до полусекунды задержки, за которую птица улетала из прицела.
+    if (kind !== 'button_down') return;
+    if (this.choosing) { if (this.choosing.t > 0.4) this.pick(this.hovered()); }
+    else this.wantShot = true;
   };
   private wantShot = false;
-  private wantReload = false;
   private bound = false;
+  private onTap = (x: number, _y: number): boolean => {
+    const ctx = this.ctxRef;
+    if (!ctx || ctx.scene !== 'hunt' || this.shell.phase !== 'playing' || !this.choosing) return false;
+    if (this.choosing.t > 0.3) this.pick(clamp(Math.floor(x * 3), 0, this.choosing.options.length - 1));
+    return true;
+  };
+
+  /** Какая карточка под прицелом. */
+  private hovered() {
+    const ctx = this.ctxRef!;
+    const n = this.choosing?.options.length ?? 1;
+    return clamp(Math.floor((this.aim.x / ctx.w) * n), 0, n - 1);
+  }
+
+  /** rare — награда за золотую птицу или вожака: только редкие и выше. */
+  private openChoice(rare: boolean) {
+    const pool = UPGRADES.filter(u => (this.taken[u.id] ?? 0) < u.max && (!rare || u.tier >= 2));
+    if (!pool.length) return false;
+    // Три разных варианта; чем реже улучшение, тем меньше шанс его увидеть.
+    const picks: Upgrade[] = [];
+    while (picks.length < 3 && pool.length) {
+      let total = 0;
+      for (const u of pool) total += TIERS[u.tier].weight;
+      let roll = this.rng() * total;
+      let i = 0;
+      for (; i < pool.length - 1; i++) { roll -= TIERS[pool[i].tier].weight; if (roll <= 0) break; }
+      picks.push(pool[i]);
+      pool.splice(i, 1);
+    }
+    picks.sort((x, y) => x.tier - y.tier);
+    pool.length = 0;
+    pool.push(...picks);
+    this.choosing = { options: pool.slice(0, 3), rare, t: 0 };
+    this.ctxRef?.audio.win();
+    return true;
+  }
+
+  private pick(i: number) {
+    const ch = this.choosing;
+    const ctx = this.ctxRef;
+    if (!ch || !ctx) return;
+    const u = ch.options[i];
+    this.taken[u.id] = (this.taken[u.id] ?? 0) + 1;
+    u.apply(this.mods, this);
+    this.maxAmmo = this.mods.mag;
+    this.ammo = this.maxAmmo;
+    this.reloading = 0;
+    this.choosing = null;
+    this.wantShot = false;
+    ctx.audio.pickup();
+    ctx.input.vibrate(25);
+    ctx.r.flash(TIERS[u.tier].color, 0.2);
+  }
   private muzzle = 0;
   private clouds: { x: number; y: number; s: number; v: number }[] = [];
-  private shell = new Shell('hunt', () => this.restart());
+  private shell = new Shell('hunt', () => this.restart(), () => { this.over = false; this.overTimer = 0; this.timeLeft = 25; this.wantShot = false; });
   private ctxRef: SceneContext | null = null;
 
   enter(ctx: SceneContext) {
@@ -79,223 +291,475 @@ export class BirdHunt implements Scene {
     this.restart();
   }
 
+  suspend(ctx: SceneContext) { this.shell.pause(ctx); }
+
   private restart() {
     const ctx = this.ctxRef!;
     this.rng = makeRng((Date.now() & 0xffff) | 1);
-    this.birds = []; this.pellets = [];
-    this.aimX = ctx.w / 2; this.aimY = ctx.h / 2;
-    this.recoil = 0; this.recoilKickY = 0; this.muzzle = 0;
-    this.clouds = [];
+    this.birds.length = 0; this.pellets.length = 0;
+    this.aim.reset(ctx.w / 2, ctx.h * 0.42);
+    this.recoil = 0; this.kick = 0; this.muzzle = 0; this.hitMark = 0;
+    this.clouds.length = 0;
     for (let i = 0; i < 7; i++) {
       this.clouds.push({
-        x: this.rng() * 1.2 - 0.1, y: 0.08 + this.rng() * 0.35,
+        x: this.rng() * 1.2 - 0.1, y: 0.06 + this.rng() * 0.36,
         s: 0.5 + this.rng(), v: 0.004 + this.rng() * 0.01,
       });
     }
-    this.ammo = this.maxAmmo; this.reloading = 0;
-    this.score = 0; this.streak = 0; this.misses = 0;
-    this.wave = 1; this.waveTimer = 0; this.timeLeft = 60;
+    this.mods = BirdHunt.baseMods(equipped(ctx.save, 'weapon')); this.taken = {};
+    // Автомат уже умеет очередь — улучшение «Автомат» ему не предлагаем.
+    if (this.mods.auto) this.taken.auto = 1;
+    // Пулевому оружию «картечь» и «крупная дробь» ни к чему.
+    if (this.mods.bullet) { this.taken.pellets = 99; this.taken.bigshot = 99; }
+    // Улучшения, которые этому оружию ничего не дают, не предлагаем вовсе.
+    if (this.mods.spread < 0.02 && this.mods.bloom === 0) this.taken.choke = 99;
+    if (this.mods.farDmg >= 1) this.taken.range = 99;
+    this.heat = 0; this.spinUp = 0;
+    this.poops.length = 0; this.jamT = 0; this.bossKind = 0; this.screamT = 0; this.abilT = 5; this.screamHits = 0; this.spin = 0;
+    this.maxAmmo = this.mods.mag;
+    this.intermission = 0; this.choosing = null; this.fireCd = 0; this.usedWind = false;
+    this.nextUpgradeAt = 1200; this.prevUpgradeAt = 0; this.upgradeStep = 1200;
+    this.upgradesDue = 0; this.rareDue = 0; this.boss = null; this.minionT = 0;
+    this.raidT = 6; this.grain = 0;
+    this.ammo = this.maxAmmo; this.reloading = 0; this.emptyTimer = 0; this.holdTime = 0;
+    this.score = 0; this.streak = 0; this.misses = 0; this.kills = 0;
+    this.wave = 1; this.waveTimer = 0; this.waveBanner = 1.6;
+    this.timeLeft = owns(ctx.save, 'hunt_time') ? 70 : 60;
     this.over = false; this.overTimer = 0;
-    this.wantShot = false; this.wantReload = false;
+    this.wantShot = false;
 
-    if (!this.bound) { ctx.input.onEvent(this.onEvent); this.bound = true; }
+    if (!this.bound) { ctx.input.onEvent(this.onEvent); ctx.input.onTap(this.onTap); this.bound = true; }
     // Эти игры рисуются прямо в экранных координатах, поэтому камеру ставим
     // в центр вида — тогда camera() даёт тождественное преобразование и
     // при этом продолжает работать тряска.
     ctx.r.camX = ctx.w / 2; ctx.r.camY = ctx.h / 2;
     ctx.r.camZoom = 1; ctx.r.camRot = 0;
     this.spawnWave(ctx);
+    this.shell.score = () => this.score;
     this.shell.begin(ctx);
   }
 
   private spawnWave(ctx: SceneContext) {
-    const count = Math.min(3 + this.wave * 2, 16);
+    // Каждая пятая волна — босс: он один, но зовёт подмогу.
+    if (this.wave % 5 === 0) { this.spawnBoss(ctx); return; }
+    const count = Math.min(3 + this.wave * 2, 14);
+    // С каждыми тремя волнами птицы крепче на одно попадание.
+    const tough = Math.floor((this.wave - 1) / 3);
     const fromLeft = this.rng() < 0.5;
+    const baseY = lerp(ctx.h * 0.18, ctx.h * 0.5, this.rng());
+    // Раз в четыре волны в стае летит золотая птица — за неё редкое улучшение.
+    const gold = this.wave % 4 === 3 ? Math.floor(this.rng() * count) : -1;
     for (let i = 0; i < count; i++) {
-      const kind: 0 | 1 | 2 = this.rng() < 0.15 && this.wave > 2 ? 2
-                            : this.rng() < 0.3 + this.wave * 0.03 ? 1 : 0;
-      const speed = kind === 1 ? 300 + this.wave * 16 : kind === 2 ? 110 : 180 + this.wave * 10;
-      const y = lerp(ctx.h * 0.12, ctx.h * 0.72, this.rng());
+      const kind: 0 | 1 | 2 | 3 | 4 = i === gold ? 3 : this.rng() < 0.15 && this.wave > 2 ? 2
+                            : this.rng() < 0.25 + this.wave * 0.03 ? 1 : 0;
+      const speed = kind === 3 ? 330 : kind === 1 ? 250 + this.wave * 12 : kind === 2 ? 105 : 150 + this.wave * 8;
+      // Стая входит клином: птицы растянуты за краем экрана и влетают по очереди.
+      const back = 40 + i * 34 + this.rng() * 20;
       this.birds.push({
-        x: fromLeft ? -60 - i * 45 : ctx.w + 60 + i * 45,
-        y,
-        r: kind === 2 ? 26 : 15,
+        x: fromLeft ? -back : ctx.w + back,
+        y: clamp(baseY + (this.rng() * 2 - 1) * ctx.h * 0.2, ctx.h * 0.1, ctx.h * 0.68),
+        r: kind === 2 ? 24 : kind === 1 || kind === 3 ? 13 : 16,
         vx: fromLeft ? speed : -speed,
-        vy: (this.rng() * 2 - 1) * 40,
+        vy: (this.rng() * 2 - 1) * 30,
         flap: this.rng() * TAU,
-        hp: kind === 2 ? 3 : 1,
+        hp: (kind === 2 ? 3 + tough * 2 : kind === 3 ? 2 : 1 + tough),
+        maxHp: (kind === 2 ? 3 + tough * 2 : kind === 3 ? 2 : 1 + tough),
         kind,
         alive: true,
         panic: 0,
+        entered: false,
+        falling: false, spin: 0, hurt: 0, raid: 0, tx: 0,
       });
     }
   }
 
+  private spawnBoss(ctx: SceneContext) {
+    const hp = 70 + this.wave * 12;
+    this.bossKind = (Math.floor(this.wave / 5) - 1) % 3;
+    this.abilT = 5; this.screamT = 0; this.poops.length = 0;
+    const b: Bird = {
+      x: -70, y: ctx.h * 0.28, r: 44, vx: 110, vy: 0, flap: 0, hp, maxHp: hp, kind: 4,
+      alive: true, panic: 0, entered: false, falling: false, spin: 0, hurt: 0, raid: 0, tx: 0,
+    };
+    this.birds.push(b);
+    this.boss = b;
+    this.minionT = 2.5;
+  }
+
+  private gunPivot(ctx: SceneContext) { return { x: ctx.w / 2, y: ctx.h + 26 }; }
+
   update(ctx: SceneContext, dt: number) {
     this.ctxRef = ctx;
-    if (!this.shell.update(ctx, dt)) return;
+    if (!this.shell.update(ctx, dt)) { this.wantShot = false; return; }
     const { pen, r, audio } = ctx;
+    this.t += dt;
 
     if (this.over) {
       this.overTimer += dt;
-      if (this.overTimer > 1.2) {
+      if (this.overTimer > 1.0) {
         this.shell.finish(ctx, {
           title: 'ОХОТА ОКОНЧЕНА',
           score: this.score,
-          note: `волна ${this.wave} · промахов ${this.misses}`,
+          note: `сбито ${this.kills} · упущено ${this.misses} · зерна унесли ${this.grain}`,
         });
       }
       return;
     }
 
-    this.timeLeft -= dt;
-    if (this.timeLeft <= 0) { this.over = true; audio.fail(); return; }
-
-    // --- прицел ---------------------------------------------------------------
-    const { dx, dy } = ctx.input.consumeDelta();
-
-    if (pen.hover && pen.hoverDistance < 0.45 && pen.source === 'native') {
-      // Перо у экрана — наводимся абсолютно, прямо под кончик.
-      this.aimX = damp(this.aimX, pen.hoverX * ctx.w, 0.05, dt);
-      this.aimY = damp(this.aimY, pen.hoverY * ctx.h, 0.05, dt);
-    } else {
-      const gain = BirdHunt.AIM_GAIN * ctx.input.sensitivity;
-      this.aimX += dx * ctx.w * gain;
-      // Вертикальная дельта пера растёт вверх, экранная ось Y — вниз.
-      this.aimY -= dy * ctx.h * gain;
+    // На передышке и при выборе улучшения время раунда стоит.
+    const frozen = this.intermission > 0 || !!this.choosing;
+    if (this.choosing) this.choosing.t += dt;
+    const before = this.timeLeft;
+    if (!frozen) this.timeLeft -= dt;
+    if (this.timeLeft <= 5 && Math.ceil(before) !== Math.ceil(this.timeLeft)) audio.beep(false);
+    if (this.timeLeft <= 0) {
+      if (this.mods.secondWind && !this.usedWind) {
+        this.usedWind = true;
+        this.timeLeft = 30;
+        r.flash('#ffd166', 0.35);
+        r.popup(ctx.w / 2, ctx.h * 0.3, 'ВТОРОЕ ДЫХАНИЕ', '#ffd166', 22);
+        audio.win();
+      } else { this.timeLeft = 0; this.over = true; audio.fail(); return; }
     }
 
-    // Отдача — короткий толчок вверх, который сам затухает.
-    this.aimY += this.recoilKickY * dt;
-    this.recoilKickY = damp(this.recoilKickY, 0, 0.05, dt);
+    // --- прицел ---------------------------------------------------------------
+    const d = ctx.input.consumeDelta();
+    if (pen.hover && pen.hoverDistance < 0.45 && pen.source === 'native') {
+      // Перо у экрана — наводимся абсолютно, прямо под кончик.
+      this.aim.follow(pen.hoverX * ctx.w, pen.hoverY * ctx.h, dt);
+    } else {
+      this.aim.move(d.dx * ctx.w * BirdHunt.AIM_GAIN, d.dy * ctx.h * BirdHunt.AIM_GAIN, dt,
+        16, 16, ctx.w - 16, ctx.h - 44);
+    }
 
-    // Жёсткие границы: прицел просто упирается в край, без отскока —
-    // ствол тоже не отпрыгивает от упора.
-    this.aimX = clamp(this.aimX, 20, ctx.w - 20);
-    this.aimY = clamp(this.aimY, 20, ctx.h - 20);
-
+    this.kick = damp(this.kick, 0, 0.07, dt);
     this.recoil = damp(this.recoil, 0, 0.08, dt);
     this.muzzle = damp(this.muzzle, 0, 0.04, dt);
+    this.hitMark = Math.max(0, this.hitMark - dt);
+    this.waveBanner = Math.max(0, this.waveBanner - dt);
     for (const c of this.clouds) {
       c.x += c.v * dt;
       if (c.x > 1.25) c.x = -0.25;
     }
 
     // --- перезарядка / выстрел -------------------------------------------------
+    this.holdTime = pen.button ? this.holdTime + dt : 0;
+    this.fireCd -= dt;
+    if (this.choosing) this.wantShot = false;
+    // Автомат: кнопка зажата — очередь; перезарядка тогда только по пустому магазину.
+    if (this.mods.auto && pen.button && !this.choosing && this.fireCd <= 0 && this.ammo > 0 && this.reloading <= 0) this.wantShot = true;
     if (this.reloading > 0) {
       this.reloading -= dt;
-      if (this.reloading <= 0) { this.ammo = this.maxAmmo; audio.tick(); }
-    } else if (this.wantReload && this.ammo < this.maxAmmo) {
-      this.reloading = BirdHunt.RELOAD_TIME;
-      audio.tick();
+      if (this.reloading <= 0) { this.ammo = this.maxAmmo; audio.pickup(); ctx.input.vibrate(10); }
+    } else {
+      // Удержание — перезарядка заранее; пустой магазин заряжается сам.
+      if (!this.mods.auto && this.holdTime > 0.45 && this.ammo < this.maxAmmo) this.startReload(ctx);
+      if (this.ammo === 0) {
+        this.emptyTimer += dt;
+        if (this.emptyTimer > 0.25) this.startReload(ctx);
+      }
     }
-    this.wantReload = false;
 
     if (this.wantShot) {
       this.wantShot = false;
-      if (this.ammo > 0 && this.reloading <= 0) this.fire(ctx);
-      else if (this.reloading <= 0) { this.reloading = BirdHunt.RELOAD_TIME; audio.tick(); }
+      // Темп стрельбы задаёт оружие: частые клики раньше срока не стреляют.
+      if (this.reloading <= 0 && this.fireCd <= 0 && this.jamT <= 0 && (this.mods.weapon !== 'gun_mini' || this.spinUp >= 1)) {
+        if (this.ammo > 0) this.fire(ctx);
+        else this.startReload(ctx);
+      }
+    }
+
+    // --- налёты на поле: время от времени птица пикирует за зерном --------------
+    if (this.intermission <= 0 && !this.choosing) {
+      this.raidT -= dt;
+      if (this.raidT <= 0) {
+        this.raidT = Math.max(2.8, 7 - this.wave * 0.35) + this.rng() * 2;
+        const pool = this.birds.filter(b => b.alive && b.entered && b.kind !== 4 && b.raid === 0);
+        if (pool.length) {
+          const b = pool[Math.floor(this.rng() * pool.length)];
+          b.raid = 1;
+          b.tx = clamp(b.x + (this.rng() - 0.5) * 240, 60, ctx.w - 60);
+          audio.tick();
+        }
+      }
     }
 
     // --- птицы: boids + паника --------------------------------------------------
     this.updateFlock(ctx, dt);
 
     // --- дробь ------------------------------------------------------------------
-    this.hash.clear();
-    for (const b of this.birds) if (b.alive) this.hash.insert(b);
-
     for (const p of this.pellets) {
       p.px = p.x; p.py = p.y;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
-      p.vy += 260 * dt;           // лёгкая гравитация — дальние цели надо брать выше
       p.life -= dt;
       if (p.life <= 0) continue;
 
-      // Непрерывная проверка попадания: дробь за кадр пролетает ~25 px,
-      // мелкая птица радиусом 15 иначе проскочит насквозь.
-      let hitSomething = false;
-      this.hash.query(p.x, p.y, 40, (cand) => {
-        if (hitSomething) return;
-        const b = cand as Bird;
-        if (!b.alive) return;
-        if (segmentHitsCircle(p.px, p.py, p.x, p.y, b.x, b.y, b.r)) {
-          hitSomething = true;
-          this.damage(ctx, b);
-        }
+      // Непрерывная проверка попадания: дробь за кадр пролетает ~40 px,
+      // мелкая птица радиусом 13 иначе проскочит насквозь.
+      let hit: Bird | null = null;
+      const mx = (p.x + p.px) / 2, my = (p.y + p.py) / 2;
+      this.hash.query(mx, my, 60, (b) => {
+        if (hit || !b.alive) return;
+        if (this.mods.through && p.shot.birds.includes(b)) return;
+        if (segmentHitsCircle(p.px, p.py, p.x, p.y, b.x, b.y, b.r + BirdHunt.HIT_PAD + this.mods.hitPad)) hit = b;
       });
-      if (hitSomething) p.life = 0;
+      if (hit) {
+        const b: Bird = hit;
+        const shot = p.shot;
+        // Уже задетой этим выстрелом птице достаётся каждая дробина; новая
+        // птица — только пока выстрел не исчерпал лимит.
+        const known = shot.birds.includes(b);
+        if (this.mods.through) {
+          // пуля: каждую птицу задевает один раз и летит дальше, пока есть пробитие
+          if (!known) {
+            if (shot.birds.length < 1 + this.mods.pierce) { shot.birds.push(b); this.damage(ctx, b, false); }
+            if (shot.birds.length >= 1 + this.mods.pierce) p.life = 0;
+          }
+        } else {
+          p.life = 0;
+          if (known) this.damage(ctx, b, false);
+          else if (shot.birds.length < 1 + this.mods.pierce) { shot.birds.push(b); this.damage(ctx, b, false); }
+        }
+      }
     }
-    this.pellets = this.pellets.filter(p => p.life > 0 && p.y < ctx.h + 80);
+    // помёт бомбардира: дробь сбивает его на лету
+    for (const pp of this.poops) {
+      pp.x += pp.vx * dt; pp.y += pp.vy * dt;
+      for (const p of this.pellets) {
+        if (p.life <= 0 || !pp.alive) continue;
+        if (segmentHitsCircle(p.px, p.py, p.x, p.y, pp.x, pp.y, 15)) {
+          pp.alive = false; p.life = 0;
+          this.score += 50;
+          r.popup(pp.x, pp.y - 14, 'сбит +50', '#7dffb0', 13);
+          r.burst(pp.x, pp.y, 12, 180, '#8a6a3a', 0.4, 300);
+        }
+      }
+      if (pp.alive && pp.y >= ctx.h - 40) {
+        pp.alive = false;
+        this.jamT = 3.5;
+        r.popup(ctx.w / 2, ctx.h - 90, 'РУЖЬЁ ЗАКЛИНИЛО', '#ff8080', 16);
+        r.addShake(8); audio.thud(); ctx.input.vibrate(60);
+      }
+    }
+    compact(this.poops, (pp) => pp.alive);
+    this.jamT = Math.max(0, this.jamT - dt);
+    this.spinUp = clamp(this.spinUp + (pen.button && this.reloading <= 0 ? dt / 0.5 : -dt / 0.6), 0, 1);
+    this.spin += dt * (this.mods.weapon === 'gun_mini' ? 2 + this.spinUp * 30 : 0);
+    this.heat = Math.max(0, this.heat - dt * 0.12);
+    compact(this.pellets, (p) => p.life > 0 && p.y > -60 && p.x > -60 && p.x < ctx.w + 60);
 
     // --- волны ------------------------------------------------------------------
-    const aliveCount = this.birds.reduce((n, b) => n + (b.alive ? 1 : 0), 0);
-    this.waveTimer += dt;
-    if (aliveCount === 0 || this.waveTimer > 12) {
-      this.wave++;
-      this.waveTimer = 0;
-      this.birds = this.birds.filter(b => b.alive);
-      this.timeLeft = Math.min(this.timeLeft + 6, 75);
-      this.spawnWave(ctx);
+    let aliveCount = 0;
+    for (const b of this.birds) if (b.alive) aliveCount++;
+    if (this.intermission > 0) {
+      // Передышка: сначала выбор улучшений (если заработаны), потом новая волна.
+      if (!this.choosing) {
+        if (this.rareDue > 0) { this.rareDue--; if (!this.openChoice(true)) this.addTime(10); }
+        else if (this.upgradesDue > 0) { this.upgradesDue--; if (!this.openChoice(false)) this.addTime(10); }
+        else {
+          this.intermission -= dt;
+          if (this.intermission <= 0) {
+            this.wave++;
+            this.waveTimer = 0;
+            this.waveBanner = 1.6;
+            this.spawnWave(ctx);
+          }
+        }
+      }
+    } else {
+      this.waveTimer += dt;
+      const bossAlive = !!this.boss && this.boss.alive;
+      if (bossAlive && this.bossKind === 1) {
+        // Крикун: набирает воздух (кольцо сжимается) и криком вышибает все
+        // патроны из магазина. Три попадания за это время срывают крик.
+        const boss = this.boss!;
+        if (this.screamT > 0) {
+          this.screamT -= dt;
+          if (this.screamHits >= 3) {
+            this.screamT = 0; this.abilT = 6;
+            r.popup(boss.x, boss.y - 70, 'крик сорван', '#7dffb0', 15);
+          } else if (this.screamT <= 0) {
+            this.ammo = 0; this.reloading = 0; this.emptyTimer = 0;
+            this.abilT = 7;
+            r.addShake(16); r.flash('#ffffff', 0.25);
+            r.popup(this.aim.x, this.aim.y - 40, 'ПАТРОНЫ ВЫБИТЫ', '#ff8080', 17);
+            audio.fail(); ctx.input.vibrate(80);
+          }
+        } else {
+          this.abilT -= dt;
+          if (this.abilT <= 0) { this.screamT = 1.6; this.screamHits = 0; audio.beep(false); }
+        }
+      }
+      if (bossAlive && this.bossKind === 2) {
+        // Бомбардир: целит помётом в ружьё. Долетит — заклинит; сбей на подлёте.
+        this.abilT -= dt;
+        if (this.abilT <= 0) {
+          this.abilT = 3.6;
+          const boss = this.boss!, gun = this.gunPivot(ctx);
+          const T = 2.3;
+          this.poops.push({ x: boss.x, y: boss.y + 30, vx: (gun.x - boss.x) / T, vy: (gun.y - 60 - boss.y - 30) / T, alive: true });
+          audio.tick();
+        }
+      }
+      if (bossAlive && this.bossKind === 0) {
+        // Подмога босса: пара птиц вылетает из-под его крыльев.
+        this.minionT -= dt;
+        if (this.minionT <= 0 && aliveCount < 7) {
+          this.minionT = 3.8;
+          for (const dir of [-1, 1]) {
+            this.birds.push({
+              x: this.boss!.x, y: this.boss!.y + 20, r: 14, vx: dir * 190, vy: 60, flap: 0,
+              hp: 1, maxHp: 1, kind: 1, alive: true, panic: 0, entered: true, falling: false, spin: 0, hurt: 0, raid: 0, tx: 0,
+            });
+          }
+        }
+      }
+      if (aliveCount === 0 || (this.waveTimer > 14 && !bossAlive)) {
+        // Волна кончилась. Уцелевшие улетают, игроку — три секунды выдохнуть.
+        for (const b of this.birds) if (b.alive) { b.entered = true; b.panic = 1; }
+        this.intermission = 3;
+        this.addTime(5);
+        while (this.score >= this.nextUpgradeAt) {
+          this.upgradesDue++;
+          // Каждое следующее улучшение стоит заметно дороже предыдущего.
+          this.prevUpgradeAt = this.nextUpgradeAt;
+          this.upgradeStep = Math.round(this.upgradeStep * 1.45 / 50) * 50;
+          this.nextUpgradeAt += this.upgradeStep;
+        }
+        if (this.ammo < this.maxAmmo) this.startReload(ctx);
+      }
     }
+    compact(this.birds, (b) => b.alive || b.falling);
 
     r.camX = ctx.w / 2; r.camY = ctx.h / 2;
   }
 
+  private startReload(ctx: SceneContext) {
+    if (this.reloading > 0 || this.ammo >= this.maxAmmo) return;
+    this.reloading = this.mods.reload;
+    this.emptyTimer = 0;
+    ctx.audio.tick();
+  }
+
   private fire(ctx: SceneContext) {
     this.ammo--;
-    for (let i = 0; i < BirdHunt.PELLETS; i++) {
+    this.emptyTimer = 0;
+    const pivot = this.gunPivot(ctx);
+    const ax = this.aim.x, ay = this.aim.y;
+    let dx = ax - pivot.x, dy = ay - pivot.y;
+    const len = Math.hypot(dx, dy) || 1;
+    dx /= len; dy /= len;
+    // Дробь вылетает из дульного среза — так читается перспектива.
+    const ox = pivot.x + dx * gunLen(this.mods.weapon) * 1.9, oy = pivot.y + dy * gunLen(this.mods.weapon) * 1.9;
+    this.fireCd = this.mods.rate;
+    const shot: Shot = { birds: [] };
+    for (let i = 0; i < this.mods.pellets; i++) {
       // Разлёт: центральная дробина точная, остальные по гауссоподобному конусу.
-      const spread = (this.rng() + this.rng() - 1) * BirdHunt.SPREAD * (i === 0 ? 0.15 : 1);
-      // Дробь летит от низа экрана к прицелу — так читается перспектива.
-      const ox = ctx.w / 2 + (this.rng() - 0.5) * 12;
-      const oy = ctx.h + 30;
-      let dx = this.aimX - ox, dy = this.aimY - oy;
-      const len = Math.hypot(dx, dy) || 1;
-      dx /= len; dy /= len;
+      const spread = (this.rng() + this.rng() - 1) * (this.mods.spread * (i === 0 && !this.mods.bullet ? 0 : 1) + this.heat);
       const ca = Math.cos(spread), sa = Math.sin(spread);
       const rx = dx * ca - dy * sa, ry = dx * sa + dy * ca;
       this.pellets.push({
         x: ox, y: oy, px: ox, py: oy,
         vx: rx * BirdHunt.PELLET_SPEED,
         vy: ry * BirdHunt.PELLET_SPEED,
-        life: 0.9,
+        life: 0.5, shot,
       });
     }
     // Отдача подбрасывает прицел — стрелять очередями невыгодно.
-    this.recoilKickY = -900;
-    this.muzzle = 1;
-    this.aimX += (this.rng() - 0.5) * 6;
-    this.recoil = 1;
-    ctx.r.addShake(5);
-    ctx.audio.shot();
+    const light = this.mods.bullet && this.mods.auto;
+    this.heat = Math.min(this.mods.bloomMax, this.heat + this.mods.bloom);
+    this.kick = -this.mods.kick;
+    this.muzzle = light ? 0.5 : 1;
+    this.recoil = light ? 0.35 : 1;
+    ctx.r.addShake(light ? 1.5 : 5);
+    ctx.r.burst(ox, oy, 8, 240, '#ffe2a8', 0.2);
+    ctx.audio.gun(this.mods.weapon);
     ctx.input.vibrate(18);
 
     // паника: все птицы в радиусе слышат выстрел
     for (const b of this.birds) {
       if (!b.alive) continue;
-      const d = Math.hypot(b.x - this.aimX, b.y - this.aimY);
-      if (d < 260) b.panic = Math.max(b.panic, 1 - d / 260);
+      const dd = Math.hypot(b.x - ax, b.y - ay);
+      if (dd < 240) b.panic = Math.max(b.panic, 1 - dd / 240);
     }
   }
 
-  private damage(ctx: SceneContext, b: Bird) {
-    b.hp--;
-    ctx.r.burst(b.x, b.y, 6, 140, '#ffd7a8', 0.35, 200);
+  private damage(ctx: SceneContext, b: Bird, chained: boolean) {
+    // Чем дальше птица от прицела, тем слабее по ней попадание: шальная
+    // дробина на краю конуса не должна валить так же, как выстрел в упор.
+    const off = Math.max(0, Math.hypot(b.x - this.aim.x, b.y - this.aim.y) - b.r);
+    // И чем дальше птица от стрелка, тем слабее: у каждого оружия своя дальность.
+    const far = clamp((Math.hypot(b.x - ctx.w / 2, b.y - ctx.h) / ctx.h - 0.45) / 0.6, 0, 1);
+    const falloff = chained ? 1 : clamp(1 - (off - this.mods.aimTol) / this.mods.aimRange, 0.2, 1) * lerp(1, this.mods.farDmg, far);
+    if (b.kind === 4 && this.screamT > 0) this.screamHits++;
+    // кровь от попадания
+    for (let i = 0; i < 4; i++) {
+      ctx.r.spawn(b.x, b.y, (this.rng() - 0.5) * 200, (this.rng() - 0.7) * 160, 0.7, 2.2, '#b0141e', { drag: 1.2, gravity: 500, additive: false });
+    }
+    const crit = !chained && this.rng() < this.mods.crit;
+    b.hp -= chained ? 1 : this.mods.dmg * (crit ? 2 : 1) * falloff;
+    if (crit) ctx.r.popup(b.x, b.y - b.r - 22, 'КРИТ', '#ff5a5a', 13);
+    b.hurt = 0.15;
+    this.hitMark = 0.18;
+    for (let i = 0; i < 5; i++) {
+      ctx.r.spawn(b.x, b.y, (this.rng() - 0.5) * 160, (this.rng() - 0.6) * 120,
+        0.9, 2.5, KINDS[b.kind].belly, { drag: 1.4, gravity: 160, additive: false });
+    }
     if (b.hp > 0) { ctx.audio.hit(); b.panic = 1; return; }
 
+    if (b.raid === 2) { this.addTime(3); ctx.r.popup(b.x, b.y - b.r - 28, 'зерно спасено +3 с', '#7dffb0', 13); }
+    else if (b.raid === 1) ctx.r.popup(b.x, b.y - b.r - 28, 'налёт сорван', '#7dffb0', 13);
     b.alive = false;
+    b.falling = true;
+    b.spin = (this.rng() - 0.5) * 14;
+    b.vx *= 0.4;
+    b.vy = -120;
     this.streak++;
-    for (let i = 0; i < 7; i++) {
-      ctx.r.spawn(b.x, b.y, (this.rng() - 0.5) * 120, this.rng() * 60 + 20,
-        1.4, 3, '#e8dcc8', { drag: 0.8, gravity: 140, additive: false });
-    }
+    this.kills++;
     const bonus = 1 + Math.min(this.streak, 10) * 0.15;
-    this.score += Math.round((b.kind === 1 ? 180 : b.kind === 2 ? 260 : 100) * bonus);
-    ctx.save.coins += 1;
-    ctx.r.burst(b.x, b.y, 22, 260, '#ff9f6b', 0.7, 420);
-    ctx.audio.explode();
+    const gain = Math.round(KINDS[b.kind].pts * bonus * this.mods.scoreMul);
+    this.score += gain;
+    ctx.save.coins += 1 + this.mods.coinBonus;
+    ctx.r.popup(b.x, b.y - b.r - 10, `+${gain}`, this.streak >= 3 ? '#ffd166' : '#ffffff', b.kind === 2 ? 18 : 15);
+    ctx.r.burst(b.x, b.y, 14, 200, '#fff0d0', 0.4, 300);
+    if (this.mods.explosive && b.kind !== 4) {
+      // разрывной заряд: птицу разносит — тушка не падает, летят клочья
+      b.falling = false;
+      for (let i = 0; i < 26; i++) {
+        const a = this.rng() * TAU, sp = 120 + this.rng() * 320;
+        ctx.r.spawn(b.x, b.y, Math.cos(a) * sp, Math.sin(a) * sp - 80, 0.9, 2.5 + this.rng() * 3,
+          i % 3 === 0 ? KINDS[b.kind].wing : '#a01018', { drag: 1.1, gravity: 620, additive: false });
+      }
+      ctx.r.addShake(4);
+    }
+    ctx.audio.hit();
     ctx.input.vibrate(30);
+    if (b.kind === 4) {
+      this.boss = null;
+      this.rareDue++;
+      this.addTime(15);
+      ctx.save.coins += 5;
+      ctx.r.addShake(18);
+      ctx.r.flash('#ff6b6b', 0.3);
+      ctx.r.burst(b.x, b.y, 60, 420, '#ff8a6b', 1.1, 200);
+      ctx.audio.explode();
+    }
+    if (b.kind === 3) {
+      this.rareDue++;
+      ctx.r.flash('#ffd166', 0.25);
+      ctx.r.burst(b.x, b.y, 30, 300, '#ffd166', 0.9, 200);
+      ctx.audio.win();
+    }
+    // Разрывная дробь: сбитая птица задевает соседей. Цепочка — один шаг,
+    // иначе плотная стая складывалась бы от одного выстрела.
+    if (this.mods.explosive && !chained) {
+      ctx.r.burst(b.x, b.y, 22, 320, '#ff9f43', 0.5);
+      for (const o of this.birds) {
+        if (o === b || !o.alive) continue;
+        if (Math.hypot(o.x - b.x, o.y - b.y) < 85) this.damage(ctx, o, true);
+      }
+    }
   }
 
   /**
@@ -311,11 +775,58 @@ export class BirdHunt implements Scene {
     for (const b of this.birds) if (b.alive) this.hash.insert(b);
 
     for (const b of this.birds) {
+      if (b.falling) {
+        b.vy += 900 * dt;
+        b.x += b.vx * dt;
+        b.y += b.vy * dt;
+        b.flap += b.spin * dt;
+        if (b.y > ctx.h - 30) {
+          b.falling = false;
+          ctx.r.burst(b.x, ctx.h - 44, 8, 120, '#9ad27a', 0.4, 300);
+        }
+        continue;
+      }
       if (!b.alive) continue;
+      b.hurt = Math.max(0, b.hurt - dt);
+      if (b.raid > 0) {
+        // Налётчик не слушает стаю: пикирует к полю, хватает зерно и уносит.
+        const fieldY = ctx.h - 58;
+        if (b.raid === 1) {
+          const dx = b.tx - b.x, dy = fieldY - b.y;
+          const dist = Math.hypot(dx, dy) || 1;
+          const sp = 250 * this.mods.slow;
+          b.vx = (dx / dist) * sp; b.vy = (dy / dist) * sp;
+          if (dist < 16) {
+            b.raid = 2;
+            this.grain++;
+            this.timeLeft = Math.max(1, this.timeLeft - 3);
+            ctx.r.popup(b.x, b.y - 24, '−3 с', '#ff8080', 17);
+            ctx.r.burst(b.x, fieldY, 12, 150, '#f0c84a', 0.5, 300);
+            ctx.audio.fail();
+            ctx.input.vibrate(30);
+            b.vx = (b.x < ctx.w / 2 ? -1 : 1) * 240; b.vy = -170;
+          }
+        } else {
+          b.vy = Math.min(b.vy + 60 * dt, -40);
+          if (b.y < -40 || b.x < -50 || b.x > ctx.w + 50) { b.alive = false; continue; }
+        }
+        b.x += b.vx * dt; b.y += b.vy * dt;
+        b.flap += dt * 14;
+        continue;
+      }
+      if (b.kind === 4) {
+        // Босс не боится выстрелов и не улетает: ходит от края к краю.
+        if (b.x > 60 && b.x < ctx.w - 60) b.entered = true;
+        if (b.entered && (b.x < 60 || b.x > ctx.w - 60)) b.vx = Math.abs(b.vx) * (b.x < 60 ? 1 : -1);
+        const rage = 1 + (1 - b.hp / b.maxHp) * 0.8;
+        b.x += b.vx * rage * this.mods.slow * dt;
+        b.y = ctx.h * 0.28 + Math.sin(b.flap * 0.2) * ctx.h * 0.12;
+        b.flap += dt * 7;
+        continue;
+      }
       let sx = 0, sy = 0, ax = 0, ay = 0, cx = 0, cy = 0, n = 0;
 
-      this.hash.query(b.x, b.y, 110, (cand) => {
-        const o = cand as Bird;
+      this.hash.query(b.x, b.y, 110, (o) => {
         if (o === b || !o.alive) return;
         const dx = o.x - b.x, dy = o.y - b.y;
         const d2 = dx * dx + dy * dy;
@@ -332,30 +843,43 @@ export class BirdHunt implements Scene {
       }
 
       if (b.panic > 0.01) {
-        const dx = b.x - this.aimX, dy = b.y - this.aimY;
+        const dx = b.x - this.aim.x, dy = b.y - this.aim.y;
         const d = Math.hypot(dx, dy) || 1;
-        b.vx += (dx / d) * 900 * b.panic * dt;
-        b.vy += (dy / d) * 900 * b.panic * dt - 220 * b.panic * dt; // вверх, к небу
+        b.vx += (dx / d) * 700 * b.panic * dt;
+        b.vy += (dy / d) * 700 * b.panic * dt - 160 * b.panic * dt; // вверх, к небу
         b.panic = damp(b.panic, 0, 0.5, dt);
       }
 
       // держим в вертикальных границах неба
-      if (b.y < 40) b.vy += 400 * dt;
-      if (b.y > ctx.h * 0.8) b.vy -= 400 * dt;
+      if (b.y < 36) b.vy += 500 * dt;
+      if (b.y > ctx.h * 0.7) b.vy -= 500 * dt;
+      // лёгкая «волна» в полёте, чтобы траектория не была рельсом
+      b.vy += Math.sin(b.flap * 0.35) * 30 * dt;
 
       const sp = Math.hypot(b.vx, b.vy);
-      const maxSp = b.kind === 1 ? 420 : b.kind === 2 ? 170 : 300;
+      const maxSp = (b.kind === 3 ? 400 : b.kind === 1 ? 380 : b.kind === 2 ? 160 : 270) * this.mods.slow;
+      const minSp = maxSp * 0.45;
       if (sp > maxSp) { b.vx = b.vx / sp * maxSp; b.vy = b.vy / sp * maxSp; }
+      // Птица не зависает на месте после паники — иначе волна тянется вечно.
+      else if (sp < minSp) { b.vx += Math.sign(b.vx || 1) * 200 * dt; }
 
       b.x += b.vx * dt;
       b.y += b.vy * dt;
-      b.flap += dt * (8 + sp * 0.02);
+      b.flap += dt * (9 + sp * 0.025);
 
-      // улетела за экран — промах, серия рвётся
-      if (b.x < -160 || b.x > ctx.w + 160) {
+      // «Улетела» считается только для птицы, которая уже была на экране.
+      // Раньше хвост стаи стартовал дальше 160 px за краем и засчитывался
+      // упущенным в первый же кадр: из волны долетали три птицы из десяти.
+      const inside = b.x > 0 && b.x < ctx.w;
+      if (inside) b.entered = true;
+      else if (b.entered && (b.x < -50 || b.x > ctx.w + 50)) {
         b.alive = false;
         this.misses++;
         this.streak = 0;
+      } else if (!b.entered) {
+        // Ещё за кулисами: не даём панике или стае развернуть её прочь.
+        const dir = b.x < 0 ? 1 : -1;
+        if (b.vx * dir < 60) b.vx = dir * 60;
       }
     }
   }
@@ -363,133 +887,324 @@ export class BirdHunt implements Scene {
   render(ctx: SceneContext, _alpha: number) {
     const { r } = ctx;
     const g = r.ctx;
+    const w = ctx.w, h = ctx.h;
 
-    // градиент неба
-    const sky = g.createLinearGradient(0, 0, 0, ctx.h);
-    sky.addColorStop(0, '#1b3b6f');
-    sky.addColorStop(0.55, '#3f6fa8');
-    sky.addColorStop(1, '#b98f5c');
-    g.setTransform(r.dpr, 0, 0, r.dpr, 0, 0);
-    g.fillStyle = sky;
-    g.fillRect(0, 0, ctx.w, ctx.h);
+    r.gradient([[0, '#17356b'], [0.5, '#4a7fb5'], [0.8, '#e2a56c'], [1, '#f0c58a']]);
+    r.ui();
 
     // солнце
-    g.globalCompositeOperation = 'lighter';
-    const sunG = g.createRadialGradient(ctx.w * 0.78, ctx.h * 0.2, 0, ctx.w * 0.78, ctx.h * 0.2, 160);
-    sunG.addColorStop(0, 'rgba(255,230,170,0.55)');
-    sunG.addColorStop(1, 'rgba(255,230,170,0)');
-    g.fillStyle = sunG;
-    g.fillRect(0, 0, ctx.w, ctx.h);
-    g.globalCompositeOperation = 'source-over';
+    const sunX = w * 0.78, sunY = h * 0.62;
+    r.glow(sunX, sunY, 210, '#ffd9a0', 0.55);
+    r.circle(sunX, sunY, 26, '#fff1d2');
 
     // облака
-    g.fillStyle = 'rgba(255,255,255,0.16)';
     for (const c of this.clouds) {
-      const cx = c.x * ctx.w, cy = c.y * ctx.h, s = 46 * c.s;
+      const cx = c.x * w, cy = c.y * h, s = 30 * c.s;
+      g.fillStyle = 'rgba(255,255,255,0.2)';
       g.beginPath();
-      g.ellipse(cx, cy, s * 1.7, s * 0.6, 0, 0, TAU);
-      g.ellipse(cx + s * 0.7, cy - s * 0.25, s, s * 0.5, 0, 0, TAU);
+      g.ellipse(cx, cy, s * 1.9, s * 0.55, 0, 0, TAU);
+      g.ellipse(cx - s * 0.6, cy - s * 0.3, s * 0.9, s * 0.5, 0, 0, TAU);
+      g.ellipse(cx + s * 0.6, cy - s * 0.38, s * 1.1, s * 0.6, 0, 0, TAU);
       g.fill();
     }
+
+    // дальние холмы и лес
+    const hill = (base: number, amp: number, f: number, ph: number, color: string) => {
+      g.fillStyle = color;
+      g.beginPath();
+      g.moveTo(0, h);
+      for (let x = 0; x <= w + 20; x += 20) {
+        g.lineTo(x, base - Math.sin(x * f + ph) * amp - Math.sin(x * f * 2.3 + ph * 2) * amp * 0.4);
+      }
+      g.lineTo(w, h);
+      g.fill();
+    };
+    hill(h * 0.74, 22, 0.006, 1.0, '#6f7fa6');
+    hill(h * 0.8, 18, 0.009, 3.0, '#4d6680');
+    // ёлки на гребне
+    g.fillStyle = '#2f4d52';
+    for (let x = 10; x < w; x += 26) {
+      const base = h * 0.84 - Math.sin(x * 0.012 + 0.5) * 12;
+      const th = 16 + ((x * 7) % 13);
+      g.beginPath(); g.moveTo(x - 7, base); g.lineTo(x, base - th); g.lineTo(x + 7, base); g.fill();
+    }
+    hill(h * 0.86, 12, 0.012, 0.5, '#2f4d52');
+    r.restore();
 
     r.camera();
 
-    // кусты на переднем плане
-    g.fillStyle = '#12301c';
+    for (const b of this.birds) this.drawBird(ctx, b);
+
+    // дробь — тонкие штрихи; пули — яркие трассеры
+    g.strokeStyle = this.mods.bullet ? 'rgba(255,214,120,0.95)' : 'rgba(255,244,210,0.85)';
+    g.lineWidth = this.mods.bullet ? (this.mods.weapon === 'gun_rifle' ? 3 : 2.2) : 1.5;
+    g.lineCap = 'round';
     g.beginPath();
-    g.moveTo(0, ctx.h);
-    for (let x = 0; x <= ctx.w; x += 40) {
-      g.lineTo(x, ctx.h - 60 - Math.sin(x * 0.03) * 22 - Math.cos(x * 0.011) * 14);
-    }
-    g.lineTo(ctx.w, ctx.h);
-    g.closePath();
-    g.fill();
-
-    for (const b of this.birds) {
-      if (!b.alive) continue;
-      // тень на кустах — помогает читать глубину
-      g.globalAlpha = 0.18;
-      g.fillStyle = '#000';
-      g.beginPath();
-      g.ellipse(b.x, ctx.h - 54, b.r * 0.9, b.r * 0.3, 0, 0, TAU);
-      g.fill();
-      g.globalAlpha = 1;
-
-      const wing = Math.sin(b.flap) * 0.9;
-      g.save();
-      g.translate(b.x, b.y);
-      g.scale(Math.sign(b.vx) || 1, 1);
-      g.fillStyle = b.kind === 2 ? '#2b2118' : b.kind === 1 ? '#4a2f5e' : '#23272e';
-      g.beginPath();
-      g.ellipse(0, 0, b.r, b.r * 0.6, 0, 0, TAU);
-      g.fill();
-      g.beginPath();
-      g.moveTo(-2, -2);
-      g.lineTo(-b.r * 1.5, -b.r * 1.4 * wing);
-      g.lineTo(b.r * 0.4, -2);
-      g.closePath();
-      g.fill();
-      g.restore();
-    }
-
     for (const p of this.pellets) {
-      g.strokeStyle = 'rgba(255,240,200,0.8)';
-      g.lineWidth = 2;
-      g.beginPath();
       g.moveTo(p.px, p.py);
       g.lineTo(p.x, p.y);
-      g.stroke();
+    }
+    g.stroke();
+    g.lineCap = 'butt';
+
+    // помёт бомбардира и предупреждение, куда он летит
+    for (const pp of this.poops) {
+      r.circle(pp.x, pp.y, 11, '#6a4a22');
+      r.circle(pp.x - 3, pp.y - 4, 6, '#8a6a3a');
+      r.ring(pp.x, pp.y, 17 + Math.sin(this.t * 16) * 3, 'rgba(255,90,90,0.8)', 2);
+    }
+    // крик набирает силу: кольцо сжимается к боссу
+    if (this.boss && this.boss.alive && this.screamT > 0) {
+      const k = this.screamT / 1.6;
+      r.ring(this.boss.x, this.boss.y, 60 + k * 160, '#ff5a5a', 4);
+      r.label(`сбей крик: ${Math.max(0, 3 - this.screamHits)}`, this.boss.x, this.boss.y - 76, 13, '#ff8080', 'center');
     }
 
     r.drawParticles();
-    r.drawPopups();
 
-    // вспышка выстрела снизу, откуда уходит дробь
+    // зерновое поле на переднем плане: за ним прилетают налётчики
+    g.fillStyle = '#b8862a';
+    g.beginPath();
+    g.moveTo(-20, h + 20);
+    for (let x = -20; x <= w + 20; x += 9) {
+      const sway = Math.sin(this.t * 1.8 + x * 0.045) * 4;
+      const top = h - 58 - Math.sin(x * 0.027) * 8 - ((x * 17) % 11);
+      g.lineTo(x + sway, top);
+      g.lineTo(x + 4.5 + sway * 0.5, top + 12);
+    }
+    g.lineTo(w + 20, h + 20);
+    g.fill();
+    // колосья — светлые штрихи поверх
+    g.strokeStyle = '#f0cf6a'; g.lineWidth = 2; g.lineCap = 'round';
+    g.beginPath();
+    for (let x = -10; x <= w + 10; x += 18) {
+      const sway = Math.sin(this.t * 1.8 + x * 0.045) * 4;
+      const top = h - 60 - Math.sin(x * 0.027) * 8 - ((x * 17) % 11);
+      g.moveTo(x + sway, top); g.lineTo(x + sway * 0.6, top + 9);
+    }
+    g.stroke();
+    g.lineCap = 'butt';
+    g.fillStyle = '#7a561a';
+    g.fillRect(-20, h - 24, w + 40, 46);
+
+    // ружьё: ствол из-под нижнего края, смотрит на прицел
+    const pivot = this.gunPivot(ctx);
+    const ax = this.aim.x, ay = this.aim.y + this.kick;
+    const ang = Math.atan2(ay - pivot.y, ax - pivot.x);
+    g.save();
+    g.translate(pivot.x, pivot.y);
+    g.rotate(ang);
+    g.translate(-this.recoil * 10, 0);
+    g.scale(1.9, 1.9);
+    drawGun(g, this.mods.weapon, this.spin, true);
+    if (this.jamT > 0) {
+      // помёт на стволе
+      g.fillStyle = '#8a6a3a';
+      g.beginPath(); g.ellipse(52, -2, 16, 9, 0, 0, TAU); g.fill();
+      g.fillStyle = '#e8e0c8';
+      g.beginPath(); g.ellipse(48, -4, 6, 4, 0, 0, TAU); g.fill();
+    }
+    g.restore();
     if (this.muzzle > 0.02) {
-      g.globalCompositeOperation = 'lighter';
-      g.fillStyle = `rgba(255,220,150,${this.muzzle * 0.65})`;
-      g.beginPath();
-      g.arc(ctx.w / 2, ctx.h + 10, 60 + this.muzzle * 90, 0, TAU);
-      g.fill();
-      g.globalCompositeOperation = 'source-over';
+      r.glow(pivot.x + Math.cos(ang) * (gunLen(this.mods.weapon) * 1.9 + 8), pivot.y + Math.sin(ang) * (gunLen(this.mods.weapon) * 1.9 + 8), 40 + this.muzzle * 70, '#ffdc96', this.muzzle);
     }
 
+    r.drawPopups();
     r.restore();
 
     // --- прицел ---------------------------------------------------------------
     r.ui();
-    const spread = 18 + this.recoil * 26;
-    g.strokeStyle = this.reloading > 0 ? 'rgba(255,120,120,0.9)' : 'rgba(255,255,255,0.92)';
+    r.vignette(0.3);
+    if (this.boss && this.boss.alive) {
+      const bw = Math.min(320, w * 0.4);
+      r.label(['ВОЖАК — зовёт стаю', 'КРИКУН — выбивает патроны', 'БОМБАРДИР — клинит ружьё'][this.bossKind], w / 2, 62, 11, '#ff9aa5', 'center', 800);
+      r.bar(w / 2 - bw / 2, 70, bw, 9, this.boss.hp / this.boss.maxHp, '#ff4d5e', 'rgba(8,12,26,0.6)');
+    }
+    if (this.choosing) this.drawChoice(ctx);
+    const reloading = this.reloading > 0;
+    const spread = 13 + this.recoil * 16;
+    const col = reloading ? '#ff8f8f' : this.hitMark > 0 ? '#ffd166' : '#ffffff';
+    g.lineWidth = 4;
+    g.strokeStyle = 'rgba(0,0,0,0.35)';
+    g.beginPath(); g.arc(ax, ay, spread + 5, 0, TAU); g.stroke();
+    g.strokeStyle = col;
     g.lineWidth = 2;
+    g.beginPath(); g.arc(ax, ay, spread + 5, 0, TAU); g.stroke();
+    g.beginPath();
     for (let i = 0; i < 4; i++) {
-      const a = (i / 4) * TAU + Math.PI / 4;
+      const a = (i / 4) * TAU;
+      g.moveTo(ax + Math.cos(a) * (spread - 2), ay + Math.sin(a) * (spread - 2));
+      g.lineTo(ax + Math.cos(a) * (spread + 12), ay + Math.sin(a) * (spread + 12));
+    }
+    g.stroke();
+    r.circle(ax, ay, 2.2, col);
+    if (this.hitMark > 0) {
+      g.strokeStyle = '#ffd166';
+      g.lineWidth = 2.5;
       g.beginPath();
-      g.moveTo(this.aimX + Math.cos(a) * spread, this.aimY + Math.sin(a) * spread);
-      g.lineTo(this.aimX + Math.cos(a) * (spread + 10), this.aimY + Math.sin(a) * (spread + 10));
+      for (let i = 0; i < 4; i++) {
+        const a = (i / 4) * TAU + Math.PI / 4;
+        g.moveTo(ax + Math.cos(a) * 6, ay + Math.sin(a) * 6);
+        g.lineTo(ax + Math.cos(a) * 13, ay + Math.sin(a) * 13);
+      }
       g.stroke();
     }
-    r.circle(this.aimX, this.aimY, 2.5, '#fff');
-
-    // патроны
-    for (let i = 0; i < this.maxAmmo; i++) {
-      const x = 20 + i * 16;
-      r.roundRect(x, ctx.h - 40, 10, 24, 3,
-        i < this.ammo ? '#ffd166' : 'rgba(255,255,255,0.18)');
-    }
-    if (this.reloading > 0) {
-      const t = 1 - this.reloading / BirdHunt.RELOAD_TIME;
-      r.roundRect(20, ctx.h - 52, this.maxAmmo * 16 - 6, 5, 2, 'rgba(255,255,255,0.2)');
-      r.roundRect(20, ctx.h - 52, (this.maxAmmo * 16 - 6) * t, 5, 2, '#7dffb0');
+    if (reloading) {
+      const t = 1 - this.reloading / this.mods.reload;
+      g.strokeStyle = '#7dffb0';
+      g.lineWidth = 3;
+      g.beginPath(); g.arc(ax, ay, spread + 11, -Math.PI / 2, -Math.PI / 2 + TAU * t); g.stroke();
     }
 
-    r.text(`${Math.floor(this.score)}`, 20, 34, 30, '#ffffff');
-    r.text(`волна ${this.wave}`, 20, 62, 13, '#dfe9ff');
-    if (this.streak > 1) r.text(`серия x${this.streak}`, 20, 84, 16, '#ffd166');
-    r.text(`${this.timeLeft.toFixed(1)} с`, ctx.w - 82, 30, 22,
-      this.timeLeft < 10 ? '#ff6b6b' : '#ffffff', 'right');
-    r.text('удержать — перезарядка', ctx.w - 82, 56, 12, 'rgba(255,255,255,0.6)', 'right');
+    // боезапас: гильзы у дробовиков, патроны у пулевого оружия, лента у минигана
+    if (this.mods.weapon === 'gun_mini') {
+      r.panel(12, h - 48, 150, 36, 10, 0.5);
+      r.bar(22, h - 36, 100, 10, this.ammo / this.maxAmmo, '#e9c46a', 'rgba(255,255,255,0.14)');
+      r.text(`${this.ammo}`, 152, h - 30, 12, '#e9c46a', 'right', 800);
+    } else {
+      const step = this.mods.bullet ? Math.min(9, 150 / this.maxAmmo) : 15;
+      r.panel(12, h - 48, this.maxAmmo * step + 14, 36, 10, 0.5);
+      for (let i = 0; i < this.maxAmmo; i++) {
+        const x = 20 + i * step;
+        const full = i < this.ammo;
+        if (this.mods.bullet) {
+          // патрон: латунная гильза и остроконечная пуля
+          r.roundRect(x, h - 34, step - 3, 16, 1.5, full ? '#c9a23a' : 'rgba(255,255,255,0.14)');
+          if (full) { g.fillStyle = '#d8dde8'; g.beginPath(); g.moveTo(x, h - 34); g.lineTo(x + (step - 3) / 2, h - 43); g.lineTo(x + step - 3, h - 34); g.fill(); }
+        } else {
+          r.roundRect(x, h - 41, 9, 22, 3, full ? '#e0483c' : 'rgba(255,255,255,0.14)');
+          if (full) r.roundRect(x, h - 26, 9, 7, 2, '#e9c46a');
+        }
+      }
+    }
+    if (this.jamT > 0) r.juice('ЗАКЛИНИЛО', w / 2, h - 96, 15, '#ff8080', 0.6);
+
+    r.label(`${Math.floor(this.score)}`, 18, 30, 28, '#ffffff', 'left', 800);
+    r.label(`волна ${this.wave}`, 18, 55, 13, '#e6eeff');
+    // До следующего улучшения: полоса и сколько очков осталось.
+    {
+      const span = this.nextUpgradeAt - this.prevUpgradeAt;
+      const f = clamp((this.score - this.prevUpgradeAt) / span, 0, 1);
+      const ready = this.score >= this.nextUpgradeAt;
+      r.panel(12, 96, 150, 30, 9, 0.5);
+      g.fillStyle = '#7dffb0';
+      g.beginPath(); g.moveTo(24, 104); g.lineTo(30, 112); g.lineTo(26.5, 112); g.lineTo(26.5, 118); g.lineTo(21.5, 118); g.lineTo(21.5, 112); g.lineTo(18, 112); g.fill();
+      r.bar(38, 102, 116, 7, f, ready ? '#ffd166' : '#7dffb0', 'rgba(255,255,255,0.12)');
+      r.text(ready ? 'улучшение после волны' : `ещё ${Math.max(0, Math.ceil(this.nextUpgradeAt - this.score))}`, 38, 118, 9.5, ready ? '#ffd166' : '#a9bde8', 'left', 600);
+    }
+    if (this.streak > 1) r.juice(`серия ×${this.streak}`, w / 2, 66, 14, '#ffd166', clamp(this.streak / 10, 0, 1));
+
+    const low = this.timeLeft < 10;
+    const tw = 150;
+    r.bar(w / 2 - tw / 2, 16, tw, 7, this.timeLeft / 90, low ? '#ff6b6b' : '#ffd166', 'rgba(8,12,26,0.55)');
+    r.label(`${this.timeLeft.toFixed(1)}`, w / 2, 40, low ? 24 : 20, low ? '#ff6b6b' : '#ffffff', 'center', 800);
+
+    if (this.waveBanner > 0) {
+      g.globalAlpha = clamp(this.waveBanner * 2, 0, 1) * clamp((1.6 - this.waveBanner) * 6, 0, 1);
+      r.label(`ВОЛНА ${this.wave}`, w / 2, h * 0.3, 26, '#ffffff', 'center', 800);
+      g.globalAlpha = 1;
+    }
 
     r.restore();
     this.shell.render(ctx);
+  }
+
+  private drawChoice(ctx: SceneContext) {
+    const { r } = ctx;
+    const g = r.ctx;
+    const w = ctx.w, h = ctx.h;
+    const ch = this.choosing!;
+    const k = clamp(ch.t * 4, 0, 1);
+    r.roundRect(0, 0, w, h, 0, `rgba(5,7,16,${0.72 * k})`);
+    r.label(ch.rare ? '★ НАГРАДА ★' : 'УЛУЧШЕНИЕ', w / 2, h * 0.15, 18, ch.rare ? '#ffd166' : '#ffffff', 'center', 800);
+    const n = ch.options.length;
+    const cw = Math.min(190, (w - 40) / 3 - 14), chh = Math.min(h * 0.56, 200);
+    const hov = this.hovered();
+    ch.options.forEach((u, i) => {
+      const tier = TIERS[u.tier];
+      const col = tier.color;
+      const cx = w / 2 + (i - (n - 1) / 2) * (cw + 14);
+      const sel = i === hov;
+      const y = h * 0.53 - chh / 2 - (sel ? 8 : 0) + (1 - k) * 30;
+      // чем реже, тем заметнее светится сама карточка
+      r.glow(cx, y + chh / 2, cw * (0.7 + u.tier * 0.1), col, (sel ? 0.4 : 0.12) + u.tier * 0.06);
+      r.roundRect(cx - cw / 2, y, cw, chh, 16, sel ? '#1b2348' : '#12172f');
+      // цветная шапка с названием редкости
+      g.save();
+      g.beginPath(); g.rect(cx - cw / 2, y, cw, 24); g.clip();
+      r.roundRect(cx - cw / 2, y, cw, 40, 16, col);
+      g.restore();
+      r.text(tier.name, cx, y + 12.5, 10, '#0a0f24', 'center', 800);
+      g.globalAlpha = sel ? 1 : 0.55;
+      g.lineWidth = sel ? 3 : 2;
+      r.roundRect(cx - cw / 2, y, cw, chh, 16, col, true);
+      g.globalAlpha = 1;
+      r.circle(cx, y + chh * 0.44, chh * 0.2, 'rgba(8,12,28,0.75)');
+      r.ring(cx, y + chh * 0.44, chh * 0.2, col, 2.5);
+      drawIcon(r, u.symbol, cx, y + chh * 0.44, chh * 0.12, col);
+      r.text(u.title, cx, y + chh * 0.77, Math.min(13.5, cw * 0.08), '#ffffff', 'center', 700);
+      const lvl = this.taken[u.id] ?? 0;
+      if (u.max > 1 && u.max < 10) {
+        for (let q = 0; q < u.max; q++) r.circle(cx + (q - (u.max - 1) / 2) * 10, y + chh * 0.9, 3, q < lvl ? col : 'rgba(255,255,255,0.2)');
+      }
+    });
+  }
+
+  private drawBird(ctx: SceneContext, b: Bird) {
+    if (!b.alive && !b.falling) return;
+    const g = ctx.r.ctx;
+    const k = KINDS[b.kind];
+    const s = b.r / 16;
+    const wing = b.falling ? 0.3 : Math.sin(b.flap);
+    if (b.kind === 3 && b.alive) ctx.r.glow(b.x, b.y, 44, '#ffd166', 0.7);
+    if (b.alive && b.raid === 1) {
+      // налётчик: красная метка и пунктир до точки, куда он пикирует
+      ctx.r.glow(b.x, b.y, 40, '#ff5a5a', 0.5 + Math.sin(this.t * 14) * 0.3);
+      ctx.r.label('!', b.x, b.y - b.r - 14, 18, '#ff5a5a', 'center', 800);
+      g.strokeStyle = 'rgba(255,90,90,0.45)'; g.lineWidth = 1.5; g.setLineDash([5, 7]);
+      g.beginPath(); g.moveTo(b.x, b.y); g.lineTo(b.tx, ctx.h - 58); g.stroke();
+      g.setLineDash([]);
+    }
+    if (b.alive && b.raid === 2) ctx.r.circle(b.x + (b.vx >= 0 ? 1 : -1) * b.r * 1.5, b.y - 2, 4, '#f0c84a');
+    if (b.kind === 4 && b.alive) ctx.r.glow(b.x, b.y, 110, '#ff3a4a', 0.35);
+    g.save();
+    g.translate(b.x, b.y);
+    if (b.falling) g.rotate(b.flap);
+    else g.rotate(clamp(b.vy / 500, -0.5, 0.5) * (b.vx >= 0 ? 1 : -1));
+    g.scale((b.vx >= 0 ? 1 : -1) * s, s);
+
+    // дальнее крыло
+    g.fillStyle = k.wing;
+    g.beginPath();
+    g.moveTo(4, -2); g.quadraticCurveTo(-4, -8 - 20 * wing, -18, -4 - 22 * wing); g.quadraticCurveTo(-8, -2, -6, 2);
+    g.fill();
+    // хвост
+    g.fillStyle = k.wing;
+    g.beginPath(); g.moveTo(-12, -2); g.lineTo(-26, -6); g.lineTo(-24, 4); g.lineTo(-12, 4); g.fill();
+    // тело
+    g.fillStyle = b.hurt > 0 ? '#ffffff' : k.body;
+    g.beginPath(); g.ellipse(0, 0, 16, 9.5, 0, 0, TAU); g.fill();
+    g.fillStyle = b.hurt > 0 ? '#ffffff' : k.belly;
+    g.beginPath(); g.ellipse(1, 3.5, 12, 5, 0, 0, Math.PI); g.fill();
+    // голова
+    g.fillStyle = b.hurt > 0 ? '#ffffff' : k.body;
+    g.beginPath(); g.arc(14, -5, 7, 0, TAU); g.fill();
+    g.fillStyle = '#f2a23a';
+    g.beginPath(); g.moveTo(19.5, -7); g.lineTo(28, -4); g.lineTo(19.5, -2); g.fill();
+    g.fillStyle = '#ffffff';
+    g.beginPath(); g.arc(15.5, -6.5, 2.4, 0, TAU); g.fill();
+    g.fillStyle = '#10131c';
+    g.beginPath(); g.arc(16.2, -6.5, 1.2, 0, TAU); g.fill();
+    if (b.kind === 4) {
+      // корона вожака
+      g.fillStyle = '#ffd166';
+      g.beginPath(); g.moveTo(8, -11); g.lineTo(9, -18); g.lineTo(12, -13); g.lineTo(14.5, -19); g.lineTo(17, -13); g.lineTo(20, -18); g.lineTo(20, -11); g.fill();
+    }
+    // ближнее крыло
+    g.fillStyle = k.wing;
+    g.beginPath();
+    g.moveTo(6, 0); g.quadraticCurveTo(-2, -4 - 24 * wing, -20, -2 - 26 * wing); g.quadraticCurveTo(-10, 2, -6, 4);
+    g.fill();
+    g.restore();
   }
 }

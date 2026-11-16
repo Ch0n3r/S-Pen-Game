@@ -3,6 +3,20 @@
 
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <!-- Игра вдвоём: поиск телефонов рядом (Nearby Connections). -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <!-- Nearby требует геолокацию на всех версиях: без неё поиск не стартует
+         (ошибка 8034 MISSING_PERMISSION_ACCESS_COARSE_LOCATION). -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" />
+
     <!-- S Pen Remote требует объявить фичу; required=false, чтобы приложение
          ставилось и на устройства без Air Actions (там работает hover-наклон). -->
     <uses-feature android:name="com.samsung.feature.spen_remote" android:required="false" />
@@ -16,9 +30,22 @@
     </queries>
 
     <application
+        android:name=".App"
         android:label="S Pen Arcade"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:hardwareAccelerated="true"
         android:theme="@style/Theme.SPenArcade">
+        <!-- Play Games Services v2 читает ID проекта отсюда. -->
+        <meta-data
+            android:name="com.google.android.gms.games.APP_ID"
+            android:value="@string/game_services_project_id" />
+
+        <!-- AdMob требует ID приложения в манифесте, иначе SDK падает на старте. -->
+        <meta-data
+            android:name="com.google.android.gms.ads.APPLICATION_ID"
+            android:value="@string/admob_app_id" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
