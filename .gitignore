@@ -1,0 +1,17 @@
+# Dependencies & Builds
+node_modules/
+dist/
+.gradle/
+build/
+*.jks
+*.keystore
+keystore.properties
+local.properties
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+*.iml
+.vscode/

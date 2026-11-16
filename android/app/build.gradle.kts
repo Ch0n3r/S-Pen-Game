@@ -16,24 +16,36 @@ android {
         versionName = "0.9.6"
     }
 
-    // Подпись для Play: ключ приходит из переменных окружения (секреты CI).
-    // Без них release собирается с debug-ключом — годится только для своей установки.
-    val keystorePath = System.getenv("KEYSTORE_FILE")
+    // Подпись для RuStore и Google Play:
+    // 1. Из переменных окружения CI (секреты GitHub Actions).
+    // 2. Или из локального файла keystore.properties в папке android/ (для локальной сборки).
+    // Без ключа release собирается с debug-подписью (для удобной установки без мороки с ключами).
+    val keystorePropsFile = rootProject.file("keystore.properties")
+    val keystoreProps = java.util.Properties()
+    if (keystorePropsFile.exists()) {
+        keystorePropsFile.inputStream().use { keystoreProps.load(it) }
+    }
+
+    val keystorePath = System.getenv("KEYSTORE_FILE") ?: keystoreProps.getProperty("storeFile")
+    val storePass = System.getenv("KEYSTORE_PASSWORD") ?: keystoreProps.getProperty("storePassword")
+    val keyAl = System.getenv("KEY_ALIAS") ?: keystoreProps.getProperty("keyAlias")
+    val keyPass = System.getenv("KEY_PASSWORD") ?: keystoreProps.getProperty("keyPassword")
+
     signingConfigs {
-        if (keystorePath != null) create("upload") {
-            storeFile = file(keystorePath)
-            storePassword = System.getenv("KEYSTORE_PASSWORD")
-            keyAlias = System.getenv("KEY_ALIAS")
-            keyPassword = System.getenv("KEY_PASSWORD")
+        if (keystorePath != null && storePass != null && keyAl != null && keyPass != null) {
+            create("releaseKey") {
+                storeFile = file(keystorePath)
+                storePassword = storePass
+                keyAlias = keyAl
+                keyPassword = keyPass
+            }
         }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Подписываем debug-ключом, чтобы release-APK ставился без возни
-            // с keystore. Для публикации в Play ключ, разумеется, нужен свой.
-            signingConfig = signingConfigs.getByName(if (keystorePath != null) "upload" else "debug")
+            signingConfig = signingConfigs.findByName("releaseKey") ?: signingConfigs.getByName("debug")
         }
     }
 
@@ -53,8 +65,13 @@ dependencies {
     // Google Play Игры: таблицы лидеров и сохранённые игры (облачный прогресс).
     implementation("com.google.android.gms:play-services-games-v2:20.1.2")
 
-    // AdMob: ролик за возрождение.
+    // RuStore SDK: обновления приложений и внутриигровые отзывы.
+    implementation("ru.rustore.sdk:appupdate:10.5.2")
+    implementation("ru.rustore.sdk:review:10.5.2")
+
+    // Реклама за возрождение: AdMob (Google Play) + myTarget (RuStore / РФ).
     implementation("com.google.android.gms:play-services-ads:23.6.0")
+    implementation("com.my.target:mytarget-sdk:5.27.1")
 
     // Nearby Connections: игра вдвоём на телефонах рядом.
     implementation("com.google.android.gms:play-services-nearby:19.3.0")

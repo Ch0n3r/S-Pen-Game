@@ -5,7 +5,7 @@ export const VERSION = '0.9.6';
  * честно говорит, что ссылки ещё нет. Сюда вписывается страница
  * пожертвований автора (https://…).
  */
-export const DONATE_URL = '';
+export const DONATE_URL = 'https://finance.ozon.ru/apps/sbp/ozonbankpay/01a1dff0-dc05-7ee8-a6f5-b249965a778e';
 
 /**
  * Покупка мини-игр за монеты. Механика готова, но выключена: пока false,

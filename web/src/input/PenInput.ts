@@ -60,6 +60,15 @@ declare global {
     };
     /** Реклама за награду. Есть только в APK. */
     AdsNative?: { showRewarded(): void; status?(): string };
+    /** RuStore SDK: обновления и отзывы. */
+    RuStoreNative?: {
+      isAvailable(): boolean;
+      hasUpdate(): boolean;
+      checkUpdate(): void;
+      startUpdate(): void;
+      requestReview(): void;
+      openRuStore(): void;
+    };
     __spen?: {
       onEvent(kind: EventKind, held: number): void;
       onNativeReady(ok: boolean): void;
@@ -68,6 +77,8 @@ declare global {
       onAdResult?(rewarded: boolean): void;
       /** Пришло сохранение из облака Play Игр. */
       onCloudSave?(json: string): void;
+      /** Событие от RuStore SDK (update_available, review_success, etc.) */
+      onRuStore?(event: string): void;
     };
   }
 }
@@ -237,6 +248,21 @@ export class PenInput {
   submitScore(game: string, score: number) {
     try { window.PlayGamesNative?.submitScore(game, Math.floor(score)); } catch { /* нет сервиса */ }
   }
+
+  /** Запросить окно оценки/отзыва RuStore прямо в игре. */
+  requestReview() {
+    try {
+      if (window.RuStoreNative) window.RuStoreNative.requestReview();
+      else window.open('https://www.rustore.ru/catalog/app/com.spenarcade', '_blank', 'noopener');
+    } catch { /* игнор */ }
+  }
+
+  /** Проверить обновления в RuStore. */
+  checkUpdate() {
+    try { window.RuStoreNative?.checkUpdate(); } catch { /* игнор */ }
+  }
+
+  get hasRuStore() { return !!window.RuStoreNative; }
 
   /**
    * Показать рекламу за награду и сообщить итог. Если рекламы нет вовсе

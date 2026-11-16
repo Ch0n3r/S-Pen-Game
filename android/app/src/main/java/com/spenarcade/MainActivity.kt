@@ -15,6 +15,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var bridge: SPenBridge
     private lateinit var games: PlayGamesBridge
     private lateinit var nearby: NearbyBridge
+    private lateinit var ruStore: RuStoreBridge
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -64,6 +65,11 @@ class MainActivity : ComponentActivity() {
         webView.addJavascriptInterface(ads, "AdsNative")
         ads.start()
 
+        // RuStore: обновления и отзывы.
+        ruStore = RuStoreBridge(this, webView)
+        webView.addJavascriptInterface(ruStore, "RuStoreNative")
+        ruStore.start()
+
         bridge.connect { connected ->
             webView.post {
                 webView.evaluateJavascript(
@@ -111,6 +117,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        ruStore.onDestroy()
         nearby.disconnect()
         bridge.disconnect()
         webView.destroy()

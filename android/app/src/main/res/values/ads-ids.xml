@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  AdMob. Сейчас здесь ОФИЦИАЛЬНЫЕ ТЕСТОВЫЕ ID Google: с ними показывается
-  тестовый ролик. Перед публикацией заменить на свои из консоли AdMob
-  (admob.google.com → приложение → рекламные блоки → «С вознаграждением»).
+  Реклама за вознаграждение (возрождение):
+  1. AdMob — официальные тестовые ID Google (для Google Play).
+  2. myTarget — ID слота из myTarget / VK Рекламы (для RuStore и РФ). Если 0, myTarget не запрашивается.
 -->
 <resources>
     <string name="admob_app_id" translatable="false">ca-app-pub-3940256099942544~3347511713</string>
     <string name="admob_rewarded_unit" translatable="false">ca-app-pub-3940256099942544/5224354917</string>
+    <integer name="mytarget_slot_id">0</integer>
 </resources>

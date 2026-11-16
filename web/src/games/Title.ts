@@ -3,7 +3,7 @@ import { HELP } from '../core/Gestures';
 import { DONATE_URL, VERSION } from '../core/version';
 import { clamp, damp, makeRng, TAU } from '../core/math';
 
-type Panel = 'settings' | 'records' | 'about' | null;
+type Panel = 'settings' | 'records' | 'about' | 'donate' | null;
 type G = CanvasRenderingContext2D;
 interface Box { x: number; y: number; w: number; h: number; }
 const hit = (b: Box, x: number, y: number, pad = 6) =>
@@ -57,6 +57,7 @@ export class Title implements Scene {
   private closeBox: Box = { x: 0, y: 0, w: 0, h: 0 };
   private rowBoxes: Box[] = [];
   private actionBox: Box = { x: 0, y: 0, w: 0, h: 0 };
+  private reviewBox: Box = { x: 0, y: 0, w: 0, h: 0 };
 
   private say(text: string) { this.note = text; this.noteT = 2.6; }
 
@@ -115,6 +116,16 @@ export class Title implements Scene {
         }
       } else if (this.panel === 'about') {
         if (hit(this.actionBox, px, py)) this.toggle(ctx, 'showFps');
+        else if (hit(this.reviewBox, px, py)) {
+          ctx.input.requestReview();
+          this.say('Открываем RuStore...');
+        }
+      } else if (this.panel === 'donate') {
+        if (hit(this.actionBox, px, py)) {
+          if (DONATE_URL) ctx.input.openUrl(DONATE_URL);
+          else this.say('Спасибо! Ссылка для поддержки появится позже');
+          this.panel = null;
+        }
       }
       return;
     }
@@ -138,8 +149,7 @@ export class Title implements Scene {
       if (!hit(ic.box, px, py, 4)) continue;
       ctx.audio.tick();
       if (ic.id === 'donate') {
-        if (DONATE_URL) ctx.input.openUrl(DONATE_URL);
-        else this.say('Спасибо! Ссылка для поддержки появится позже');
+        this.panel = 'donate';
       }
       else if (ic.id === 'sound') {
         // быстрый выключатель: глушит и музыку, и звуки разом
@@ -329,7 +339,7 @@ export class Title implements Scene {
     r.panel(px, py, pw, ph, 20, 0.97);
     g.strokeStyle = 'rgba(90,210,255,0.5)'; g.lineWidth = 1.5; g.stroke();
 
-    const title = which === 'settings' ? 'НАСТРОЙКИ' : which === 'records' ? 'РЕКОРДЫ' : 'ОБ ИГРЕ';
+    const title = which === 'settings' ? 'НАСТРОЙКИ' : which === 'records' ? 'РЕКОРДЫ' : which === 'donate' ? 'ПОДДЕРЖАТЬ АВТОРА' : 'ОБ ИГРЕ';
     r.text(title, px + 24, py + 30, 17, '#ffffff', 'left', 800);
     this.closeBox = { x: px + pw - 46, y: py + 12, w: 34, h: 34 };
     r.circle(px + pw - 29, py + 29, 15, 'rgba(255,255,255,0.08)');
@@ -390,29 +400,59 @@ export class Title implements Scene {
       } else {
         this.actionBox = { x: -1, y: -1, w: 0, h: 0 };
       }
+      this.reviewBox = { x: -1, y: -1, w: 0, h: 0 };
+    } else if (which === 'donate') {
+      this.reviewBox = { x: -1, y: -1, w: 0, h: 0 };
+      const lines = [
+        'ПОДДЕРЖАТЬ РАЗРАБОТКУ',
+        '',
+        'S Pen Arcade создана независимым разработчиком.',
+        'Если вам нравятся мини-игры с управлением стилусом в воздухе,',
+        'вы можете поддержать автора любой суммой через СБП / Ozon Банк.',
+        '',
+        'Каждый донат помогает дальнейшему развитию игры,',
+        'добавлению новых режимов и мини-игр со стилусом.',
+        'Огромное спасибо за вашу поддержку!',
+      ];
+      lines.forEach((line, i) => {
+        r.text(line, px + 24, top + 4 + i * 19, i === 0 ? 14 : 12.5, i === 0 ? '#ff7ab8' : '#b7c6e8', 'left', i === 0 ? 700 : 500);
+      });
+      const bw = Math.min(pw - 48, 280), bh = 42;
+      this.actionBox = { x: px + (pw - bw) / 2, y: py + ph - bh - 16, w: bw, h: bh };
+      r.roundRect(this.actionBox.x, this.actionBox.y, bw, bh, bh / 2, '#ff4d88');
+      drawIcon(g, 'donate', this.actionBox.x + 28, this.actionBox.y + bh / 2, 9, '#ffffff');
+      r.text('ПЕРЕЙТИ К ОПЛАТЕ', this.actionBox.x + bw / 2 + 10, this.actionBox.y + bh / 2 + 1, 13.5, '#ffffff', 'center', 800);
     } else {
       const lines = [
         `S Pen Arcade · версия ${VERSION}`,
         '',
         'Семь мини-игр, которыми управляют стилусом в воздухе.',
-        'Игра не собирает и не передаёт личные данные:',
-        'рекорды, монеты и настройки хранятся на устройстве.',
-        'Таблицы лидеров и облачное сохранение — Google Play Игры.',
+        'Игра не собирает личные данные: рекорды и настройки',
+        'хранятся на устройстве и в облаке Google Play Игр.',
         '',
-        'Музыка: Kevin MacLeod (incompetech.com),',
-        'лицензия Creative Commons Attribution 4.0.',
+        'Музыка: Kevin MacLeod (incompetech.com, CC-BY 4.0).',
       ];
       lines.forEach((line, i) => {
         r.text(line, px + 24, top + 4 + i * 19, i === 0 ? 14 : 12.5, i === 0 ? '#ffffff' : '#b7c6e8', 'left', i === 0 ? 700 : 500);
       });
-      const b = { x: px + 14, y: py + ph - 62, w: pw - 28, h: 48 };
-      this.actionBox = b;
-      // диагностика: видно, почему нет ролика или не подключилось перо
+
+      // диагностика рекламы
       let ads = '';
       try { ads = window.AdsNative?.status?.() ?? ''; } catch { ads = ''; }
-      if (ads) r.text(`реклама: ${ads}`.slice(0, 70), px + 24, b.y - 8, 10, '#8fa3cc', 'left', 500);
-      r.text('Счётчик кадров', b.x + 10, b.y + 24, 13.5, '#dbe6ff', 'left', 600);
-      drawSwitch(r, b.x + b.w - 62, b.y + 24, ctx.save.showFps);
+      if (ads) r.text(`реклама: ${ads}`.slice(0, 70), px + 24, py + ph - 68, 10, '#8fa3cc', 'left', 500);
+
+      // кнопка оценки в RuStore
+      const btnW = Math.min(180, (pw - 52) / 2), btnH = 38;
+      this.reviewBox = { x: px + 20, y: py + ph - btnH - 16, w: btnW, h: btnH };
+      r.roundRect(this.reviewBox.x, this.reviewBox.y, btnW, btnH, 12, 'rgba(90,210,255,0.18)');
+      g.strokeStyle = '#5ad2ff'; g.lineWidth = 1; g.stroke();
+      r.text('ОЦЕНИТЬ В RUSTORE', this.reviewBox.x + btnW / 2, this.reviewBox.y + btnH / 2 + 1, 11.5, '#5ad2ff', 'center', 700);
+
+      // счётчик кадров
+      this.actionBox = { x: px + pw - 20 - btnW, y: py + ph - btnH - 16, w: btnW, h: btnH };
+      r.roundRect(this.actionBox.x, this.actionBox.y, btnW, btnH, 12, 'rgba(255,255,255,0.06)');
+      r.text('FPS', this.actionBox.x + 18, this.actionBox.y + btnH / 2 + 1, 12, '#cfe0ff', 'left', 600);
+      drawSwitch(r, this.actionBox.x + btnW - 56, this.actionBox.y + btnH / 2, ctx.save.showFps);
     }
     g.globalAlpha = 1;
   }
