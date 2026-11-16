@@ -409,9 +409,9 @@ export class SkyDrifter implements Scene {
     // По вертикали камера заглядывает вперёд по туннелю: на крутом участке
     // иначе не видно, куда он уходит.
     r.camY = damp(r.camY, lerp(this.py, this.mid(this.px + 220), 0.42) + this.vy * 0.08, 0.16, dt);
-    // Масштаб «дышит» вместе с ходом: разгон отодвигает камеру, торможение приближает.
+    // Масштаб «дышит» умеренно, сохраняя высокую чёткость самолёта на форсаже.
     const fast = (this.speed - SkyDrifter.BASE_SPEED) / SkyDrifter.SPEED_RANGE;
-    r.camZoom = damp(r.camZoom, clamp(0.96 - fast * 0.11, 0.78, 1.08), 0.25, dt);
+    r.camZoom = damp(r.camZoom, clamp(0.98 - fast * 0.04, 0.92, 1.04), 0.25, dt);
     r.camRot = 0;
   }
 
@@ -701,18 +701,19 @@ export class SkyDrifter implements Scene {
 
     r.drawParticles();
 
-    // Скоростные штрихи: чем быстрее, тем гуще — ход читается телом.
+    // Скоростные штрихи: чем быстрее, тем гуще — но не перекрывают сам самолёт.
     const over = clamp((this.speed - SkyDrifter.BASE_SPEED - 70) /
                  (SkyDrifter.BOOST_SPEED - SkyDrifter.BASE_SPEED - 70), 0, 1);
     if (over > 0.1) {
-      g.strokeStyle = `rgba(200,230,255,${over * 0.3})`;
-      g.lineWidth = 2;
+      g.strokeStyle = `rgba(200,230,255,${over * 0.22})`;
+      g.lineWidth = 1.5;
       g.beginPath();
-      for (let i = 0; i < 18; i++) {
+      for (let i = 0; i < 16; i++) {
         const sy = r.camY + ((i * 137) % 600) - 300;
+        if (Math.abs(sy - this.py) < 32) continue; // не чертим поверх самолёта
         const sx = r.camX + halfW - ((this.px * 1.6 + i * 211) % (halfW * 2));
         g.moveTo(sx, sy);
-        g.lineTo(sx - 40 - over * 80, sy);
+        g.lineTo(sx - 35 - over * 70, sy);
       }
       g.stroke();
     }
@@ -723,9 +724,9 @@ export class SkyDrifter implements Scene {
       g.save();
       g.translate(ix, iy);
       g.rotate(this.heading);
-      // пламя сопла
-      const flame = 10 + over * 26 + (this.boosting ? 14 : 0) + Math.sin(this.t * 40) * 3;
-      r.glow(-16, 0, 14 + flame * 0.7, this.heat > 0.7 ? '#ff7a4a' : '#5ad2ff', 0.7);
+      // пламя сопла — свечение строго сзади сопла и умеренной силы, чтобы не мылить самолёт
+      const flame = 10 + over * 24 + (this.boosting ? 12 : 0) + Math.sin(this.t * 40) * 3;
+      r.glow(-16 - flame * 0.45, 0, Math.min(20, 10 + flame * 0.3), this.heat > 0.7 ? '#ff7a4a' : '#5ad2ff', 0.45);
       g.fillStyle = this.heat > 0.7 ? '#ffb38a' : '#bfeeff';
       g.beginPath(); g.moveTo(-12, -4); g.lineTo(-12 - flame, 0); g.lineTo(-12, 4); g.closePath(); g.fill();
 

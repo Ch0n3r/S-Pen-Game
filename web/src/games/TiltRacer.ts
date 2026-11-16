@@ -23,7 +23,8 @@ interface TrackPreset {
 interface Cone { x: number; y: number; hit: boolean; }
 /** Сооружения на трассе: мост, разводной мост-трамплин, ж/д переезд. */
 interface Feat { kind: 'bridge' | 'jump' | 'cross'; i: number; len: number; }
-interface RacerPowerup { x: number; y: number; kind: 'nitro' | 'shield' | 'magnet'; active: boolean; respawnT: number; }
+interface RacerPowerup { x: number; y: number; kind: 'nitro' | 'shield' | 'cannon'; active: boolean; respawnT: number; }
+interface RacerBullet { x: number; y: number; vx: number; vy: number; life: number; owner: 'player' | 'rival'; }
 interface Decor { x: number; y: number; a: number; kind: number; s: number; }
 interface Gate { i: number; x: number; y: number; nx: number; ny: number; w: number; }
 
@@ -59,7 +60,9 @@ export class TiltRacer implements Scene {
   private powerups: RacerPowerup[] = [];
   private nitroT = 0;
   private shieldT = 0;
-  private magnetT = 0;
+  private cannonShots = 0;
+  private cannonCd = 0;
+  private bullets: RacerBullet[] = [];
   private static readonly JUMP_SPEED = 230;
   private noise = makeNoise1D(11);
   private rng = makeRng(11);
@@ -182,6 +185,7 @@ export class TiltRacer implements Scene {
     this.offTrack = false; this.braking = false; this.driftBank = 0; this.driftHold = 0;
     this.skidHead = 0; this.skidCount = 0;
     this.steer = 0; this.pedal = 0; this.air = null; this.airT = 0; this.ghost = null;
+    this.cannonShots = 0; this.cannonCd = 0; this.bullets = [];
     this.time = 0; this.score = 0; this.combo = 0; this.finished = false;
     this.timeLeft = owns(ctx.save, 'race_time') ? 50 : 40;
     ctx.r.camZoom = 0.8;
@@ -257,16 +261,48 @@ export class TiltRacer implements Scene {
       b.minY = Math.min(b.minY, p.y); b.maxY = Math.max(b.maxY, p.y);
     }
 
-    // Мини-карта: осевая линия в маленький холст.
+    // Мини-карта: осевая линия, река и ж/д линия в маленький холст.
     {
       const ms = Math.min(96 / (b.maxX - b.minX), 70 / (b.maxY - b.minY));
       const c = document.createElement('canvas');
-      c.width = Math.ceil((b.maxX - b.minX) * ms * 2) + 8;
-      c.height = Math.ceil((b.maxY - b.minY) * ms * 2) + 8;
+      c.width = Math.ceil((b.maxX - b.minX) * ms * 2) + 12;
+      c.height = Math.ceil((b.maxY - b.minY) * ms * 2) + 12;
       const mg = c.getContext('2d')!;
       mg.scale(2, 2);
-      mg.translate(2, 2);
-      mg.strokeStyle = 'rgba(220,230,255,0.8)';
+      mg.translate(4, 4);
+
+      // 1. Реки на миникарте (синие линии через всю карту)
+      for (const f of this.feats) {
+        if (f.kind === 'cross') continue;
+        const q = this.track[f.i];
+        const rx = q.nx, ry = q.ny;
+        mg.strokeStyle = '#2980b9';
+        mg.lineWidth = 3.5;
+        mg.beginPath();
+        const p0x = (q.x - rx * 3200 - b.minX) * ms, p0y = (q.y - ry * 3200 - b.minY) * ms;
+        const p1x = (q.x + rx * 3200 - b.minX) * ms, p1y = (q.y + ry * 3200 - b.minY) * ms;
+        mg.moveTo(p0x, p0y); mg.lineTo(p1x, p1y);
+        mg.stroke();
+      }
+
+      // 2. Ж/д линия на миникарте (пунктир через всю карту)
+      for (const f of this.feats) {
+        if (f.kind !== 'cross') continue;
+        const q = this.track[f.i];
+        const rx = q.nx, ry = q.ny;
+        mg.strokeStyle = '#8a92a3';
+        mg.lineWidth = 2;
+        mg.setLineDash([3, 3]);
+        mg.beginPath();
+        const p0x = (q.x - rx * 3200 - b.minX) * ms, p0y = (q.y - ry * 3200 - b.minY) * ms;
+        const p1x = (q.x + rx * 3200 - b.minX) * ms, p1y = (q.y + ry * 3200 - b.minY) * ms;
+        mg.moveTo(p0x, p0y); mg.lineTo(p1x, p1y);
+        mg.stroke();
+        mg.setLineDash([]);
+      }
+
+      // 3. Трасса
+      mg.strokeStyle = 'rgba(220,230,255,0.85)';
       mg.lineWidth = 2.5;
       mg.lineJoin = 'round';
       mg.beginPath();
@@ -294,26 +330,36 @@ export class TiltRacer implements Scene {
       return best;
     };
     this.feats.push({ kind: 'bridge', i: straightest(Math.floor(n * 0.24)), len: 11 });
-    this.feats.push({ kind: 'jump', i: straightest(Math.floor(n * 0.52)), len: 6 });
+    this.feats.push({ kind: 'jump', i: straightest(Math.floor(n * 0.52)), len: 8 });
     this.feats.push({ kind: 'cross', i: straightest(Math.floor(n * 0.79)), len: 2 });
     const nearFeat = (i: number, pad: number) => this.feats.some(f => Math.abs(this.rel(i, f.i)) < f.len + pad);
 
-    // Застройка за отбойником: дома и деревья. Не ставим туда, где рядом
-    // проходит другая часть петли или течёт река.
-    for (let i = 0; i < n; i += 11) {
+    // Застройка и природный декор за отбойником
+    for (let i = 0; i < n; i += 9) {
       if (nearFeat(i, 30)) continue;
       const t = this.track[i];
       for (const side of [1, -1]) {
-        if (this.rng() < 0.42) continue;
-        const off = (t.width + TiltRacer.FENCE + 60 + this.rng() * 130) * side;
+        if (this.rng() < 0.38) continue;
+        const off = (t.width + TiltRacer.FENCE + 55 + this.rng() * 140) * side;
         const x = t.x + t.nx * off, y = t.y + t.ny * off;
         let ok = true;
         for (let k = 0; k < n && ok; k += 5) {
           const q = this.track[k];
-          if ((q.x - x) ** 2 + (q.y - y) ** 2 < (q.width + TiltRacer.FENCE + 45) ** 2) ok = false;
+          if ((q.x - x) ** 2 + (q.y - y) ** 2 < (q.width + TiltRacer.FENCE + 40) ** 2) ok = false;
         }
         if (!ok) continue;
-        this.decor.push({ x, y, a: Math.atan2(-t.nx, t.ny), kind: this.rng() < 0.45 ? 0 : 1 + Math.floor(this.rng() * 3), s: 0.8 + this.rng() * 0.6 });
+
+        const rv = this.rng();
+        let k = 0;
+        if (rv < 0.32) k = 0;                            // дуб / берёза
+        else if (rv < 0.50) k = 4;                       // пушистая ель
+        else if (rv < 0.68) k = 1 + Math.floor(this.rng() * 3); // дом (1..3)
+        else if (rv < 0.80) k = 5;                       // трибуна со зрителями
+        else if (rv < 0.90) k = 6;                       // связка покрышек
+        else if (rv < 0.96) k = 7;                       // указатель дистанции
+        else k = 8;                                      // мачта освещения
+
+        this.decor.push({ x, y, a: Math.atan2(-t.nx, t.ny), kind: k, s: 0.85 + this.rng() * 0.5 });
       }
     }
 
@@ -334,9 +380,9 @@ export class TiltRacer implements Scene {
       this.gates.push({ i, x: t.x, y: t.y, nx: t.nx, ny: t.ny, w: t.width });
     }
 
-    // Улучшения на дороге (Нитро, Силовой таран, Магнит очков)
+    // Улучшения на дороге (Нитро, Силовой таран, Боевая пушка)
     this.powerups = [];
-    const kinds: ('nitro' | 'shield' | 'magnet')[] = ['nitro', 'shield', 'magnet'];
+    const kinds: ('nitro' | 'shield' | 'cannon')[] = ['nitro', 'shield', 'cannon'];
     for (let i = Math.floor(TiltRacer.GATE_STEP * 0.5); i < n; i += Math.floor(TiltRacer.GATE_STEP * 1.4)) {
       const t = this.track[i % n];
       const kind = kinds[Math.floor(i / 28) % kinds.length];
@@ -592,9 +638,29 @@ export class TiltRacer implements Scene {
     if (duel.connected) {
       if (this.nitroT > 0) this.nitroT = Math.max(0, this.nitroT - dt);
       if (this.shieldT > 0) this.shieldT = Math.max(0, this.shieldT - dt);
-      if (this.magnetT > 0) this.magnetT = Math.max(0, this.magnetT - dt);
 
-      const pickupRadius = this.magnetT > 0 ? 56 : 30;
+      // Автоматическая стрельба из пушки: раз в 0.5с ровно 5 выстрелов
+      if (this.cannonShots > 0) {
+        this.cannonCd -= dt;
+        if (this.cannonCd <= 0) {
+          this.cannonShots--;
+          this.cannonCd = 0.5; // Выстрел каждые полсекунды
+          const bcos = Math.cos(this.heading), bsin = Math.sin(this.heading);
+          const bx = this.x + bcos * 28, by = this.y + bsin * 28;
+          const bvx = bcos * 840 + this.vx * 0.35;
+          const bvy = bsin * 840 + this.vy * 0.35;
+          this.bullets.push({
+            x: bx, y: by, vx: bvx, vy: bvy, life: 1.6, owner: 'player',
+          });
+          audio.hit();
+          ctx.input.vibrate(22);
+          r.burst(bx, by, 10, 160, '#ffaa33', 0.25);
+          duel.reportPos(this.x, this.y, this.heading, {
+            bulletFired: true, bx, by, bvx, bvy,
+          });
+        }
+      }
+
       for (const p of this.powerups) {
         if (!p.active) {
           p.respawnT -= dt;
@@ -602,7 +668,7 @@ export class TiltRacer implements Scene {
           continue;
         }
         const pd = Math.hypot(this.x - p.x, this.y - p.y);
-        if (pd < pickupRadius) {
+        if (pd < 34) {
           p.active = false;
           p.respawnT = 11;
           audio.pickup();
@@ -615,12 +681,11 @@ export class TiltRacer implements Scene {
             this.shieldT = 6.0;
             r.burst(p.x, p.y, 18, 220, '#ffcc00', 0.6);
             r.popup(this.x, this.y - 32, '🛡️ СИЛОВОЙ ТАРАН!', '#ffcc00', 20);
-          } else if (p.kind === 'magnet') {
-            this.magnetT = 7.0;
-            this.score += 250;
-            ctx.save.coins += 2;
-            r.burst(p.x, p.y, 18, 220, '#ff66cc', 0.6);
-            r.popup(this.x, this.y - 32, '🧲 МАГНИТ ОЧКОВ ×2!', '#ff66cc', 20);
+          } else if (p.kind === 'cannon') {
+            this.cannonShots = 5;
+            this.cannonCd = 0; // Первый залп мгновенно!
+            r.burst(p.x, p.y, 22, 260, '#ff3344', 0.6);
+            r.popup(this.x, this.y - 32, '💥 БОЕВАЯ ПУШКА (x5)!', '#ff3344', 20);
           }
         }
       }
@@ -705,6 +770,7 @@ export class TiltRacer implements Scene {
       duel.reportPos(this.x, this.y, this.heading, {
         nitro: this.nitroT > 0,
         shield: this.shieldT > 0,
+        cannon: this.cannonShots > 0,
       });
       const o = duel.opp;
       if (o) {
@@ -714,10 +780,67 @@ export class TiltRacer implements Scene {
         this.ghost.a += angleDiff(this.ghost.a, o.a) * (1 - Math.pow(2, -dt / 0.08));
         rivalX = this.ghost.x; rivalY = this.ghost.y;
         hasRival = true;
+
+        const obx = typeof o.bx === 'number' ? o.bx : 0;
+        const oby = typeof o.by === 'number' ? o.by : 0;
+        const obvx = typeof o.bvx === 'number' ? o.bvx : 0;
+        const obvy = typeof o.bvy === 'number' ? o.bvy : 0;
+        if (o.bulletFired && !this.bullets.some(b => Math.hypot(b.x - obx, b.y - oby) < 30)) {
+          this.bullets.push({
+            x: obx, y: oby, vx: obvx, vy: obvy, life: 1.6, owner: 'rival',
+          });
+        }
+        if (o.hitRival) {
+          // Нас подбил соперник из пушки!
+          this.angVel += (Math.random() < 0.5 ? 8 : -8);
+          this.vx *= 0.45; this.vy *= 0.45;
+          r.popup(this.x, this.y - 30, '💥 ВАС ПОДБИЛИ!', '#ff3344', 22);
+          r.addShake(12); audio.explode(); ctx.input.vibrate(60);
+          r.burst(this.x, this.y, 22, 260, '#ff4422', 0.6);
+        }
       }
     } else {
       this.ghost = null;
     }
+
+    // Полёт снарядов и проверка попаданий
+    for (const b of this.bullets) {
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      b.life -= dt;
+      if (b.life > 0 && Math.random() < 0.45) {
+        r.spawn(b.x, b.y, -b.vx * 0.08, -b.vy * 0.08, 0.22, 3.5, '#ffaa33');
+      }
+      if (b.life <= 0) continue;
+
+      // Попадание в соперника
+      if (b.owner === 'player' && hasRival && !inAir) {
+        const dRival = Math.hypot(b.x - rivalX, b.y - rivalY);
+        if (dRival < 36) {
+          b.life = 0;
+          this.score += 300;
+          audio.explode();
+          ctx.input.vibrate(45);
+          r.addShake(8);
+          r.burst(b.x, b.y, 24, 300, '#ff3322', 0.6);
+          r.popup(rivalX, rivalY - 26, 'СБИТ! +300', '#ff3344', 20);
+          if (duel.connected) {
+            duel.reportPos(this.x, this.y, this.heading, { hitRival: true });
+          }
+        }
+      }
+
+      // Попадание в дорожные конусы
+      for (const cone of this.cones) {
+        if (!cone.hit && Math.hypot(b.x - cone.x, b.y - cone.y) < 26) {
+          cone.hit = true;
+          b.life = 0;
+          r.burst(cone.x, cone.y, 14, 180, '#ff8a3c', 0.4);
+          audio.hit();
+        }
+      }
+    }
+    this.bullets = this.bullets.filter(b => b.life > 0);
 
     // Коллизия со вторым игроком / соперником
     if (hasRival && !inAir) {
@@ -795,14 +918,71 @@ export class TiltRacer implements Scene {
       }
     }
 
-    // застройка: дома и деревья за отбойником
+    // застройка: дома, деревья, трибуны, связки шин и указатели
     for (const d of this.decor) {
-      if (Math.abs(d.x - r.camX) > R + 60 || Math.abs(d.y - r.camY) > R + 60) continue;
+      if (Math.abs(d.x - r.camX) > R + 70 || Math.abs(d.y - r.camY) > R + 70) continue;
       if (d.kind === 0) {
+        // Лиственное дерево
         r.circle(d.x + 5, d.y + 6, 24 * d.s, 'rgba(0,0,0,0.28)');
         r.circle(d.x, d.y, 24 * d.s, '#1f5a2c');
         r.circle(d.x - 5 * d.s, d.y - 6 * d.s, 14 * d.s, '#2f7a3c');
+      } else if (d.kind === 4) {
+        // Пушистая ель (несколько ярусов кроны)
+        r.circle(d.x + 4, d.y + 5, 20 * d.s, 'rgba(0,0,0,0.25)');
+        g.save(); g.translate(d.x, d.y);
+        const sr = d.s;
+        r.circle(0, 0, 22 * sr, '#0d381c');
+        r.circle(0, -6 * sr, 16 * sr, '#144e27');
+        r.circle(0, -12 * sr, 10 * sr, '#226b38');
+        r.circle(-3 * sr, -14 * sr, 4 * sr, '#398b52');
+        g.restore();
+      } else if (d.kind === 5) {
+        // Гоночная трибуна со зрителями
+        const tw = 44 * d.s, th = 22 * d.s;
+        g.save(); g.translate(d.x, d.y); g.rotate(d.a);
+        r.roundRect(-tw, -th, tw * 2, th * 2, 4, 'rgba(0,0,0,0.3)');
+        r.roundRect(-tw + 4, -th + 3, tw * 2 - 8, th * 2 - 6, 3, '#2a3142');
+        // скамейки и зрители (цветные точки)
+        for (let row = -1; row <= 1; row++) {
+          g.fillStyle = '#4f5b72';
+          g.fillRect(-tw + 8, row * 6 - 2, tw * 2 - 16, 3.5);
+          for (let sit = -tw + 12; sit < tw - 12; sit += 8) {
+            const hsh = Math.abs(Math.sin(sit * 13 + row * 7));
+            g.fillStyle = ['#e74c3c', '#3498db', '#f1c40f', '#2ecc71', '#ecf0f1'][Math.floor(hsh * 5)];
+            g.beginPath(); g.arc(sit, row * 6 - 3, 2.2, 0, TAU); g.fill();
+          }
+        }
+        // флажки по краям крыши
+        g.fillStyle = '#e74c3c';
+        g.beginPath(); g.moveTo(-tw + 8, -th); g.lineTo(-tw + 16, -th - 6); g.lineTo(-tw + 8, -th - 12); g.fill();
+        g.restore();
+      } else if (d.kind === 6) {
+        // Связки гоночных шин (бело-красные)
+        g.save(); g.translate(d.x, d.y); g.rotate(d.a);
+        for (let ti = -2; ti <= 2; ti++) {
+          const col = Math.abs(ti) % 2 === 0 ? '#ffffff' : '#d93829';
+          r.circle(ti * 10 * d.s, 0, 7 * d.s, '#14161a');
+          r.circle(ti * 10 * d.s, 0, 5.5 * d.s, col);
+          r.circle(ti * 10 * d.s, 0, 2.5 * d.s, '#14161a');
+        }
+        g.restore();
+      } else if (d.kind === 7) {
+        // Щит дистанции (100m / 50m)
+        g.save(); g.translate(d.x, d.y); g.rotate(d.a);
+        r.roundRect(-16 * d.s, -10 * d.s, 32 * d.s, 20 * d.s, 2, 'rgba(0,0,0,0.3)');
+        r.roundRect(-16 * d.s, -10 * d.s, 32 * d.s, 20 * d.s, 2, '#ffffff');
+        r.roundRect(-15 * d.s, -9 * d.s, 30 * d.s, 18 * d.s, 2, '#182030');
+        r.text('100m', 0, 3 * d.s, 9 * d.s, '#ffffff', 'center', 800);
+        g.restore();
+      } else if (d.kind === 8) {
+        // Мачта освещения
+        g.save(); g.translate(d.x, d.y);
+        r.circle(0, 0, 5 * d.s, '#4a5366');
+        r.circle(0, 0, 2 * d.s, '#eef2fa');
+        r.glow(0, 0, 20 * d.s, '#ffffff', 0.2);
+        g.restore();
       } else {
+        // Дома (1..3)
         const hw = 34 * d.s, hh = 24 * d.s;
         g.save(); g.translate(d.x, d.y); g.rotate(d.a);
         g.fillStyle = 'rgba(0,0,0,0.3)'; g.fillRect(-hw + 6, -hh + 7, hw * 2, hh * 2);
@@ -814,21 +994,163 @@ export class TiltRacer implements Scene {
       }
     }
 
-    // река под мостами
+    // РЕКИ ЧЕРЕЗ ВСЮ КАРТУ (под обычным и разводным мостами)
     for (const f of this.feats) {
       if (f.kind === 'cross') continue;
       const q = this.track[f.i];
-      if (Math.abs(q.x - r.camX) > R + 700 || Math.abs(q.y - r.camY) > R + 700) continue;
+      const rx = q.nx, ry = q.ny;
       const tx = q.ny, ty = -q.nx;
-      const hl = f.len * 9.5 - 8, ext = q.width + TiltRacer.FENCE + 330;
-      for (const [k, color] of [[1, '#c2b280'], [0.86, '#1c5f9c'], [0.5, '#2a78b8']] as const) {
-        g.fillStyle = color;
+      const dx = r.camX - q.x, dy = r.camY - q.y;
+      const distToRiverLine = Math.abs(dx * tx + dy * ty);
+      const hl = f.kind === 'jump' ? 82 : 62;
+      if (distToRiverLine > R + hl + 180) continue;
+
+      const uCam = dx * rx + dy * ry;
+      const u0 = Math.max(-4200, uCam - R - 220);
+      const u1 = Math.min(4200, uCam + R + 220);
+      if (u0 >= u1) continue;
+
+      // 1. Песчано-каменистый берег
+      g.fillStyle = '#baa474';
+      g.beginPath();
+      g.moveTo(q.x + rx * u1 + tx * (hl + 28), q.y + ry * u1 + ty * (hl + 28));
+      g.lineTo(q.x + rx * u0 + tx * (hl + 28), q.y + ry * u0 + ty * (hl + 28));
+      g.lineTo(q.x + rx * u0 - tx * (hl + 28), q.y + ry * u0 - ty * (hl + 28));
+      g.lineTo(q.x + rx * u1 - tx * (hl + 28), q.y + ry * u1 - ty * (hl + 28));
+      g.closePath();
+      g.fill();
+
+      // Мокрый темный песок у уреза воды
+      g.fillStyle = '#8f7b53';
+      g.beginPath();
+      g.moveTo(q.x + rx * u1 + tx * (hl + 9), q.y + ry * u1 + ty * (hl + 9));
+      g.lineTo(q.x + rx * u0 + tx * (hl + 9), q.y + ry * u0 + ty * (hl + 9));
+      g.lineTo(q.x + rx * u0 - tx * (hl + 9), q.y + ry * u0 - ty * (hl + 9));
+      g.lineTo(q.x + rx * u1 - tx * (hl + 9), q.y + ry * u1 - ty * (hl + 9));
+      g.closePath();
+      g.fill();
+
+      // 2. Основное русло реки
+      g.fillStyle = '#1c5f9c';
+      g.beginPath();
+      g.moveTo(q.x + rx * u1 + tx * hl, q.y + ry * u1 + ty * hl);
+      g.lineTo(q.x + rx * u0 + tx * hl, q.y + ry * u0 + ty * hl);
+      g.lineTo(q.x + rx * u0 - tx * hl, q.y + ry * u0 - ty * hl);
+      g.lineTo(q.x + rx * u1 - tx * hl, q.y + ry * u1 - ty * hl);
+      g.closePath();
+      g.fill();
+
+      // Глубокий фарватер по центру
+      g.fillStyle = '#0d3866';
+      g.beginPath();
+      g.moveTo(q.x + rx * u1 + tx * (hl * 0.62), q.y + ry * u1 + ty * (hl * 0.62));
+      g.lineTo(q.x + rx * u0 + tx * (hl * 0.62), q.y + ry * u0 + ty * (hl * 0.62));
+      g.lineTo(q.x + rx * u0 - tx * (hl * 0.62), q.y + ry * u0 - ty * (hl * 0.62));
+      g.lineTo(q.x + rx * u1 - tx * (hl * 0.62), q.y + ry * u1 - ty * (hl * 0.62));
+      g.closePath();
+      g.fill();
+
+      // 3. Течение и блики воды
+      g.strokeStyle = 'rgba(175, 230, 255, 0.28)';
+      g.lineWidth = 3;
+      g.beginPath();
+      const waveStep = 65;
+      const startW = Math.floor(u0 / waveStep) * waveStep;
+      for (let wu = startW; wu <= u1; wu += waveStep) {
+        const off = Math.sin(wu * 0.04 + this.t * 3.5) * (hl * 0.4);
+        const wx = q.x + rx * wu + tx * off;
+        const wy = q.y + ry * wu + ty * off;
+        g.moveTo(wx - rx * 28, wy - ry * 28);
+        g.lineTo(wx + rx * 28, wy + ry * 28);
+      }
+      g.stroke();
+
+      // Пена у береговой линии
+      g.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+      g.lineWidth = 2;
+      g.setLineDash([12, 14]);
+      g.beginPath();
+      for (const side of [1, -1]) {
+        g.moveTo(q.x + rx * u0 + tx * (hl - 1) * side, q.y + ry * u0 + ty * (hl - 1) * side);
+        g.lineTo(q.x + rx * u1 + tx * (hl - 1) * side, q.y + ry * u1 + ty * (hl - 1) * side);
+      }
+      g.stroke();
+      g.setLineDash([]);
+    }
+
+    // ЖЕЛЕЗНОДОРОЖНАЯ ВЕТКА ЧЕРЕЗ ВСЮ КАРТУ
+    for (const f of this.feats) {
+      if (f.kind !== 'cross') continue;
+      const q = this.track[f.i];
+      const rx = q.nx, ry = q.ny;
+      const tx = q.ny, ty = -q.nx;
+      const dx = r.camX - q.x, dy = r.camY - q.y;
+      const distToRail = Math.abs(dx * tx + dy * ty);
+      if (distToRail > R + 220) continue;
+
+      const uCam = dx * rx + dy * ry;
+      const u0 = Math.max(-4200, uCam - R - 220);
+      const u1 = Math.min(4200, uCam + R + 220);
+      if (u0 >= u1) continue;
+
+      // 1. Балластная гравийная призма насыпи
+      g.fillStyle = '#2d251e';
+      g.beginPath();
+      g.moveTo(q.x + rx * u1 + tx * 26, q.y + ry * u1 + ty * 26);
+      g.lineTo(q.x + rx * u0 + tx * 26, q.y + ry * u0 + ty * 26);
+      g.lineTo(q.x + rx * u0 - tx * 26, q.y + ry * u0 - ty * 26);
+      g.lineTo(q.x + rx * u1 - tx * 26, q.y + ry * u1 - ty * 26);
+      g.closePath();
+      g.fill();
+
+      g.fillStyle = '#443c32';
+      g.beginPath();
+      g.moveTo(q.x + rx * u1 + tx * 21, q.y + ry * u1 + ty * 21);
+      g.lineTo(q.x + rx * u0 + tx * 21, q.y + ry * u0 + ty * 21);
+      g.lineTo(q.x + rx * u0 - tx * 21, q.y + ry * u0 - ty * 21);
+      g.lineTo(q.x + rx * u1 - tx * 21, q.y + ry * u1 - ty * 21);
+      g.closePath();
+      g.fill();
+
+      // 2. Деревянные шпалы со стальными подкладками
+      const tieStep = 16;
+      const startTie = Math.floor(u0 / tieStep) * tieStep;
+      g.fillStyle = '#1e1813';
+      g.strokeStyle = '#4e5462';
+      g.lineWidth = 1;
+      for (let tu = startTie; tu <= u1; tu += tieStep) {
+        const cx = q.x + rx * tu, cy = q.y + ry * tu;
+        // шпала
         g.beginPath();
-        g.moveTo(q.x + q.nx * ext + tx * hl * k, q.y + q.ny * ext + ty * hl * k);
-        g.lineTo(q.x - q.nx * ext + tx * hl * k, q.y - q.ny * ext + ty * hl * k);
-        g.lineTo(q.x - q.nx * ext - tx * hl * k, q.y - q.ny * ext - ty * hl * k);
-        g.lineTo(q.x + q.nx * ext - tx * hl * k, q.y + q.ny * ext - ty * hl * k);
+        g.moveTo(cx + tx * 18 - rx * 2.8, cy + ty * 18 - ry * 2.8);
+        g.lineTo(cx - tx * 18 - rx * 2.8, cy - ty * 18 - ry * 2.8);
+        g.lineTo(cx - tx * 18 + rx * 2.8, cy - ty * 18 + ry * 2.8);
+        g.lineTo(cx + tx * 18 + rx * 2.8, cy + ty * 18 + ry * 2.8);
+        g.closePath();
         g.fill();
+        // металлические накладки под рельсы
+        for (const ro of [-9, 9]) {
+          g.strokeRect(cx + tx * ro - 3, cy + ty * ro - 3, 6, 6);
+        }
+      }
+
+      // 3. Непрерывные стальные рельсы
+      for (const ro of [-9, 9]) {
+        // Тень подошвы рельса
+        g.strokeStyle = '#5a6270';
+        g.lineWidth = 4;
+        g.beginPath();
+        g.moveTo(q.x + rx * u0 + tx * ro, q.y + ry * u0 + ty * ro);
+        g.lineTo(q.x + rx * u1 + tx * ro, q.y + ry * u1 + ty * ro);
+        g.stroke();
+
+        // Зеркальная полированная головка рельса
+        g.strokeStyle = '#f0f3fa';
+        g.lineWidth = 1.8;
+        g.beginPath();
+        g.moveTo(q.x + rx * u0 + tx * ro, q.y + ry * u0 + ty * ro);
+        g.lineTo(q.x + rx * u1 + tx * ro, q.y + ry * u1 + ty * ro);
+        g.stroke();
       }
     }
 
@@ -996,12 +1318,34 @@ export class TiltRacer implements Scene {
         if (Math.abs(p.x - r.camX) > R || Math.abs(p.y - r.camY) > R) continue;
         const bob = Math.sin(this.t * 4 + p.x * 0.1) * 3.5;
         const py = p.y + bob;
-        const col = p.kind === 'nitro' ? '#4ae8ff' : p.kind === 'shield' ? '#ffcc00' : '#ff66cc';
+        const col = p.kind === 'nitro' ? '#4ae8ff' : p.kind === 'shield' ? '#ffcc00' : '#ff3344';
         r.glow(p.x, py, 28, col, 0.55);
         r.circle(p.x, py, 14, 'rgba(15,22,35,0.88)');
         r.ring(p.x, py, 14, col, 2.2);
-        r.text(p.kind === 'nitro' ? '⚡' : p.kind === 'shield' ? '🛡' : '🧲', p.x, py + 1, 13, col, 'center', 800);
+        r.text(p.kind === 'nitro' ? '⚡' : p.kind === 'shield' ? '🛡' : '💥', p.x, py + 1, 13, col, 'center', 800);
       }
+    }
+
+    // снаряды пушки (только в дуэли)
+    for (const b of this.bullets) {
+      if (Math.abs(b.x - r.camX) > R || Math.abs(b.y - r.camY) > R) continue;
+      const bAngle = Math.atan2(b.vy, b.vx);
+      g.save();
+      g.translate(b.x, b.y);
+      g.rotate(bAngle);
+      r.glow(0, 0, 26, '#ff4422', 0.85);
+      // огненный шлейф
+      g.fillStyle = '#ff7700';
+      g.beginPath();
+      g.moveTo(-18, -3.5);
+      g.lineTo(8, 0);
+      g.lineTo(-18, 3.5);
+      g.closePath();
+      g.fill();
+      // раскаленный снаряд
+      r.roundRect(-9, -4.5, 18, 9, 3, '#ffcc00');
+      r.roundRect(-6, -2.5, 12, 5, 2, '#ffffff');
+      g.restore();
     }
 
     r.drawParticles();
@@ -1115,69 +1459,219 @@ export class TiltRacer implements Scene {
         }
       }
       if (f.kind === 'jump') {
-        // разведённый пролёт: вода в разрыве и поднятые створки-трамплины
-        const hl = f.len * 9.5 - 14, ext = q.width + 3;
-        g.fillStyle = '#1c5f9c';
-        g.beginPath();
-        g.moveTo(q.x + q.nx * ext + tx * hl, q.y + q.ny * ext + ty * hl);
-        g.lineTo(q.x - q.nx * ext + tx * hl, q.y - q.ny * ext + ty * hl);
-        g.lineTo(q.x - q.nx * ext - tx * hl, q.y - q.ny * ext - ty * hl);
-        g.lineTo(q.x + q.nx * ext - tx * hl, q.y + q.ny * ext - ty * hl);
-        g.fill();
+        // РАЗВЕДЁННЫЙ МОСТ С МАССИВНЫМИ БЫКАМИ, СТАЛЬНЫМИ ФЕРМАМИ И ПОДНЯТЫМИ СТВОРКАМИ
+        const hl = f.len * 9.5 - 14, ext = q.width + 4;
         const fwd = this.vx * Math.cos(this.heading) + this.vy * Math.sin(this.heading);
         const ok = fwd >= TiltRacer.JUMP_SPEED;
+
+        // 1. Опорные железобетонные быки моста в воде по обоим берегам
+        for (const dir of [-1, 1]) {
+          const pierX = q.x + tx * (hl + 18) * dir, pierY = q.y + ty * (hl + 18) * dir;
+          // Бетонный фундамент
+          g.fillStyle = '#22262e';
+          g.beginPath();
+          g.moveTo(pierX + q.nx * (ext + 22), pierY + q.ny * (ext + 22));
+          g.lineTo(pierX - q.nx * (ext + 22), pierY - q.ny * (ext + 22));
+          g.lineTo(pierX - q.nx * (ext + 22) - tx * 26 * dir, pierY - q.ny * (ext + 22) - ty * 26 * dir);
+          g.lineTo(pierX + q.nx * (ext + 22) - tx * 26 * dir, pierY + q.ny * (ext + 22) - ty * 26 * dir);
+          g.closePath();
+          g.fill();
+
+          g.fillStyle = '#3a414e';
+          g.beginPath();
+          g.moveTo(pierX + q.nx * (ext + 18), pierY + q.ny * (ext + 18));
+          g.lineTo(pierX - q.nx * (ext + 18), pierY - q.ny * (ext + 18));
+          g.lineTo(pierX - q.nx * (ext + 18) - tx * 20 * dir, pierY - q.ny * (ext + 18) - ty * 20 * dir);
+          g.lineTo(pierX + q.nx * (ext + 18) - tx * 20 * dir, pierY + q.ny * (ext + 18) - ty * 20 * dir);
+          g.closePath();
+          g.fill();
+
+          // Башни машинного отделения с подъемными лебедками
+          for (const side of [-1, 1]) {
+            const twX = pierX + q.nx * (ext + 10) * side, twY = pierY + q.ny * (ext + 10) * side;
+            g.fillStyle = '#1c212a';
+            g.fillRect(twX - 10, twY - 10, 20, 20);
+            g.fillStyle = '#4f596b';
+            g.fillRect(twX - 8, twY - 8, 16, 16);
+            // Желто-черная маркировка на пилонах
+            g.fillStyle = '#ffcc00';
+            g.fillRect(twX - 6, twY - 6, 12, 4);
+            g.fillStyle = '#111';
+            g.fillRect(twX - 6, twY - 2, 12, 4);
+            g.fillStyle = '#ffcc00';
+            g.fillRect(twX - 6, twY + 2, 12, 4);
+
+            // Проблесковый янтарный маяк предупреждения
+            const flash = Math.floor(this.t * 6) % 2 === 0;
+            r.circle(twX, twY, 4, flash ? '#ffaa00' : '#774400');
+            if (flash) r.glow(twX, twY, 18, '#ffaa00', 0.85);
+          }
+
+          // Навигационные огни на быках со стороны воды
+          const navX = pierX + tx * 8 * dir, navY = pierY + ty * 8 * dir;
+          r.circle(navX + q.nx * ext, navY + q.ny * ext, 4, '#ff3333');
+          r.circle(navX - q.nx * ext, navY - q.ny * ext, 4, '#ff3333');
+        }
+
+        // 2. Поднятые створки разведённого моста (трамплины)
         for (const dir of [-1, 1]) {
           const cx = q.x + tx * hl * dir, cy = q.y + ty * hl * dir;
-          g.strokeStyle = '#f2c94c'; g.lineWidth = 9;
+          const rampLen = 38;
+          const baseLipX = cx - tx * rampLen * dir, baseLipY = cy - ty * rampLen * dir;
+
+          // Стальная ферма поднятой створки
+          g.strokeStyle = '#2b323d';
+          g.lineWidth = 14;
+          for (const side of [-1, 1]) {
+            g.beginPath();
+            g.moveTo(baseLipX + q.nx * (ext - 1) * side, baseLipY + q.ny * (ext - 1) * side);
+            g.lineTo(cx + q.nx * (ext - 1) * side, cy + q.ny * (ext - 1) * side);
+            g.stroke();
+          }
+
+          // Настил поднятой створки с металлической решеткой
+          g.fillStyle = '#343c4a';
           g.beginPath();
-          g.moveTo(cx + q.nx * ext, cy + q.ny * ext); g.lineTo(cx - q.nx * ext, cy - q.ny * ext);
+          g.moveTo(baseLipX + q.nx * (ext - 2), baseLipY + q.ny * (ext - 2));
+          g.lineTo(baseLipX - q.nx * (ext - 2), baseLipY - q.ny * (ext - 2));
+          g.lineTo(cx - q.nx * (ext - 2), cy - q.ny * (ext - 2));
+          g.lineTo(cx + q.nx * (ext - 2), cy + q.ny * (ext - 2));
+          g.closePath();
+          g.fill();
+
+          // Зубчатый край раскрытия пролёта (expansion joint fingers)
+          g.strokeStyle = '#7c889c';
+          g.lineWidth = 3;
+          g.beginPath();
+          g.moveTo(cx + q.nx * ext, cy + q.ny * ext);
+          g.lineTo(cx - q.nx * ext, cy - q.ny * ext);
           g.stroke();
+
+          // Опасная зона: желто-черная косая «зебра» на самом срезе трамплина
+          const zebraStep = 14;
+          const zCount = Math.floor((ext * 2) / zebraStep);
+          for (let z = 0; z < zCount; z++) {
+            const u0 = -ext + z * zebraStep;
+            const u1 = u0 + zebraStep * 0.55;
+            g.fillStyle = z % 2 === 0 ? '#ffcc00' : '#14171d';
+            g.beginPath();
+            g.moveTo(cx + q.nx * u0, cy + q.ny * u0);
+            g.lineTo(cx + q.nx * u1, cy + q.ny * u1);
+            g.lineTo(cx + q.nx * u1 - tx * 10 * dir, cy + q.ny * u1 - ty * 10 * dir);
+            g.lineTo(cx + q.nx * u0 - tx * 10 * dir, cy + q.ny * u0 - ty * 10 * dir);
+            g.closePath();
+            g.fill();
+          }
+
+          // Мощные гидроцилиндры подъема
+          for (const side of [-1, 1]) {
+            const hx0 = baseLipX + q.nx * (ext + 4) * side, hy0 = baseLipY + q.ny * (ext + 4) * side;
+            const hx1 = cx + q.nx * (ext - 2) * side, hy1 = cy + q.ny * (ext - 2) * side;
+            g.strokeStyle = '#d4af37';
+            g.lineWidth = 5;
+            g.beginPath(); g.moveTo(hx0, hy0); g.lineTo(hx1, hy1); g.stroke();
+          }
         }
-        // шевроны разгона: зелёные — скорости хватает, красные — нет
-        g.strokeStyle = ok ? '#7dffb0' : '#ff6b6b'; g.lineWidth = 6; g.lineCap = 'round';
-        g.globalAlpha = 0.55 + Math.sin(this.t * 9) * 0.35;
+
+        // 3. Динамические шевроны разгона перед мостом: зелёные — взлетишь, красные — упадешь в реку!
+        g.strokeStyle = ok ? '#7dffb0' : '#ff4444';
+        g.lineWidth = 7;
+        g.lineCap = 'round';
+        g.globalAlpha = 0.65 + Math.sin(this.t * 9) * 0.35;
         g.beginPath();
-        for (let k = 0; k < 4; k++) {
-          const dd = -hl - 34 - k * 34;
+        for (let k = 0; k < 5; k++) {
+          const dd = -hl - 38 - k * 36;
           const cx = q.x + tx * dd, cy = q.y + ty * dd;
-          const wv = q.width * 0.45;
-          g.moveTo(cx + q.nx * wv - tx * 14, cy + q.ny * wv - ty * 14);
-          g.lineTo(cx + tx * 12, cy + ty * 12);
-          g.lineTo(cx - q.nx * wv - tx * 14, cy - q.ny * wv - ty * 14);
+          const wv = q.width * 0.48;
+          g.moveTo(cx + q.nx * wv - tx * 16, cy + q.ny * wv - ty * 16);
+          g.lineTo(cx + tx * 14, cy + ty * 14);
+          g.lineTo(cx - q.nx * wv - tx * 16, cy - q.ny * wv - ty * 16);
         }
         g.stroke();
         g.globalAlpha = 1; g.lineCap = 'butt';
       }
       if (f.kind === 'cross') {
         const st = this.crossState();
-        const ext = q.width + TiltRacer.FENCE + 260;
-        // насыпь и рельсы поперёк дороги
-        g.strokeStyle = '#4a4038'; g.lineWidth = 30;
-        g.beginPath(); g.moveTo(q.x + q.nx * ext, q.y + q.ny * ext); g.lineTo(q.x - q.nx * ext, q.y - q.ny * ext); g.stroke();
-        g.strokeStyle = '#c8ccd6'; g.lineWidth = 3;
+        const ext = q.width + TiltRacer.FENCE + 280;
+
+        // 1. Прорезиненные плиты настила переезда (настил между рельсами)
+        g.fillStyle = '#1a1d24';
         g.beginPath();
-        for (const o of [-8, 8]) {
-          g.moveTo(q.x + q.nx * ext + tx * o, q.y + q.ny * ext + ty * o);
-          g.lineTo(q.x - q.nx * ext + tx * o, q.y - q.ny * ext + ty * o);
+        g.moveTo(q.x + q.nx * (q.width + 12) + tx * 22, q.y + q.ny * (q.width + 12) + ty * 22);
+        g.lineTo(q.x - q.nx * (q.width + 12) + tx * 22, q.y - q.ny * (q.width + 12) + ty * 22);
+        g.lineTo(q.x - q.nx * (q.width + 12) - tx * 22, q.y - q.ny * (q.width + 12) - ty * 22);
+        g.lineTo(q.x + q.nx * (q.width + 12) - tx * 22, q.y + q.ny * (q.width + 12) - ty * 22);
+        g.closePath();
+        g.fill();
+
+        // Белая стоп-линия перед переездом
+        for (const side of [-1, 1]) {
+          const sx = q.x + tx * 48 * side, sy = q.y + ty * 48 * side;
+          g.strokeStyle = '#ffffff';
+          g.lineWidth = 5;
+          g.beginPath();
+          g.moveTo(sx + q.nx * q.width, sy + q.ny * q.width);
+          g.lineTo(sx - q.nx * q.width, sy - q.ny * q.width);
+          g.stroke();
         }
-        g.stroke();
-        // поезд идёт, пока шлагбаум опущен
+
+        // 2. Детализированный поезд (тепловоз + вагоны с контейнерами)
         if (st === 2) {
           const k = ((this.t % 11) - 8) / 3;
-          for (let c = 0; c < 4; c++) {
-            const u = lerp(-ext - 300, ext + 300, k) - c * 112;
+          const trainLen = 5;
+          for (let c = 0; c < trainLen; c++) {
+            const u = lerp(-ext - 350, ext + 350, k) - c * 128;
             const cx = q.x + q.nx * u, cy = q.y + q.ny * u;
-            g.save(); g.translate(cx, cy); g.rotate(Math.atan2(q.ny, q.nx));
-            r.roundRect(-52, -14, 104, 28, 5, c === 0 ? '#d04a3a' : '#3d5a8a');
-            g.fillStyle = 'rgba(255,255,255,0.25)'; g.fillRect(-46, -3, 92, 6);
+            g.save();
+            g.translate(cx, cy);
+            g.rotate(Math.atan2(q.ny, q.nx));
+
+            if (c === 0) {
+              // ГОЛОВНОЙ ЛОКОМОТИВ
+              r.roundRect(-64, -16, 128, 32, 7, '#d63031');
+              // Кабина машиниста со стеклом
+              r.roundRect(28, -12, 28, 24, 4, '#1b263b');
+              // Свет мощного прожектора
+              g.fillStyle = 'rgba(255, 255, 200, 0.4)';
+              g.beginPath();
+              g.moveTo(64, -8); g.lineTo(240, -42); g.lineTo(240, 42); g.lineTo(64, 8);
+              g.closePath();
+              g.fill();
+              r.circle(62, 0, 7, '#ffffff');
+              r.glow(62, 0, 24, '#ffffcc', 0.9);
+              // Крышевое оборудование и вентиляторы
+              g.fillStyle = '#636e72';
+              g.fillRect(-50, -8, 70, 16);
+              r.circle(-30, 0, 5, '#2d3436');
+              r.circle(-10, 0, 5, '#2d3436');
+            } else {
+              // ГРУЗОВЫЕ ВАГОНЫ С КОНТЕЙНЕРАМИ
+              const wagonCols = ['#0984e3', '#00b894', '#e17055', '#6c5ce7'];
+              const cCol = wagonCols[(c - 1) % wagonCols.length];
+              // Платформа вагона
+              r.roundRect(-58, -15, 116, 30, 4, '#2d3436');
+              // Контейнер
+              r.roundRect(-54, -13, 108, 26, 3, cCol);
+              // Ребра жесткости контейнера
+              g.fillStyle = 'rgba(0,0,0,0.18)';
+              for (let rx = -44; rx <= 44; rx += 14) {
+                g.fillRect(rx, -13, 3, 26);
+              }
+              // Сцепка
+              g.fillStyle = '#111';
+              g.fillRect(-64, -4, 8, 8);
+            }
             g.restore();
           }
         }
-        // шлагбаумы и светофоры перед путями
-        const bx = q.x - tx * 34, by = q.y - ty * 34;
+
+        // 3. Шлагбаумы и светофоры перед путями
+        const bx = q.x - tx * 36, by = q.y - ty * 36;
         const arm = st === 2 ? q.width * 0.96 : st === 1 ? q.width * 0.55 : 16;
         for (const side of [1, -1]) {
-          const px = bx + q.nx * (q.width + 8) * side, py = by + q.ny * (q.width + 8) * side;
+          const px = bx + q.nx * (q.width + 10) * side, py = by + q.ny * (q.width + 10) * side;
+
+          // Брус шлагбаума
           g.strokeStyle = '#f2f4f8'; g.lineWidth = 6;
           g.beginPath(); g.moveTo(px, py); g.lineTo(px - q.nx * arm * side, py - q.ny * arm * side); g.stroke();
           g.strokeStyle = '#e0453a'; g.lineWidth = 6;
@@ -1187,10 +1681,39 @@ export class TiltRacer implements Scene {
             g.lineTo(px - q.nx * Math.min(arm, u + 12) * side, py - q.ny * Math.min(arm, u + 12) * side);
           }
           g.stroke();
-          const on = st > 0 && Math.floor(this.t * 5) % 2 === (side > 0 ? 0 : 1);
-          r.circle(px, py, 9, '#20232b');
-          r.circle(px, py, 6, on ? '#ff3030' : '#5a1c1c');
-          if (on) r.glow(px, py, 26, '#ff3030', 0.7);
+
+          // Огни на брусе шлагбаума
+          if (st > 0) {
+            for (const fArm of [0.4, 0.75, 1.0]) {
+              const lx = px - q.nx * arm * side * fArm, ly = py - q.ny * arm * side * fArm;
+              r.circle(lx, ly, 3, '#ff2222');
+            }
+          }
+
+          // Двухсекционный светофор переезда (попеременное мигание)
+          const onL = st > 0 && Math.floor(this.t * 5) % 2 === 0;
+          const onR = st > 0 && Math.floor(this.t * 5) % 2 === 1;
+          r.circle(px - 5, py, 7, '#20232b');
+          r.circle(px - 5, py, 4.5, onL ? '#ff2020' : '#4a1010');
+          if (onL) r.glow(px - 5, py, 22, '#ff2020', 0.8);
+
+          r.circle(px + 5, py, 7, '#20232b');
+          r.circle(px + 5, py, 4.5, onR ? '#ff2020' : '#4a1010');
+          if (onR) r.glow(px + 5, py, 22, '#ff2020', 0.8);
+
+          // Андреевский крест (Crossbuck)
+          g.strokeStyle = '#ffffff';
+          g.lineWidth = 3;
+          g.beginPath();
+          g.moveTo(px - 8, py - 16); g.lineTo(px + 8, py - 4);
+          g.moveTo(px + 8, py - 16); g.lineTo(px - 8, py - 4);
+          g.stroke();
+          g.strokeStyle = '#d63031';
+          g.lineWidth = 1.5;
+          g.beginPath();
+          g.moveTo(px - 8, py - 16); g.lineTo(px + 8, py - 4);
+          g.moveTo(px + 8, py - 16); g.lineTo(px - 8, py - 4);
+          g.stroke();
         }
       }
     }
@@ -1214,8 +1737,9 @@ export class TiltRacer implements Scene {
       r.label(`🛡 ТАРАН ${this.shieldT.toFixed(1)}с`, 18, badgeY, 11, '#ffcc00', 'left', 800);
       badgeY += 15;
     }
-    if (this.magnetT > 0) {
-      r.label(`🧲 МАГНИТ ${this.magnetT.toFixed(1)}с`, 18, badgeY, 11, '#ff66cc', 'left', 800);
+    if (this.cannonShots > 0) {
+      r.label(`💥 ПУШКА ${this.cannonShots}/5`, 18, badgeY, 11, '#ff4433', 'left', 800);
+      badgeY += 15;
     }
 
     // время — по центру сверху, главное число заезда
