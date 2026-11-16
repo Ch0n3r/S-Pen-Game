@@ -7,5 +7,5 @@
 <resources>
     <string name="admob_app_id" translatable="false">ca-app-pub-3940256099942544~3347511713</string>
     <string name="admob_rewarded_unit" translatable="false">ca-app-pub-3940256099942544/5224354917</string>
-    <integer name="mytarget_slot_id">0</integer>
+    <integer name="mytarget_slot_id">2110377</integer>
 </resources>

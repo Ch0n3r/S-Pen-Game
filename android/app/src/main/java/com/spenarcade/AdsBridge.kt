@@ -149,6 +149,10 @@ class AdsBridge(
     @JavascriptInterface
     fun showRewarded() {
         activity.runOnUiThread {
+            if (myTargetSlotId > 0 && myTargetAd != null) {
+                presentMyTarget()
+                return@runOnUiThread
+            }
             if (admobAd != null) {
                 presentAdMob()
                 return@runOnUiThread
@@ -157,13 +161,14 @@ class AdsBridge(
                 presentMyTarget()
                 return@runOnUiThread
             }
-            loadAdMob()
             if (myTargetSlotId > 0) loadMyTarget()
+            loadAdMob()
             waitAndShow(6)
         }
     }
 
     private fun waitAndShow(triesLeft: Int) {
+        if (myTargetSlotId > 0 && myTargetAd != null) { presentMyTarget(); return }
         if (admobAd != null) { presentAdMob(); return }
         if (myTargetAd != null) { presentMyTarget(); return }
         if (triesLeft <= 0 || (!admobLoading && !myTargetLoading)) {
