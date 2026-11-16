@@ -27,25 +27,19 @@ android {
     }
 
     val keystorePath = System.getenv("KEYSTORE_FILE") ?: keystoreProps.getProperty("storeFile")
-    val storePass = System.getenv("KEYSTORE_PASSWORD") ?: keystoreProps.getProperty("storePassword")
-    val keyAl = System.getenv("KEY_ALIAS") ?: keystoreProps.getProperty("keyAlias")
-    val keyPass = System.getenv("KEY_PASSWORD") ?: keystoreProps.getProperty("keyPassword")
-
     signingConfigs {
-        if (keystorePath != null && storePass != null && keyAl != null && keyPass != null) {
-            create("releaseKey") {
-                storeFile = file(keystorePath)
-                storePassword = storePass
-                keyAlias = keyAl
-                keyPassword = keyPass
-            }
+        if (keystorePath != null) create("upload") {
+            storeFile = file(keystorePath)
+            storePassword = System.getenv("KEYSTORE_PASSWORD") ?: keystoreProps.getProperty("storePassword")
+            keyAlias = System.getenv("KEY_ALIAS") ?: keystoreProps.getProperty("keyAlias")
+            keyPassword = System.getenv("KEY_PASSWORD") ?: keystoreProps.getProperty("keyPassword")
         }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.findByName("releaseKey") ?: signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (keystorePath != null) "upload" else "debug")
         }
     }
 

@@ -12,6 +12,7 @@ import ru.rustore.sdk.appupdate.manager.factory.RuStoreAppUpdateManagerFactory
 import ru.rustore.sdk.appupdate.model.AppUpdateInfo
 import ru.rustore.sdk.appupdate.model.AppUpdateOptions
 import ru.rustore.sdk.appupdate.model.AppUpdateType
+import ru.rustore.sdk.appupdate.model.InstallState
 import ru.rustore.sdk.appupdate.model.InstallStatus
 import ru.rustore.sdk.appupdate.model.UpdateAvailability
 import ru.rustore.sdk.review.RuStoreReviewManager
@@ -39,16 +40,18 @@ class RuStoreBridge(
     private var updateInfo: AppUpdateInfo? = null
     @Volatile private var updateAvailable = false
 
-    private val installListener = InstallStateUpdateListener { installState ->
-        if (installState.installStatus == InstallStatus.DOWNLOADED) {
-            notifyJs("update_downloaded")
-            try {
-                val options = AppUpdateOptions.Builder()
-                    .appUpdateType(AppUpdateType.FLEXIBLE)
-                    .build()
-                updateManager?.completeUpdate(options)
-            } catch (e: Throwable) {
-                Log.w(TAG, "completeUpdate: ${e.message}")
+    private val installListener = object : InstallStateUpdateListener {
+        override fun onStateUpdated(state: InstallState) {
+            if (state.installStatus == InstallStatus.DOWNLOADED) {
+                notifyJs("update_downloaded")
+                try {
+                    val options = AppUpdateOptions.Builder()
+                        .appUpdateType(AppUpdateType.FLEXIBLE)
+                        .build()
+                    updateManager?.completeUpdate(options)
+                } catch (e: Throwable) {
+                    Log.w(TAG, "completeUpdate: ${e.message}")
+                }
             }
         }
     }
