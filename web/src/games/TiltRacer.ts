@@ -725,19 +725,25 @@ export class TiltRacer implements Scene {
         if (Math.abs(sgn) <= f.len + 5) this.narrow = true;
       }
       if (f.kind === 'jump') {
-        if (!this.air && sgn >= -f.len && sgn < f.len) {
+        // Створка моста идёт до -8 сегментов от центра, далее — открытая вода канала
+        const gapThreshold = -8;
+        if (!this.air && sgn >= gapThreshold && sgn < f.len) {
           if (vForward >= TiltRacer.JUMP_SPEED) {
             this.air = f; this.airT = 0;
-            audio.pickup(); ctx.input.vibrate(15);
+            audio.pickup(); ctx.input.vibrate(18);
           } else {
-            // не хватило разгона — в воду; машину ставят перед трамплином
-            r.burst(this.x, this.y, 26, 260, '#8fd6ff', 0.7);
-            r.popup(this.x, this.y - 30, 'В ВОДУ  −3 с', '#8fd6ff', 18);
-            r.addShake(10); audio.fail(); ctx.input.vibrate(60);
+            // Не хватило скорости: машина срывается со створки и падает в реку!
+            r.burst(this.x, this.y, 40, 320, '#64b5f6', 0.85);
+            r.burst(this.x, this.y, 25, 200, '#ffffff', 0.7);
+            const penalty = Math.min(Math.floor(this.score), 250);
+            this.score = Math.max(0, this.score - 250);
             this.timeLeft = Math.max(1, this.timeLeft - 3);
             this.combo = 0;
+            r.popup(this.x, this.y - 30, `ПАДЕНИЕ В ВОДУ  −${penalty > 0 ? penalty : 250}`, '#64b5f6', 20);
+            r.addShake(14); audio.fail(); ctx.input.vibrate(75);
+
             const n2 = this.track.length;
-            const back = ((f.i - f.len - 16) % n2 + n2) % n2;
+            const back = ((f.i - f.len - 18) % n2 + n2) % n2;
             this.progress += this.rel(back, this.nearest);
             this.nearest = back;
             const q = this.track[back];
@@ -746,12 +752,35 @@ export class TiltRacer implements Scene {
             this.heading = Math.atan2(-q.nx, q.ny);
             return;
           }
-        } else if (this.air === f && (sgn >= f.len || sgn < -f.len - 2)) {
-          this.air = null;
-          this.score += 300; ctx.save.coins += 2;
-          r.popup(this.x, this.y - 30, 'ПРЫЖОК +300', '#ffd166', 19);
-          r.addShake(9); audio.thud(); ctx.input.vibrate(30);
-          r.burst(this.x, this.y, 14, 160, '#b9bcc6', 0.5);
+        } else if (this.air === f) {
+          if (vForward < 140) {
+            // Потеря скорости в полёте над рекой: машина падает в воду
+            this.air = null;
+            r.burst(this.x, this.y, 40, 320, '#64b5f6', 0.85);
+            r.burst(this.x, this.y, 25, 200, '#ffffff', 0.7);
+            const penalty = Math.min(Math.floor(this.score), 250);
+            this.score = Math.max(0, this.score - 250);
+            this.timeLeft = Math.max(1, this.timeLeft - 3);
+            this.combo = 0;
+            r.popup(this.x, this.y - 30, `ПАДЕНИЕ В ВОДУ  −${penalty > 0 ? penalty : 250}`, '#64b5f6', 20);
+            r.addShake(14); audio.fail(); ctx.input.vibrate(75);
+
+            const n2 = this.track.length;
+            const back = ((f.i - f.len - 18) % n2 + n2) % n2;
+            this.progress += this.rel(back, this.nearest);
+            this.nearest = back;
+            const q = this.track[back];
+            this.x = q.x; this.y = q.y; this.prevX = q.x; this.prevY = q.y;
+            this.vx = 0; this.vy = 0; this.angVel = 0; this.steer = 0;
+            this.heading = Math.atan2(-q.nx, q.ny);
+            return;
+          } else if (sgn >= f.len || sgn < -f.len - 2) {
+            this.air = null;
+            this.score += 300; ctx.save.coins += 2;
+            r.popup(this.x, this.y - 30, 'ПРЫЖОК +300', '#ffd166', 19);
+            r.addShake(9); audio.thud(); ctx.input.vibrate(30);
+            r.burst(this.x, this.y, 14, 160, '#b9bcc6', 0.5);
+          }
         }
       }
       if (f.kind === 'cross' && this.crossState() === 2 && sgn >= -3 && sgn <= 1 && vForward > 0) {
