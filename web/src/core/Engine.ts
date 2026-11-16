@@ -318,29 +318,17 @@ export class Engine {
   };
 
   private fpsAvg = 60;
-  private slowFor = 0;
-  private fastFor = 0;
 
   /**
-   * Следим за длительностью кадра. Долго идём медленнее ~35 кадров/с —
-   * снижаем разрешение буфера (до половины); долго держим 55+ — возвращаем.
-   * Canvas2D на телефоне почти всегда упирается в заливку пикселей, так что
-   * это самый надёжный способ не дать сцене «повиснуть».
+   * Следим за частотой кадров для счётчика FPS.
+   * Разрешение буфера всегда остаётся честным (1.0), чтобы графика не размывалась.
    */
   private watchPerformance(elapsed: number) {
     if (elapsed <= 0 || elapsed >= 0.25) return;
     this.fpsAvg += (1 / elapsed - this.fpsAvg) * 0.05;
-    const r = this.renderer;
-    if (this.fpsAvg < 35) { this.slowFor += elapsed; this.fastFor = 0; }
-    else if (this.fpsAvg > 55) { this.fastFor += elapsed; this.slowFor = 0; }
-    else { this.slowFor = 0; this.fastFor = 0; }
-    if (this.slowFor > 1.2 && r.quality > 0.5) {
-      r.quality = Math.max(0.5, r.quality - 0.17);
-      this.slowFor = 0;
-    } else if (this.fastFor > 12 && r.quality < 1) {
-      r.quality = Math.min(1, r.quality + 0.17);
-      this.fastFor = 0;
-    }
+    // Всегда удерживаем честное качество буфера (quality = 1),
+    // чтобы графика и модели никогда не размывались при нагрузке.
+    this.renderer.quality = 1;
   }
 
   private lostShown = 0;

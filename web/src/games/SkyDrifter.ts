@@ -2,7 +2,7 @@ import { duel } from '../core/Duel';
 import { Scene, SceneContext, owns } from '../core/Engine';
 import { skinColor } from '../core/Shop';
 import { Shell } from '../core/Shell';
-import { clamp, compact, damp, fbm, lerp, makeNoise1D, makeRng, mixHex, TAU } from '../core/math';
+import { angleDiff, clamp, compact, damp, fbm, lerp, makeNoise1D, makeRng, mixHex, TAU } from '../core/math';
 
 interface Ring { x: number; y: number; r: number; taken: boolean; missed: boolean; }
 /** Камень. amp > 0 — он ходит вверх-вниз вокруг baseY. */
@@ -47,6 +47,9 @@ export class SkyDrifter implements Scene {
   private heading = 0;       // направление носа, рад
   private speed = 0;
   private prevX = 0; private prevY = 0; // для интерполяции отрисовки
+  private prevHeading = 0;
+  private camX = 0; private camY = 0;
+  private prevCamX = 0; private prevCamY = 0;
 
   private heat = 0;          // 0..1, форсаж
   private overheated = false;
@@ -120,6 +123,9 @@ export class SkyDrifter implements Scene {
     this.px = 0;
     this.py = this.mid(0);
     this.prevX = this.px; this.prevY = this.py;
+    this.prevHeading = this.heading;
+    this.prevCamX = this.camX;
+    this.prevCamY = this.camY;
     this.vy = 0;
     this.heading = 0; this.roll = 0; this.speed = SkyDrifter.BASE_SPEED;
     this.heat = 0; this.overheated = false; this.boosting = false;
@@ -138,8 +144,13 @@ export class SkyDrifter implements Scene {
     this.draftTimer = 0;
     this.rivalAheadDist = 0;
 
-    ctx.r.camX = this.px + 180;
-    ctx.r.camY = this.py;
+    this.prevHeading = this.heading;
+    this.camX = this.px + 180;
+    this.camY = this.py;
+    this.prevCamX = this.camX;
+    this.prevCamY = this.camY;
+    ctx.r.camX = this.camX;
+    ctx.r.camY = this.camY;
     ctx.r.camZoom = 1;
     ctx.r.camRot = 0;
     this.generateAhead(ctx);
@@ -186,6 +197,9 @@ export class SkyDrifter implements Scene {
     }
 
     this.prevX = this.px; this.prevY = this.py;
+    this.prevHeading = this.heading;
+    this.prevCamX = this.camX;
+    this.prevCamY = this.camY;
 
     // --- форсаж с перегревом ---------------------------------------------
     const wantBoost = pen.button && !this.overheated;
@@ -405,13 +419,11 @@ export class SkyDrifter implements Scene {
     this.score += this.speed * dt * 0.08;
 
     // камера ведёт с опережением по курсу — игрок видит, куда летит
-    r.camX = damp(r.camX, this.px + ctx.w * 0.22 + this.speed * 0.2, 0.16, dt);
+    this.camX = damp(this.camX, this.px + ctx.w * 0.22 + this.speed * 0.2, 0.16, dt);
     // По вертикали камера заглядывает вперёд по туннелю: на крутом участке
     // иначе не видно, куда он уходит.
-    r.camY = damp(r.camY, lerp(this.py, this.mid(this.px + 220), 0.42) + this.vy * 0.08, 0.16, dt);
-    // Масштаб «дышит» умеренно, сохраняя высокую чёткость самолёта на форсаже.
-    const fast = (this.speed - SkyDrifter.BASE_SPEED) / SkyDrifter.SPEED_RANGE;
-    r.camZoom = damp(r.camZoom, clamp(0.98 - fast * 0.04, 0.92, 1.04), 0.25, dt);
+    this.camY = damp(this.camY, lerp(this.py, this.mid(this.px + 220), 0.42) + this.vy * 0.08, 0.16, dt);
+    r.camZoom = 1.0;
     r.camRot = 0;
   }
 
@@ -420,6 +432,9 @@ export class SkyDrifter implements Scene {
     this.alive = true; this.deadTimer = 0;
     this.py = this.mid(this.px);
     this.prevX = this.px; this.prevY = this.py;
+    this.prevHeading = this.heading;
+    this.prevCamX = this.camX;
+    this.prevCamY = this.camY;
     this.heading = 0; this.vy = 0; this.speed = SkyDrifter.BASE_SPEED;
     this.leverX = 0; this.leverY = 0;
     this.shield = Math.max(this.shield, 1); this.shieldFlash = 0.5;
@@ -427,8 +442,9 @@ export class SkyDrifter implements Scene {
     // ближайшие препятствия убираем — иначе возродился бы прямо в камень
     for (const rock of this.rocks) if (rock.x < this.px + 500) rock.dead = true;
     compact(this.spinners, (s) => s.x > this.px + 500);
+    this.camY = this.py; this.prevCamY = this.py;
     const r = this.ctxRef?.r;
-    if (r) { r.camZoom = 0.96; r.camY = this.py; }
+    if (r) { r.camZoom = 1.0; r.camY = this.py; }
   }
 
   private breakShield(ctx: SceneContext) {
@@ -516,6 +532,11 @@ export class SkyDrifter implements Scene {
     const { r } = ctx;
     const g = r.ctx;
     const w = ctx.w, h = ctx.h;
+
+    r.camZoom = 1.0;
+    r.camRot = 0;
+    r.camX = lerp(this.prevCamX, this.camX, alpha);
+    r.camY = lerp(this.prevCamY, this.camY, alpha);
 
     // Небо теплеет с дистанцией: полёт из ночи в рассвет читается как прогресс.
     // Локации сменяются по пути; последние 10% зоны цвета перетекают в следующую.
@@ -704,14 +725,16 @@ export class SkyDrifter implements Scene {
     // Скоростные штрихи: чем быстрее, тем гуще — но не перекрывают сам самолёт.
     const over = clamp((this.speed - SkyDrifter.BASE_SPEED - 70) /
                  (SkyDrifter.BOOST_SPEED - SkyDrifter.BASE_SPEED - 70), 0, 1);
+    const ix = lerp(this.prevX, this.px, alpha);
+    const iy = lerp(this.prevY, this.py, alpha);
     if (over > 0.1) {
       g.strokeStyle = `rgba(200,230,255,${over * 0.22})`;
       g.lineWidth = 1.5;
       g.beginPath();
       for (let i = 0; i < 16; i++) {
         const sy = r.camY + ((i * 137) % 600) - 300;
-        if (Math.abs(sy - this.py) < 32) continue; // не чертим поверх самолёта
         const sx = r.camX + halfW - ((this.px * 1.6 + i * 211) % (halfW * 2));
+        if (Math.abs(sy - iy) < 45 && Math.abs(sx - ix) < 120) continue; // не чертим поверх самолёта
         g.moveTo(sx, sy);
         g.lineTo(sx - 35 - over * 70, sy);
       }
@@ -719,16 +742,15 @@ export class SkyDrifter implements Scene {
     }
 
     if (this.alive) {
-      const ix = lerp(this.prevX, this.px, alpha);
-      const iy = lerp(this.prevY, this.py, alpha);
+      const ih = this.prevHeading + angleDiff(this.prevHeading, this.heading) * alpha;
       g.save();
       g.translate(ix, iy);
-      g.rotate(this.heading);
+      g.rotate(ih);
       // пламя сопла — свечение строго сзади сопла и умеренной силы, чтобы не мылить самолёт
       const flame = 10 + over * 24 + (this.boosting ? 12 : 0) + Math.sin(this.t * 40) * 3;
-      r.glow(-16 - flame * 0.45, 0, Math.min(20, 10 + flame * 0.3), this.heat > 0.7 ? '#ff7a4a' : '#5ad2ff', 0.45);
+      r.glow(-24 - flame * 0.45, 0, 12, this.heat > 0.7 ? '#ff7a4a' : '#5ad2ff', 0.35);
       g.fillStyle = this.heat > 0.7 ? '#ffb38a' : '#bfeeff';
-      g.beginPath(); g.moveTo(-12, -4); g.lineTo(-12 - flame, 0); g.lineTo(-12, 4); g.closePath(); g.fill();
+      g.beginPath(); g.moveTo(-18, -3.5); g.lineTo(-18 - flame, 0); g.lineTo(-18, 3.5); g.closePath(); g.fill();
 
       const squash = Math.cos(clamp(this.roll, -1, 1) * 0.9);
       // дальнее крыло

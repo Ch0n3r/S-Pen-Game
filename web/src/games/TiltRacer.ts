@@ -81,6 +81,11 @@ export class TiltRacer implements Scene {
 
   private x = 0; private y = 0;
   private prevX = 0; private prevY = 0;
+  private prevHeading = -Math.PI / 2;
+  private camX = 0; private camY = 0;
+  private prevCamX = 0; private prevCamY = 0;
+  private camRot = 0;
+  private prevCamRot = 0;
   private vx = 0; private vy = 0;
   private heading = -Math.PI / 2;
   private angVel = 0;
@@ -192,9 +197,15 @@ export class TiltRacer implements Scene {
     this.cannonShots = 0; this.cannonCd = 0; this.bullets = [];
     this.time = 0; this.score = 0; this.combo = 0; this.finished = false;
     this.timeLeft = owns(ctx.save, 'race_time') ? 50 : 40;
+    this.prevHeading = this.heading;
+    this.camRot = -(this.heading + Math.PI / 2);
+    this.prevCamRot = this.camRot;
+    this.camX = this.x; this.camY = this.y;
     ctx.r.camZoom = 0.8;
-    ctx.r.camRot = -(this.heading + Math.PI / 2);
+    ctx.r.camRot = this.camRot;
     this.placeCamera(ctx, 1);
+    this.prevCamX = this.camX;
+    this.prevCamY = this.camY;
     this.shell.score = () => this.score;
     this.shell.begin(ctx);
   }
@@ -595,13 +606,14 @@ export class TiltRacer implements Scene {
   }
 
   private placeCamera(ctx: SceneContext, snap: number) {
-    const { r } = ctx;
     // Машина — в нижней трети экрана: впереди видно больше, чем позади.
-    const lead = (ctx.h * 0.24) / r.camZoom;
+    const lead = (ctx.h * 0.24) / 0.8;
     const tx = this.x + Math.cos(this.heading) * lead;
     const ty = this.y + Math.sin(this.heading) * lead;
-    r.camX = lerp(r.camX, tx, snap);
-    r.camY = lerp(r.camY, ty, snap);
+    this.camX = lerp(this.camX, tx, snap);
+    this.camY = lerp(this.camY, ty, snap);
+    ctx.r.camX = this.camX;
+    ctx.r.camY = this.camY;
   }
 
   update(ctx: SceneContext, dt: number) {
@@ -623,6 +635,10 @@ export class TiltRacer implements Scene {
     }
 
     this.prevX = this.x; this.prevY = this.y;
+    this.prevHeading = this.heading;
+    this.prevCamX = this.camX;
+    this.prevCamY = this.camY;
+    this.prevCamRot = this.camRot;
     this.time += dt;
     const before = this.timeLeft;
     this.timeLeft -= dt;
@@ -1075,10 +1091,11 @@ export class TiltRacer implements Scene {
     }
 
     // --- камера за машиной -----------------------------------------------------
-    r.camZoom = damp(r.camZoom, clamp(0.82 - speed / 2200, 0.62, 0.82), 0.4, dt);
+    r.camZoom = 0.8;
     const targetRot = -(this.heading + Math.PI / 2);
-    r.camRot += angleDiff(r.camRot, targetRot) * (1 - Math.pow(2, -dt / 0.13));
+    this.camRot += angleDiff(this.camRot, targetRot) * (1 - Math.pow(2, -dt / 0.13));
     this.placeCamera(ctx, 1 - Math.pow(2, -dt / 0.07));
+    r.camRot = this.camRot;
   }
 
   render(ctx: SceneContext, alpha: number) {
@@ -1086,6 +1103,11 @@ export class TiltRacer implements Scene {
     const g = r.ctx;
     const w = ctx.w, h = ctx.h;
     r.clear('#143a1e');
+
+    r.camZoom = this.finished ? damp(r.camZoom, 0.5, 0.5, 1 / 60) : 0.8;
+    r.camRot = this.prevCamRot + angleDiff(this.prevCamRot, this.camRot) * alpha;
+    r.camX = lerp(this.prevCamX, this.camX, alpha);
+    r.camY = lerp(this.prevCamY, this.camY, alpha);
 
     r.camera();
 
@@ -1651,9 +1673,10 @@ export class TiltRacer implements Scene {
     // ---- машина игрока ---------------------------------------------------------
     const ix = lerp(this.prevX, this.x, alpha);
     const iy = lerp(this.prevY, this.y, alpha);
+    const ih = this.prevHeading + angleDiff(this.prevHeading, this.heading) * alpha;
     g.save();
     g.translate(ix, iy);
-    g.rotate(this.heading);
+    g.rotate(ih);
     const lift = this.air ? Math.sin(Math.min(1, this.airT / 0.5) * Math.PI) : 0;
     g.scale(1.35 + lift * 0.5, 1.35 + lift * 0.5);
     // тень
@@ -1697,13 +1720,16 @@ export class TiltRacer implements Scene {
       r.ring(ix, iy, 32, '#ffe066', 2.5);
     }
     if (this.nitroT > 0) {
-      const ncs = Math.cos(this.heading), nsn = Math.sin(this.heading);
-      r.glow(ix - ncs * 26, iy - nsn * 26, 32, '#4ae8ff', 0.85);
-      r.spawn(ix - ncs * 22, iy - nsn * 22, -ncs * 160 + (Math.random() - 0.5) * 40, -nsn * 160 + (Math.random() - 0.5) * 40, 0.35, 4.5, '#4ae8ff');
+      const ncs = Math.cos(ih), nsn = Math.sin(ih);
+      // Свечение строго позади бампера с умеренным радиусом, не заливая сам кузов
+      r.glow(ix - ncs * 35, iy - nsn * 35, 16, '#4ae8ff', 0.45);
+      r.spawn(ix - ncs * 28, iy - nsn * 28, -ncs * 160 + (Math.random() - 0.5) * 40, -nsn * 160 + (Math.random() - 0.5) * 40, 0.35, 4.5, '#4ae8ff');
     }
 
     if (this.braking) {
-      r.glow(ix - Math.cos(this.heading) * 26, iy - Math.sin(this.heading) * 26, 22, '#ff3030', 0.5);
+      const ncs = Math.cos(ih), nsn = Math.sin(ih);
+      r.glow(ix - ncs * 26 - nsn * 7, iy - nsn * 26 + ncs * 7, 7, '#ff3030', 0.4);
+      r.glow(ix - ncs * 26 + nsn * 7, iy - nsn * 26 - ncs * 7, 7, '#ff3030', 0.4);
     }
 
     r.drawPopups();
