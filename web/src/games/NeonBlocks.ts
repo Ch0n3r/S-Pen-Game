@@ -63,6 +63,7 @@ export class NeonBlocks implements Scene {
   private bound = false;
 
   private static readonly COLS = 10;
+  private static readonly TOP = 58;
   private static readonly BRICK_H = 18;
   private static readonly BALL_R = 6;
   private static readonly PADDLE_H = 10;
@@ -106,7 +107,9 @@ export class NeonBlocks implements Scene {
     this.wideT = 0; this.slowT = 0; this.clearT = 0;
     this.rivalLives = 3 + Math.floor(this.level / 2);
     const cols = NeonBlocks.COLS;
-    const rows = Math.min(3 + Math.floor(this.level / 2), 5);
+    const rows = duel.connected
+      ? Math.min(3 + Math.floor(this.level / 2), 5)
+      : Math.min(4 + Math.floor(this.level / 2), 7);
     const pattern = (this.level - 1) % 5;
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
@@ -139,10 +142,13 @@ export class NeonBlocks implements Scene {
   private geo(ctx: SceneContext) {
     const margin = 14;
     const bw = (ctx.w - margin * 2) / NeonBlocks.COLS;
-    const midY = ctx.h * 0.48;
-    const rows = Math.min(3 + Math.floor(this.level / 2), 5);
-    const topY = midY - (rows * (NeonBlocks.BRICK_H + 4)) / 2;
-    return { margin, bw, py: ctx.h - 30, py2: 38, topY };
+    if (duel.connected) {
+      const midY = ctx.h * 0.48;
+      const rows = Math.min(3 + Math.floor(this.level / 2), 5);
+      const topY = midY - (rows * (NeonBlocks.BRICK_H + 4)) / 2;
+      return { margin, bw, py: ctx.h - 30, py2: 38, topY };
+    }
+    return { margin, bw, py: ctx.h - 42, py2: -100, topY: NeonBlocks.TOP };
   }
 
   private say(text: string, color: string) { this.note = { text, color, t: 1.4 }; }
@@ -288,27 +294,35 @@ export class NeonBlocks implements Scene {
           audio.bounce(1.1 + b.fire * 0.15);
         }
 
-        // Верхняя ракетка (Игрок 2 / Соперник)
-        if (b.vy < 0 && b.y - BR <= py2 + NeonBlocks.PADDLE_H && b.y + BR >= py2 &&
-            b.x > this.rivalX - half - BR && b.x < this.rivalX + half + BR) {
-          b.owner = 'p2';
-          b.vy = Math.abs(b.vy);
-          const rivalCut = (this.rng() - 0.5) * 260;
-          b.vx += rivalCut;
-          if (this.rng() < 0.3) {
-            b.fire = Math.min(3, b.fire + 1);
-            r.burst(b.x, py2 + NeonBlocks.PADDLE_H, 12, 180, '#ff5a36', 0.4);
+        if (!duel.connected) {
+          if (b.y < 46 + BR) {
+            b.y = 46 + BR;
+            b.vy = Math.abs(b.vy);
+            audio.bounce(0.9);
           }
-          const m = Math.hypot(b.vx, b.vy) || 1;
-          const curSp = baseSp * (1 + b.fire * 0.35);
-          b.vx = b.vx / m * curSp; b.vy = b.vy / m * curSp;
-          if (b.vy < curSp * 0.42) {
-            b.vy = curSp * 0.42;
-            b.vx = Math.sign(b.vx || 1) * Math.sqrt(curSp * curSp - b.vy * b.vy);
+        } else {
+          // Верхняя ракетка (Игрок 2 / Соперник)
+          if (b.vy < 0 && b.y - BR <= py2 + NeonBlocks.PADDLE_H && b.y + BR >= py2 &&
+              b.x > this.rivalX - half - BR && b.x < this.rivalX + half + BR) {
+            b.owner = 'p2';
+            b.vy = Math.abs(b.vy);
+            const rivalCut = (this.rng() - 0.5) * 260;
+            b.vx += rivalCut;
+            if (this.rng() < 0.3) {
+              b.fire = Math.min(3, b.fire + 1);
+              r.burst(b.x, py2 + NeonBlocks.PADDLE_H, 12, 180, '#ff5a36', 0.4);
+            }
+            const m = Math.hypot(b.vx, b.vy) || 1;
+            const curSp = baseSp * (1 + b.fire * 0.35);
+            b.vx = b.vx / m * curSp; b.vy = b.vy / m * curSp;
+            if (b.vy < curSp * 0.42) {
+              b.vy = curSp * 0.42;
+              b.vx = Math.sign(b.vx || 1) * Math.sqrt(curSp * curSp - b.vy * b.vy);
+            }
+            b.y = py2 + NeonBlocks.PADDLE_H + BR;
+            audio.bounce(1.1 + b.fire * 0.15);
+            r.burst(b.x, py2 + NeonBlocks.PADDLE_H, 6, 90, '#ffd166', 0.25);
           }
-          b.y = py2 + NeonBlocks.PADDLE_H + BR;
-          audio.bounce(1.1 + b.fire * 0.15);
-          r.burst(b.x, py2 + NeonBlocks.PADDLE_H, 6, 90, '#ffd166', 0.25);
         }
 
         // Блоки в центре
@@ -332,40 +346,55 @@ export class NeonBlocks implements Scene {
           break;
         }
 
-        // Пропуск за верхний край (Соперник пропустил!)
-        if (b.y < 16) {
-          b.dead = true;
-          this.rivalLives--;
-          this.score += 600;
-          ctx.save.coins += 2;
-          audio.win();
-          ctx.input.vibrate(35);
-          r.flash('#7dffb0', 0.2);
-          r.popup(ctx.w / 2, ctx.h * 0.38, 'ГОЛ! СОПЕРНИК −1 ЖИЗНЬ  +600', '#7dffb0', 20);
-          if (this.rivalLives <= 0) {
-            this.clearT = 1.2;
-            return;
+        if (!duel.connected) {
+          if (b.y > py + NeonBlocks.PADDLE_H + 20) b.dead = true;
+        } else {
+          // Пропуск за верхний край (Соперник пропустил!)
+          if (b.y < 16) {
+            b.dead = true;
+            this.rivalLives--;
+            this.score += 600;
+            ctx.save.coins += 2;
+            audio.win();
+            ctx.input.vibrate(35);
+            r.flash('#7dffb0', 0.2);
+            r.popup(ctx.w / 2, ctx.h * 0.38, 'ГОЛ! СОПЕРНИК −1 ЖИЗНЬ  +600', '#7dffb0', 20);
+            if (this.rivalLives <= 0) {
+              this.clearT = 1.2;
+              return;
+            }
           }
-        }
 
-        // Пропуск за нижний край (Игрок 1 пропустил!)
-        if (b.y > ctx.h + 16) {
-          b.dead = true;
-          this.lives--;
-          audio.fail();
-          ctx.input.vibrate(60);
-          r.addShake(8);
-          r.flash('#ff4060', 0.2);
-          r.popup(ctx.w / 2, ctx.h * 0.62, 'ПРОПУСК! −1 ЖИЗНЬ', '#ff4060', 20);
-          if (this.lives <= 0) { this.over = true; return; }
+          // Пропуск за нижний край (Игрок 1 пропустил!)
+          if (b.y > ctx.h + 16) {
+            b.dead = true;
+            this.lives--;
+            audio.fail();
+            ctx.input.vibrate(60);
+            r.addShake(8);
+            r.flash('#ff4060', 0.2);
+            r.popup(ctx.w / 2, ctx.h * 0.62, 'ПРОПУСК! −1 ЖИЗНЬ', '#ff4060', 20);
+            if (this.lives <= 0) { this.over = true; return; }
+          }
         }
       }
     }
     this.wantLaunch = false;
-    compact(this.balls, (b) => !b.dead);
 
-    if (this.balls.length === 0) {
-      this.resetBall(this.lives > this.rivalLives ? 'p2' : 'p1');
+    if (!duel.connected) {
+      compact(this.balls, (b) => !b.dead);
+      if (this.balls.length === 0) {
+        this.lives--;
+        ctx.input.vibrate(60);
+        audio.fail();
+        if (this.lives <= 0) { this.over = true; return; }
+        this.resetBall();
+      }
+    } else {
+      compact(this.balls, (b) => !b.dead);
+      if (this.balls.length === 0) {
+        this.resetBall(this.lives > this.rivalLives ? 'p2' : 'p1');
+      }
     }
 
     // --- бонусы ----------------------------------------------------------------
@@ -468,12 +497,17 @@ export class NeonBlocks implements Scene {
     g.strokeStyle = 'rgba(255,122,184,0.07)';
     g.lineWidth = 1;
     g.beginPath();
-    for (let x = 0; x <= w; x += 40) { g.moveTo(x, 0); g.lineTo(x, h); }
+    const startY = duel.connected ? 0 : 46;
+    for (let x = 0; x <= w; x += 40) { g.moveTo(x, startY); g.lineTo(x, h); }
     const sh = (this.t * 20) % 40;
-    for (let y = sh; y <= h; y += 40) { g.moveTo(0, y); g.lineTo(w, y); }
+    for (let y = startY + sh; y <= h; y += 40) { g.moveTo(0, y); g.lineTo(w, y); }
     g.stroke();
+    if (!duel.connected) {
+      g.fillStyle = 'rgba(255,255,255,0.08)';
+      g.fillRect(0, 44, w, 2);
+    }
 
-    // блоки в центре
+    // блоки
     for (const k of this.bricks) {
       if (k.hp <= 0) continue;
       const x = margin + k.c * bw + 2, y = topY + k.r * (NeonBlocks.BRICK_H + 4);
@@ -499,11 +533,14 @@ export class NeonBlocks implements Scene {
 
     r.drawParticles();
 
-    // верхняя ракетка (соперник / игрок 2)
-    const rx = this.rivalX, half = this.paddleW / 2;
-    r.glow(rx, py2 + 5, half * 1.3, '#ffd166', 0.4);
-    r.roundRect(rx - half, py2, this.paddleW, NeonBlocks.PADDLE_H, 5, '#ffd166');
-    r.roundRect(rx - half + 4, py2 + 2, this.paddleW - 8, 3, 1.5, 'rgba(255,255,255,0.8)');
+    // верхняя ракетка (только в дуэли)
+    const half = this.paddleW / 2;
+    if (duel.connected) {
+      const rx = this.rivalX;
+      r.glow(rx, py2 + 5, half * 1.3, '#ffd166', 0.4);
+      r.roundRect(rx - half, py2, this.paddleW, NeonBlocks.PADDLE_H, 5, '#ffd166');
+      r.roundRect(rx - half + 4, py2 + 2, this.paddleW - 8, 3, 1.5, 'rgba(255,255,255,0.8)');
+    }
 
     // нижняя ракетка (игрок 1)
     const px = this.paddle.x;
@@ -531,7 +568,7 @@ export class NeonBlocks implements Scene {
         g.globalAlpha = 1;
       }
       r.glow(x, y, 22 + (b.fire || 0) * 12, b.fire > 0 ? fireCol : (this.slowT > 0 ? '#7dffb0' : '#ff7ab8'), 0.75);
-      r.circle(x, y, bRad, b.fire > 0 ? '#ffffff' : '#ffffff');
+      r.circle(x, y, bRad, '#ffffff');
       if (b.fire > 0) {
         r.ring(x, y, bRad + 2, fireCol, 2);
       }
@@ -546,21 +583,28 @@ export class NeonBlocks implements Scene {
     r.label(`${Math.floor(this.score)}`, 18, 24, 24, '#ffffff', 'left', 800);
     r.label(`${this.level}`, w / 2, 24, 15, '#ffb3d6', 'center');
     r.ring(w / 2, 23.5, 13, 'rgba(255,179,214,0.6)', 1.5);
-    if (this.combo >= 2) r.juice(`комбо ×${this.combo}`, w / 2, h * 0.52, 16, '#ff7ab8', clamp(this.combo / 14, 0, 1));
+    if (this.combo >= (duel.connected ? 2 : 3)) {
+      r.juice(`комбо ×${this.combo}`, w / 2, h * 0.52, 16, '#ff7ab8', clamp(this.combo / 14, 0, 1));
+    }
 
-    // Жизни соперника (сверху справа)
-    r.label('СОПЕРНИК', w - 18, 14, 10, '#ffd166', 'right', 800);
-    for (let i = 0; i < this.rivalLives; i++) r.label('♥', w - 18 - i * 16, 28, 14, '#ffd166', 'right');
+    if (duel.connected) {
+      // Жизни соперника (сверху справа)
+      r.label('СОПЕРНИК', w - 18, 14, 10, '#ffd166', 'right', 800);
+      for (let i = 0; i < this.rivalLives; i++) r.label('♥', w - 18 - i * 16, 28, 14, '#ffd166', 'right');
 
-    // Жизни игрока 1 (снизу слева)
-    r.label('ВЫ', 18, h - 28, 10, '#ff7ab8', 'left', 800);
-    for (let i = 0; i < this.lives; i++) r.label('♥', 18 + i * 16, h - 14, 14, '#ff7ab8', 'left');
+      // Жизни игрока 1 (снизу слева)
+      r.label('ВЫ', 18, h - 28, 10, '#ff7ab8', 'left', 800);
+      for (let i = 0; i < this.lives; i++) r.label('♥', 18 + i * 16, h - 14, 14, '#ff7ab8', 'left');
 
-    // Индикатор накопления заряда огненного шара
-    if (this.holdCharge > 0.05) {
-      const chargeRatio = clamp(this.holdCharge / 1.2, 0, 1);
-      r.bar(w / 2 - 50, h * 0.72, 100, 6, chargeRatio, chargeRatio >= 1 ? '#ffcc00' : '#4ae8ff');
-      r.label('🔥 ЗАРЯДКА ОГНЯ', w / 2, h * 0.72 - 10, 11, '#4ae8ff', 'center', 800);
+      // Индикатор накопления заряда огненного шара
+      if (this.holdCharge > 0.05) {
+        const chargeRatio = clamp(this.holdCharge / 1.2, 0, 1);
+        r.bar(w / 2 - 50, h * 0.72, 100, 6, chargeRatio, chargeRatio >= 1 ? '#ffcc00' : '#4ae8ff');
+        r.label('🔥 ЗАРЯДКА ОГНЯ', w / 2, h * 0.72 - 10, 11, '#4ae8ff', 'center', 800);
+      }
+    } else {
+      // Одиночный HUD: жизни справа вверху
+      for (let i = 0; i < this.lives; i++) r.label('♥', w - 76 - i * 17, 24, 15, '#ff7ab8', 'right');
     }
 
     if (this.balls.length > 0 && this.balls[0].stuck && this.balls[0].owner === 'p1' && this.clearT <= 0 && !this.over) {

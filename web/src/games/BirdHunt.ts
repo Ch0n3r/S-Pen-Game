@@ -1,3 +1,4 @@
+import { duel } from '../core/Duel';
 import { drawGun, gunLen } from '../core/GunArt';
 import { Scene, SceneContext, owns } from '../core/Engine';
 import { equipped } from '../core/Shop';
@@ -356,16 +357,18 @@ export class BirdHunt implements Scene {
     // Раз в четыре волны в стае летит золотая птица — за неё редкое улучшение.
     const gold = this.wave % 4 === 3 ? Math.floor(this.rng() * count) : -1;
     for (let i = 0; i < count; i++) {
+      const isCoop = duel.connected;
       const kind: 0 | 1 | 2 | 3 | 4 | 5 = i === gold ? 3
-        : this.rng() < 0.22 && this.wave > 1 ? 5 // бронированный ворон
+        : (isCoop && this.rng() < 0.22 && this.wave > 1) ? 5 // бронированный ворон только в коопе
         : this.rng() < 0.15 && this.wave > 2 ? 2
         : this.rng() < 0.25 + this.wave * 0.03 ? 1 : 0;
       const speed = kind === 3 ? 330 : kind === 5 ? 190 + this.wave * 10 : kind === 1 ? 250 + this.wave * 12 : kind === 2 ? 105 : 150 + this.wave * 8;
       // Стая входит клином: птицы растянуты за краем экрана и влетают по очереди.
       const back = 40 + i * 34 + this.rng() * 20;
       const hp = kind === 5 ? 2 + tough : kind === 2 ? 3 + tough * 2 : kind === 3 ? 2 : 1 + tough;
+      const worldW = isCoop ? ctx.w * 1.5 : ctx.w;
       this.birds.push({
-        x: fromLeft ? -back : ctx.w * 1.5 + back,
+        x: fromLeft ? -back : worldW + back,
         y: clamp(baseY + (this.rng() * 2 - 1) * ctx.h * 0.2, ctx.h * 0.1, ctx.h * 0.68),
         r: kind === 5 ? 20 : kind === 2 ? 24 : kind === 1 || kind === 3 ? 13 : 16,
         vx: fromLeft ? speed : -speed,
@@ -433,45 +436,54 @@ export class BirdHunt implements Scene {
     }
 
     // --- прицел ---------------------------------------------------------------
+    const isCoop = duel.connected;
+    const worldW = isCoop ? ctx.w * 1.5 : ctx.w;
     const d = ctx.input.consumeDelta();
     if (pen.hover && pen.hoverDistance < 0.45 && pen.source === 'native') {
       // Перо у экрана — наводимся абсолютно, прямо под кончик.
-      this.aim.follow(pen.hoverX * ctx.w * 1.5, pen.hoverY * ctx.h, dt);
+      this.aim.follow(pen.hoverX * worldW, pen.hoverY * ctx.h, dt);
     } else {
       this.aim.move(d.dx * ctx.w * BirdHunt.AIM_GAIN, d.dy * ctx.h * BirdHunt.AIM_GAIN, dt,
-        16, 16, ctx.w * 1.5 - 16, ctx.h - 44);
+        16, 16, worldW - 16, ctx.h - 44);
     }
-    r.camX = damp(r.camX, clamp(this.aim.x, ctx.w / 2, ctx.w * 1.5 - ctx.w / 2), 0.12, dt);
+    if (isCoop) {
+      r.camX = damp(r.camX, clamp(this.aim.x, ctx.w / 2, worldW - ctx.w / 2), 0.12, dt);
+    } else {
+      r.camX = ctx.w / 2;
+      r.camY = ctx.h / 2;
+    }
 
-    // --- напарник (кооператив) ------------------------------------------------
-    this.partnerAim.shootT = Math.max(0, this.partnerAim.shootT - dt);
-    const targetBird = this.birds.find(b => b.alive && b.entered && Math.abs(b.x - this.partnerAim.x) < 400);
-    if (targetBird) {
-      this.partnerAim.x = damp(this.partnerAim.x, targetBird.x + targetBird.vx * 0.08, 0.07, dt);
-      this.partnerAim.y = damp(this.partnerAim.y, targetBird.y + targetBird.vy * 0.08, 0.07, dt);
-      this.partnerCooldown -= dt;
-      if (this.partnerCooldown <= 0 && this.intermission <= 0 && !this.choosing) {
-        this.partnerCooldown = 1.3 + this.rng() * 0.6;
-        this.partnerAim.shootT = 0.22;
-        r.burst(this.partnerAim.x, this.partnerAim.y, 8, 140, '#ffd166', 0.25);
-        audio.gun('gun_pistol');
-        if (Math.hypot(targetBird.x - this.partnerAim.x, targetBird.y - this.partnerAim.y) < targetBird.r + 24) {
-          if (targetBird.kind === 5 && (targetBird.armor ?? 0) > 0) {
-            targetBird.armor!--;
-            audio.hit();
-            r.burst(targetBird.x, targetBird.y, 8, 140, '#aab4c8', 0.3);
-            r.popup(targetBird.x, targetBird.y - 15, 'БРОНЯ −1', '#aab4c8', 12);
-          } else {
-            const now = this.t;
-            if (targetBird.lastHitBy === 'p1' && now - (targetBird.lastHitT ?? 0) < 0.8) {
-              r.burst(targetBird.x, targetBird.y, 20, 260, '#ffd166', 0.55);
-              r.popup(targetBird.x, targetBird.y - 28, '⚡ КООП-ЗАЛП! +500', '#ffd166', 18);
-              this.score += 500;
-              ctx.save.coins += 2;
+    // --- напарник (кооператив только в дуэли) ---------------------------------
+    if (isCoop) {
+      this.partnerAim.shootT = Math.max(0, this.partnerAim.shootT - dt);
+      const targetBird = this.birds.find(b => b.alive && b.entered && Math.abs(b.x - this.partnerAim.x) < 400);
+      if (targetBird) {
+        this.partnerAim.x = damp(this.partnerAim.x, targetBird.x + targetBird.vx * 0.08, 0.07, dt);
+        this.partnerAim.y = damp(this.partnerAim.y, targetBird.y + targetBird.vy * 0.08, 0.07, dt);
+        this.partnerCooldown -= dt;
+        if (this.partnerCooldown <= 0 && this.intermission <= 0 && !this.choosing) {
+          this.partnerCooldown = 1.3 + this.rng() * 0.6;
+          this.partnerAim.shootT = 0.22;
+          r.burst(this.partnerAim.x, this.partnerAim.y, 8, 140, '#ffd166', 0.25);
+          audio.gun('gun_pistol');
+          if (Math.hypot(targetBird.x - this.partnerAim.x, targetBird.y - this.partnerAim.y) < targetBird.r + 24) {
+            if (targetBird.kind === 5 && (targetBird.armor ?? 0) > 0) {
+              targetBird.armor!--;
+              audio.hit();
+              r.burst(targetBird.x, targetBird.y, 8, 140, '#aab4c8', 0.3);
+              r.popup(targetBird.x, targetBird.y - 15, 'БРОНЯ −1', '#aab4c8', 12);
+            } else {
+              const now = this.t;
+              if (targetBird.lastHitBy === 'p1' && now - (targetBird.lastHitT ?? 0) < 0.8) {
+                r.burst(targetBird.x, targetBird.y, 20, 260, '#ffd166', 0.55);
+                r.popup(targetBird.x, targetBird.y - 28, '⚡ КООП-ЗАЛП! +500', '#ffd166', 18);
+                this.score += 500;
+                ctx.save.coins += 2;
+              }
+              targetBird.lastHitBy = 'p2';
+              targetBird.lastHitT = now;
+              this.damage(ctx, targetBird, false);
             }
-            targetBird.lastHitBy = 'p2';
-            targetBird.lastHitT = now;
-            this.damage(ctx, targetBird, false);
           }
         }
       }
@@ -1115,8 +1127,8 @@ export class BirdHunt implements Scene {
       }
       g.stroke();
     }
-    // прицел напарника (золотой)
-    {
+    // прицел напарника (только в дуэли)
+    if (duel.connected) {
       const pax = this.partnerAim.x - (r.camX - w / 2);
       const pay = this.partnerAim.y;
       r.glow(pax, pay, 22, '#ffd166', 0.5);

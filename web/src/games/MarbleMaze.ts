@@ -1,3 +1,4 @@
+import { duel } from '../core/Duel';
 import { Scene, SceneContext, owns } from '../core/Engine';
 import { skinColor } from '../core/Shop';
 import { Shell } from '../core/Shell';
@@ -212,32 +213,34 @@ export class MarbleMaze implements Scene {
       this.mud.push(i);
     }
 
-    // Кооперативные кнопки и двери
+    // Кооперативные кнопки и двери (только в мультиплеере)
     this.buttons = [];
     this.laserGates = [];
-    const btnAc = clamp(Math.floor(cols * 0.35), 1, cols - 2);
-    const btnBc = clamp(Math.floor(cols * 0.65), 1, cols - 2);
-    this.buttons.push({ id: 'A', c: btnAc, r: 0, pressed: false, color: '#5ad2ff' });
-    this.buttons.push({ id: 'B', c: btnBc, r: rows - 1, pressed: false, color: '#ffd166' });
+    if (duel.connected) {
+      const btnAc = clamp(Math.floor(cols * 0.35), 1, cols - 2);
+      const btnBc = clamp(Math.floor(cols * 0.65), 1, cols - 2);
+      this.buttons.push({ id: 'A', c: btnAc, r: 0, pressed: false, color: '#5ad2ff' });
+      this.buttons.push({ id: 'B', c: btnBc, r: rows - 1, pressed: false, color: '#ffd166' });
 
-    // Дверь A (открывается кнопкой A на пути союзника)
-    this.laserGates.push({
-      id: 'A',
-      x0: clamp(btnAc + 1, 1, cols - 1),
-      y0: rows - 1,
-      x1: clamp(btnAc + 1, 1, cols - 1),
-      y1: rows,
-      color: '#5ad2ff',
-    });
-    // Дверь B (открывается кнопкой B на пути игрока)
-    this.laserGates.push({
-      id: 'B',
-      x0: clamp(btnBc - 1, 1, cols - 1),
-      y0: 0,
-      x1: clamp(btnBc - 1, 1, cols - 1),
-      y1: 1,
-      color: '#ffd166',
-    });
+      // Дверь A (открывается кнопкой A на пути союзника)
+      this.laserGates.push({
+        id: 'A',
+        x0: clamp(btnAc + 1, 1, cols - 1),
+        y0: rows - 1,
+        x1: clamp(btnAc + 1, 1, cols - 1),
+        y1: rows,
+        color: '#5ad2ff',
+      });
+      // Дверь B (открывается кнопкой B на пути игрока)
+      this.laserGates.push({
+        id: 'B',
+        x0: clamp(btnBc - 1, 1, cols - 1),
+        y0: 0,
+        x1: clamp(btnBc - 1, 1, cols - 1),
+        y1: 1,
+        color: '#ffd166',
+      });
+    }
 
     this.bridges = owns(this.ctxRef!.save, 'maze_bridge') ? 1 : 0;
     this.placeAtStart();
@@ -335,25 +338,28 @@ export class MarbleMaze implements Scene {
       if (this.gateClosed(gt)) solid.push(gt.x0, gt.y0, gt.x1, gt.y1);
     }
 
-    // Проверка нажатия кнопок шариками
     const lay = this.layout(ctx);
-    for (const btn of this.buttons) {
-      const p1Dist = Math.hypot(this.bx - (btn.c + 0.5), this.by - (btn.r + 0.5));
-      const p2Dist = Math.hypot(this.p2x - (btn.c + 0.5), this.p2y - (btn.r + 0.5));
-      const wasPressed = btn.pressed;
-      btn.pressed = (p1Dist < 0.44) || (p2Dist < 0.44);
-      if (btn.pressed && !wasPressed) {
-        audio.pickup();
-        ctx.input.vibrate(14);
-        r.popup(lay.ox + (btn.c + 0.5) * lay.cs, lay.oy + (btn.r + 0.5) * lay.cs - 16, `ДВЕРЬ ${btn.id} ОТКРЫТА!`, btn.color, 14);
-      }
-    }
 
-    // Закрытые лазерные двери блокируют проход
-    for (const lg of this.laserGates) {
-      const btn = this.buttons.find(b => b.id === lg.id);
-      if (!btn || !btn.pressed) {
-        solid.push(lg.x0, lg.y0, lg.x1, lg.y1);
+    // Проверка нажатия кнопок шариками и двери (только в мультиплеере)
+    if (duel.connected) {
+      for (const btn of this.buttons) {
+        const p1Dist = Math.hypot(this.bx - (btn.c + 0.5), this.by - (btn.r + 0.5));
+        const p2Dist = Math.hypot(this.p2x - (btn.c + 0.5), this.p2y - (btn.r + 0.5));
+        const wasPressed = btn.pressed;
+        btn.pressed = (p1Dist < 0.44) || (p2Dist < 0.44);
+        if (btn.pressed && !wasPressed) {
+          audio.pickup();
+          ctx.input.vibrate(14);
+          r.popup(lay.ox + (btn.c + 0.5) * lay.cs, lay.oy + (btn.r + 0.5) * lay.cs - 16, `ДВЕРЬ ${btn.id} ОТКРЫТА!`, btn.color, 14);
+        }
+      }
+
+      // Закрытые лазерные двери блокируют проход
+      for (const lg of this.laserGates) {
+        const btn = this.buttons.find(b => b.id === lg.id);
+        if (!btn || !btn.pressed) {
+          solid.push(lg.x0, lg.y0, lg.x1, lg.y1);
+        }
       }
     }
     const inMud = this.mud.includes(this.idx(clamp(Math.floor(this.bx), 0, this.cols - 1), clamp(Math.floor(this.by), 0, this.rows - 1)));
@@ -401,52 +407,54 @@ export class MarbleMaze implements Scene {
     this.by = clamp(this.by, R, this.rows - R);
 
     // --- физика союзного шарика (кооператив) ---------------------------------
-    this.pp2x = this.p2x; this.pp2y = this.p2y;
-    this.p2vx += this.leverX * MarbleMaze.ACCEL * dt;
-    this.p2vy += this.leverY * MarbleMaze.ACCEL * dt;
-    this.p2vx *= drag; this.p2vy *= drag;
-    const p2sp = Math.hypot(this.p2vx, this.p2vy);
-    if (p2sp > MarbleMaze.MAX_SPEED) {
-      this.p2vx = this.p2vx / p2sp * MarbleMaze.MAX_SPEED;
-      this.p2vy = this.p2vy / p2sp * MarbleMaze.MAX_SPEED;
-    }
-    for (let step = 0; step < 2; step++) {
-      this.p2x += this.p2vx * dt * 0.5;
-      this.p2y += this.p2vy * dt * 0.5;
-      const segs = solid;
-      for (let i = 0; i < segs.length; i += 4) {
-        const x0 = segs[i], y0 = segs[i + 1], x1 = segs[i + 2], y1 = segs[i + 3];
-        if (Math.abs((x0 + x1) / 2 - this.p2x) > 1.2 || Math.abs((y0 + y1) / 2 - this.p2y) > 1.2) continue;
-        const ex = x1 - x0, ey = y1 - y0;
-        const tt = clamp(((this.p2x - x0) * ex + (this.p2y - y0) * ey) / (ex * ex + ey * ey), 0, 1);
-        const qx = x0 + ex * tt, qy = y0 + ey * tt;
-        const dx = this.p2x - qx, dy = this.p2y - qy;
-        const d = Math.hypot(dx, dy);
-        if (d >= R || d < 1e-6) continue;
-        const nx = dx / d, ny = dy / d;
-        this.p2x = qx + nx * R;
-        this.p2y = qy + ny * R;
-        const vn = this.p2vx * nx + this.p2vy * ny;
-        if (vn < 0) {
-          this.p2vx -= 1.35 * vn * nx;
-          this.p2vy -= 1.35 * vn * ny;
+    if (duel.connected) {
+      this.pp2x = this.p2x; this.pp2y = this.p2y;
+      this.p2vx += this.leverX * MarbleMaze.ACCEL * dt;
+      this.p2vy += this.leverY * MarbleMaze.ACCEL * dt;
+      this.p2vx *= drag; this.p2vy *= drag;
+      const p2sp = Math.hypot(this.p2vx, this.p2vy);
+      if (p2sp > MarbleMaze.MAX_SPEED) {
+        this.p2vx = this.p2vx / p2sp * MarbleMaze.MAX_SPEED;
+        this.p2vy = this.p2vy / p2sp * MarbleMaze.MAX_SPEED;
+      }
+      for (let step = 0; step < 2; step++) {
+        this.p2x += this.p2vx * dt * 0.5;
+        this.p2y += this.p2vy * dt * 0.5;
+        const segs = solid;
+        for (let i = 0; i < segs.length; i += 4) {
+          const x0 = segs[i], y0 = segs[i + 1], x1 = segs[i + 2], y1 = segs[i + 3];
+          if (Math.abs((x0 + x1) / 2 - this.p2x) > 1.2 || Math.abs((y0 + y1) / 2 - this.p2y) > 1.2) continue;
+          const ex = x1 - x0, ey = y1 - y0;
+          const tt = clamp(((this.p2x - x0) * ex + (this.p2y - y0) * ey) / (ex * ex + ey * ey), 0, 1);
+          const qx = x0 + ex * tt, qy = y0 + ey * tt;
+          const dx = this.p2x - qx, dy = this.p2y - qy;
+          const d = Math.hypot(dx, dy);
+          if (d >= R || d < 1e-6) continue;
+          const nx = dx / d, ny = dy / d;
+          this.p2x = qx + nx * R;
+          this.p2y = qy + ny * R;
+          const vn = this.p2vx * nx + this.p2vy * ny;
+          if (vn < 0) {
+            this.p2vx -= 1.35 * vn * nx;
+            this.p2vy -= 1.35 * vn * ny;
+          }
         }
       }
-    }
-    this.p2x = clamp(this.p2x, R, this.cols - R);
-    this.p2y = clamp(this.p2y, R, this.rows - R);
+      this.p2x = clamp(this.p2x, R, this.cols - R);
+      this.p2y = clamp(this.p2y, R, this.rows - R);
 
-    // Соударение шариков между собой
-    const bdx = this.bx - this.p2x, bdy = this.by - this.p2y;
-    const bdist = Math.hypot(bdx, bdy);
-    if (bdist < MarbleMaze.BALL * 2 && bdist > 0.001) {
-      const bnx = bdx / bdist, bny = bdy / bdist;
-      const bpen = MarbleMaze.BALL * 2 - bdist;
-      this.bx += bnx * bpen * 0.5; this.by += bny * bpen * 0.5;
-      this.p2x -= bnx * bpen * 0.5; this.p2y -= bny * bpen * 0.5;
-      this.vx += bnx * 2; this.vy += bny * 2;
-      this.p2vx -= bnx * 2; this.p2vy -= bny * 2;
-      audio.thud();
+      // Соударение шариков между собой
+      const bdx = this.bx - this.p2x, bdy = this.by - this.p2y;
+      const bdist = Math.hypot(bdx, bdy);
+      if (bdist < MarbleMaze.BALL * 2 && bdist > 0.001) {
+        const bnx = bdx / bdist, bny = bdy / bdist;
+        const bpen = MarbleMaze.BALL * 2 - bdist;
+        this.bx += bnx * bpen * 0.5; this.by += bny * bpen * 0.5;
+        this.p2x -= bnx * bpen * 0.5; this.p2y -= bny * bpen * 0.5;
+        this.vx += bnx * 2; this.vy += bny * 2;
+        this.p2vx -= bnx * 2; this.p2vy -= bny * 2;
+        audio.thud();
+      }
     }
 
     this.rollX += this.vx * dt;
@@ -585,48 +593,50 @@ export class MarbleMaze implements Scene {
       g.closePath(); g.fill();
     }
 
-    // энергетические линии (провода) от кнопок к дверям
-    for (const btn of this.buttons) {
-      const gate = this.laserGates.find(lg => lg.id === btn.id);
-      if (!gate) continue;
-      const bx = ox + (btn.c + 0.5) * cs, by = oy + (btn.r + 0.5) * cs;
-      const gx = ox + (gate.x0 + gate.x1) * 0.5 * cs, gy = oy + (gate.y0 + gate.y1) * 0.5 * cs;
-      g.strokeStyle = btn.pressed ? btn.color : 'rgba(255,255,255,0.12)';
-      g.lineWidth = btn.pressed ? 2.5 : 1.2;
-      g.setLineDash([4, 6]);
-      g.beginPath(); g.moveTo(bx, by); g.lineTo(gx, gy); g.stroke();
-      g.setLineDash([]);
-      if (btn.pressed) r.glow((bx + gx) / 2, (by + gy) / 2, 24, btn.color, 0.3);
-    }
-
-    // нажимные плиты / кнопки [A] и [B]
-    for (const btn of this.buttons) {
-      const bx = ox + (btn.c + 0.5) * cs, by = oy + (btn.r + 0.5) * cs;
-      const brad = cs * 0.32;
-      r.roundRect(bx - brad, by - brad, brad * 2, brad * 2, 6, btn.pressed ? btn.color : 'rgba(30,24,20,0.85)');
-      r.roundRect(bx - brad, by - brad, brad * 2, brad * 2, 6, btn.color, true);
-      r.glow(bx, by, brad * 1.5, btn.color, btn.pressed ? 0.7 : 0.25);
-      r.text(btn.id, bx, by + 1, cs * 0.24, btn.pressed ? '#101524' : btn.color, 'center', 800);
-    }
-
-    // лазерные двери союзников
-    for (const lg of this.laserGates) {
-      const btn = this.buttons.find(b => b.id === lg.id);
-      const open = btn?.pressed ?? false;
-      const x0 = ox + lg.x0 * cs, y0 = oy + lg.y0 * cs, x1 = ox + lg.x1 * cs, y1 = oy + lg.y1 * cs;
-      g.lineCap = 'round';
-      if (!open) {
-        r.glow((x0 + x1) / 2, (y0 + y1) / 2, cs * 0.8, lg.color, 0.7);
-        g.strokeStyle = lg.color; g.lineWidth = cs * 0.12;
-        g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
-        g.strokeStyle = '#ffffff'; g.lineWidth = cs * 0.04;
-        g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
-      } else {
-        g.strokeStyle = 'rgba(255,255,255,0.2)'; g.lineWidth = cs * 0.03; g.setLineDash([4, 6]);
-        g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+    // энергетические линии, нажимные плиты и лазерные двери (только в мультиплеере)
+    if (duel.connected) {
+      for (const btn of this.buttons) {
+        const gate = this.laserGates.find(lg => lg.id === btn.id);
+        if (!gate) continue;
+        const bx = ox + (btn.c + 0.5) * cs, by = oy + (btn.r + 0.5) * cs;
+        const gx = ox + (gate.x0 + gate.x1) * 0.5 * cs, gy = oy + (gate.y0 + gate.y1) * 0.5 * cs;
+        g.strokeStyle = btn.pressed ? btn.color : 'rgba(255,255,255,0.12)';
+        g.lineWidth = btn.pressed ? 2.5 : 1.2;
+        g.setLineDash([4, 6]);
+        g.beginPath(); g.moveTo(bx, by); g.lineTo(gx, gy); g.stroke();
         g.setLineDash([]);
+        if (btn.pressed) r.glow((bx + gx) / 2, (by + gy) / 2, 24, btn.color, 0.3);
       }
-      g.lineCap = 'butt';
+
+      // нажимные плиты / кнопки [A] и [B]
+      for (const btn of this.buttons) {
+        const bx = ox + (btn.c + 0.5) * cs, by = oy + (btn.r + 0.5) * cs;
+        const brad = cs * 0.32;
+        r.roundRect(bx - brad, by - brad, brad * 2, brad * 2, 6, btn.pressed ? btn.color : 'rgba(30,24,20,0.85)');
+        r.roundRect(bx - brad, by - brad, brad * 2, brad * 2, 6, btn.color, true);
+        r.glow(bx, by, brad * 1.5, btn.color, btn.pressed ? 0.7 : 0.25);
+        r.text(btn.id, bx, by + 1, cs * 0.24, btn.pressed ? '#101524' : btn.color, 'center', 800);
+      }
+
+      // лазерные двери союзников
+      for (const lg of this.laserGates) {
+        const btn = this.buttons.find(b => b.id === lg.id);
+        const open = btn?.pressed ?? false;
+        const x0 = ox + lg.x0 * cs, y0 = oy + lg.y0 * cs, x1 = ox + lg.x1 * cs, y1 = oy + lg.y1 * cs;
+        g.lineCap = 'round';
+        if (!open) {
+          r.glow((x0 + x1) / 2, (y0 + y1) / 2, cs * 0.8, lg.color, 0.7);
+          g.strokeStyle = lg.color; g.lineWidth = cs * 0.12;
+          g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+          g.strokeStyle = '#ffffff'; g.lineWidth = cs * 0.04;
+          g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+        } else {
+          g.strokeStyle = 'rgba(255,255,255,0.2)'; g.lineWidth = cs * 0.03; g.setLineDash([4, 6]);
+          g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+          g.setLineDash([]);
+        }
+        g.lineCap = 'butt';
+      }
     }
 
     // след шарика
@@ -708,8 +718,8 @@ export class MarbleMaze implements Scene {
       g.restore();
     }
 
-    // шарик напарника (золотой)
-    {
+    // шарик напарника (золотой) — только в мультиплеере
+    if (duel.connected) {
       const ip2x = this.pp2x + (this.p2x - this.pp2x) * alpha;
       const ip2y = this.pp2y + (this.p2y - this.pp2y) * alpha;
       const p2x = ox + ip2x * cs, p2y = oy + ip2y * cs;

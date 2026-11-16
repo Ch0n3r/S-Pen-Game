@@ -1,3 +1,4 @@
+import { duel } from '../core/Duel';
 import { Scene, SceneContext, owns } from '../core/Engine';
 import { Shell } from '../core/Shell';
 import { buildRuneRecognizer, buildRuneTemplates, Pt } from '../core/GestureRecognizer';
@@ -601,58 +602,60 @@ export class InkRunes implements Scene {
     this.healCd = Math.max(0, this.healCd - dt);
     if (this.coopFusionT > 0) this.coopFusionT -= dt;
 
-    // --- второй маг (кооператив) ---------------------------------------------
-    this.partnerCastT -= dt;
-    const targetFoe = this.foes.find(f => f.alive && f.y > 60);
-    if (targetFoe) {
-      this.partnerPos.x = damp(this.partnerPos.x, targetFoe.x, 0.06, dt);
-      this.partnerPos.y = damp(this.partnerPos.y, targetFoe.y, 0.06, dt);
-    }
-    if (this.partnerCastT <= 0 && this.foes.length > 0) {
-      this.partnerCastT = 3.6 + this.rng() * 1.4;
-      const runesList: Rune[] = ['fire', 'ice', 'chain', 'vortex', 'shield'];
-      const pRune = runesList[Math.floor(this.rng() * runesList.length)];
-      this.partnerLastRune = pRune;
-      const px = this.partnerPos.x, py = this.partnerPos.y;
-      r.burst(px, py, 14, 200, RUNE_INFO[pRune].color, 0.45);
-      r.popup(px, py - 20, `СОЮЗНИК: ${RUNE_INFO[pRune].name}`, RUNE_INFO[pRune].color, 14);
+    // --- второй маг (кооператив только в дуэли) -----------------------------
+    if (duel.connected) {
+      this.partnerCastT -= dt;
+      const targetFoe = this.foes.find(f => f.alive && f.y > 60);
+      if (targetFoe) {
+        this.partnerPos.x = damp(this.partnerPos.x, targetFoe.x, 0.06, dt);
+        this.partnerPos.y = damp(this.partnerPos.y, targetFoe.y, 0.06, dt);
+      }
+      if (this.partnerCastT <= 0 && this.foes.length > 0) {
+        this.partnerCastT = 3.6 + this.rng() * 1.4;
+        const runesList: Rune[] = ['fire', 'ice', 'chain', 'vortex', 'shield'];
+        const pRune = runesList[Math.floor(this.rng() * runesList.length)];
+        this.partnerLastRune = pRune;
+        const px = this.partnerPos.x, py = this.partnerPos.y;
+        r.burst(px, py, 14, 200, RUNE_INFO[pRune].color, 0.45);
+        r.popup(px, py - 20, `СОЮЗНИК: ${RUNE_INFO[pRune].name}`, RUNE_INFO[pRune].color, 14);
 
-      // Проверка на синергию / комбо с последней руной игрока!
-      if (this.lastCast && (this.t - this.lastCast.t) < 4.0) {
-        const r1 = this.lastCast.rune, r2 = pRune;
-        let fusionName = '';
-        if ((r1 === 'fire' && r2 === 'ice') || (r1 === 'ice' && r2 === 'fire')) {
-          fusionName = '⚡ КООП: ПАРОВОЙ СВЕРХВЗРЫВ!';
-          r.burst(px, py, 34, 380, '#e8f4ff', 0.8, 450);
-          r.addShake(12);
-          audio.explode();
-          for (const f of this.foes) {
-            if (!f.alive) continue;
-            this.hurt(f, 65, 'steam', true);
-            f.stun = 3.0;
+        // Проверка на синергию / комбо с последней руной игрока!
+        if (this.lastCast && (this.t - this.lastCast.t) < 4.0) {
+          const r1 = this.lastCast.rune, r2 = pRune;
+          let fusionName = '';
+          if ((r1 === 'fire' && r2 === 'ice') || (r1 === 'ice' && r2 === 'fire')) {
+            fusionName = '⚡ КООП: ПАРОВОЙ СВЕРХВЗРЫВ!';
+            r.burst(px, py, 34, 380, '#e8f4ff', 0.8, 450);
+            r.addShake(12);
+            audio.explode();
+            for (const f of this.foes) {
+              if (!f.alive) continue;
+              this.hurt(f, 65, 'steam', true);
+              f.stun = 3.0;
+            }
+          } else if ((r1 === 'vortex' && r2 === 'chain') || (r1 === 'chain' && r2 === 'vortex')) {
+            fusionName = '⚡ КООП: ГРОЗОВОЙ ВИХРЬ!';
+            r.burst(px, py, 30, 350, '#d8c8ff', 0.7);
+            r.addShake(10);
+            audio.bounce(1.8);
+            for (const f of this.foes) {
+              if (!f.alive) continue;
+              this.hurt(f, 55, 'elec', true);
+            }
+          } else {
+            fusionName = '⚡ КООП: РЕЗОНАНС СТИХИЙ!';
+            r.burst(px, py, 20, 240, '#ffd166', 0.5);
+            for (const f of this.foes) {
+              if (!f.alive || Math.hypot(f.x - px, f.y - py) > 160) continue;
+              this.hurt(f, 35, 'fire', true);
+            }
           }
-        } else if ((r1 === 'vortex' && r2 === 'chain') || (r1 === 'chain' && r2 === 'vortex')) {
-          fusionName = '⚡ КООП: ГРОЗОВОЙ ВИХРЬ!';
-          r.burst(px, py, 30, 350, '#d8c8ff', 0.7);
-          r.addShake(10);
-          audio.bounce(1.8);
-          for (const f of this.foes) {
-            if (!f.alive) continue;
-            this.hurt(f, 55, 'elec', true);
-          }
-        } else {
-          fusionName = '⚡ КООП: РЕЗОНАНС СТИХИЙ!';
-          r.burst(px, py, 20, 240, '#ffd166', 0.5);
-          for (const f of this.foes) {
-            if (!f.alive || Math.hypot(f.x - px, f.y - py) > 160) continue;
-            this.hurt(f, 35, 'fire', true);
-          }
+          this.coopFusionT = 2.0;
+          this.coopFusionName = fusionName;
+          this.score += 400;
+          ctx.save.coins += 2;
+          r.popup(ctx.w / 2, ctx.h * 0.4, fusionName, '#ffd166', 22);
         }
-        this.coopFusionT = 2.0;
-        this.coopFusionName = fusionName;
-        this.score += 400;
-        ctx.save.coins += 2;
-        r.popup(ctx.w / 2, ctx.h * 0.4, fusionName, '#ffd166', 22);
       }
     }
     // группы волны выходят по расписанию
@@ -1152,14 +1155,16 @@ export class InkRunes implements Scene {
     if (this.ghostT > 0 && this.ghost.length > 1) this.drawStroke(g, this.ghost, this.ghostColor, this.ghostT / 0.5);
     if (this.stroke.length > 1) this.drawStroke(g, this.stroke, '#8fd6ff', 1);
 
-    // курсор союзного мага (кооператив)
-    const px = this.partnerPos.x, py = this.partnerPos.y;
-    r.glow(px, py, 26, '#c8b6ff', 0.6);
-    r.ring(px, py, 7, '#d8c8ff', 2);
-    r.circle(px, py, 2.5, '#ffffff');
-    r.label('СОЮЗНИК', px, py - 18, 9, '#c8b6ff', 'center', 800);
-    if (this.partnerLastRune) {
-      r.label(RUNE_INFO[this.partnerLastRune].name, px, py - 29, 9, RUNE_INFO[this.partnerLastRune].color, 'center', 800);
+    // курсор союзного мага (только в дуэли)
+    if (duel.connected) {
+      const px = this.partnerPos.x, py = this.partnerPos.y;
+      r.glow(px, py, 26, '#c8b6ff', 0.6);
+      r.ring(px, py, 7, '#d8c8ff', 2);
+      r.circle(px, py, 2.5, '#ffffff');
+      r.label('СОЮЗНИК', px, py - 18, 9, '#c8b6ff', 'center', 800);
+      if (this.partnerLastRune) {
+        r.label(RUNE_INFO[this.partnerLastRune].name, px, py - 29, 9, RUNE_INFO[this.partnerLastRune].color, 'center', 800);
+      }
     }
 
     // курсор пера
@@ -1611,7 +1616,7 @@ export class InkRunes implements Scene {
       g.beginPath(); g.arc(bx, by, 15, -Math.PI / 2, -Math.PI / 2 + TAU * k); g.stroke();
     }
 
-    if (this.coopFusionT > 0 && this.coopFusionName) {
+    if (duel.connected && this.coopFusionT > 0 && this.coopFusionName) {
       r.label(this.coopFusionName, w / 2, boss ? 130 : 110, 16, '#ffd166', 'center', 800);
     }
 

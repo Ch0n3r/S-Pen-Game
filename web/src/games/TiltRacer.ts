@@ -60,7 +60,6 @@ export class TiltRacer implements Scene {
   private nitroT = 0;
   private shieldT = 0;
   private magnetT = 0;
-  private botProgress = 0;
   private static readonly JUMP_SPEED = 230;
   private noise = makeNoise1D(11);
   private rng = makeRng(11);
@@ -589,38 +588,40 @@ export class TiltRacer implements Scene {
       }
     }
 
-    // --- обновления и сбор усилений -------------------------------------------
-    if (this.nitroT > 0) this.nitroT = Math.max(0, this.nitroT - dt);
-    if (this.shieldT > 0) this.shieldT = Math.max(0, this.shieldT - dt);
-    if (this.magnetT > 0) this.magnetT = Math.max(0, this.magnetT - dt);
+    // --- обновления и сбор усилений (только в дуэли) --------------------------
+    if (duel.connected) {
+      if (this.nitroT > 0) this.nitroT = Math.max(0, this.nitroT - dt);
+      if (this.shieldT > 0) this.shieldT = Math.max(0, this.shieldT - dt);
+      if (this.magnetT > 0) this.magnetT = Math.max(0, this.magnetT - dt);
 
-    const pickupRadius = this.magnetT > 0 ? 56 : 30;
-    for (const p of this.powerups) {
-      if (!p.active) {
-        p.respawnT -= dt;
-        if (p.respawnT <= 0) p.active = true;
-        continue;
-      }
-      const pd = Math.hypot(this.x - p.x, this.y - p.y);
-      if (pd < pickupRadius) {
-        p.active = false;
-        p.respawnT = 11;
-        audio.pickup();
-        ctx.input.vibrate(22);
-        if (p.kind === 'nitro') {
-          this.nitroT = 4.8;
-          r.burst(p.x, p.y, 18, 220, '#4ae8ff', 0.6);
-          r.popup(this.x, this.y - 32, '⚡ НИТРО-УСКОРЕНИЕ!', '#4ae8ff', 20);
-        } else if (p.kind === 'shield') {
-          this.shieldT = 6.0;
-          r.burst(p.x, p.y, 18, 220, '#ffcc00', 0.6);
-          r.popup(this.x, this.y - 32, '🛡️ СИЛОВОЙ ТАРАН!', '#ffcc00', 20);
-        } else if (p.kind === 'magnet') {
-          this.magnetT = 7.0;
-          this.score += 250;
-          ctx.save.coins += 2;
-          r.burst(p.x, p.y, 18, 220, '#ff66cc', 0.6);
-          r.popup(this.x, this.y - 32, '🧲 МАГНИТ ОЧКОВ ×2!', '#ff66cc', 20);
+      const pickupRadius = this.magnetT > 0 ? 56 : 30;
+      for (const p of this.powerups) {
+        if (!p.active) {
+          p.respawnT -= dt;
+          if (p.respawnT <= 0) p.active = true;
+          continue;
+        }
+        const pd = Math.hypot(this.x - p.x, this.y - p.y);
+        if (pd < pickupRadius) {
+          p.active = false;
+          p.respawnT = 11;
+          audio.pickup();
+          ctx.input.vibrate(22);
+          if (p.kind === 'nitro') {
+            this.nitroT = 4.8;
+            r.burst(p.x, p.y, 18, 220, '#4ae8ff', 0.6);
+            r.popup(this.x, this.y - 32, '⚡ НИТРО-УСКОРЕНИЕ!', '#4ae8ff', 20);
+          } else if (p.kind === 'shield') {
+            this.shieldT = 6.0;
+            r.burst(p.x, p.y, 18, 220, '#ffcc00', 0.6);
+            r.popup(this.x, this.y - 32, '🛡️ СИЛОВОЙ ТАРАН!', '#ffcc00', 20);
+          } else if (p.kind === 'magnet') {
+            this.magnetT = 7.0;
+            this.score += 250;
+            ctx.save.coins += 2;
+            r.burst(p.x, p.y, 18, 220, '#ff66cc', 0.6);
+            r.popup(this.x, this.y - 32, '🧲 МАГНИТ ОЧКОВ ×2!', '#ff66cc', 20);
+          }
         }
       }
     }
@@ -696,7 +697,7 @@ export class TiltRacer implements Scene {
       }
     }
 
-    // --- второй игрок / соперник ---------------------------------------------
+    // --- второй игрок / соперник (только при активной дуэли) ----------------
     let rivalX = 0, rivalY = 0;
     let hasRival = false;
 
@@ -715,24 +716,7 @@ export class TiltRacer implements Scene {
         hasRival = true;
       }
     } else {
-      // Автономный соперник для одиночной тренировки
-      const nTrack = this.track.length;
-      if (nTrack > 0) {
-        this.botProgress += dt * 265;
-        const botIdx = Math.floor(this.botProgress / 40) % nTrack;
-        const bt = this.track[botIdx];
-        const nextBt = this.track[(botIdx + 1) % nTrack];
-        const botHeading = Math.atan2(nextBt.y - bt.y, nextBt.x - bt.x);
-        const sideOff = Math.sin(this.t * 0.9) * (bt.width * 0.35);
-        const bx = bt.x + bt.nx * sideOff;
-        const by = bt.y + bt.ny * sideOff;
-        if (!this.ghost) this.ghost = { x: bx, y: by, a: botHeading };
-        this.ghost.x = damp(this.ghost.x, bx, 0.12, dt);
-        this.ghost.y = damp(this.ghost.y, by, 0.12, dt);
-        this.ghost.a += angleDiff(this.ghost.a, botHeading) * (1 - Math.pow(2, -dt / 0.1));
-        rivalX = this.ghost.x; rivalY = this.ghost.y;
-        hasRival = true;
-      }
+      this.ghost = null;
     }
 
     // Коллизия со вторым игроком / соперником
@@ -1005,30 +989,32 @@ export class TiltRacer implements Scene {
       r.circle(cone.x, cone.y, 3.5, '#ff7a2a');
     }
 
-    // улучшения на дороге
-    for (const p of this.powerups) {
-      if (!p.active) continue;
-      if (Math.abs(p.x - r.camX) > R || Math.abs(p.y - r.camY) > R) continue;
-      const bob = Math.sin(this.t * 4 + p.x * 0.1) * 3.5;
-      const py = p.y + bob;
-      const col = p.kind === 'nitro' ? '#4ae8ff' : p.kind === 'shield' ? '#ffcc00' : '#ff66cc';
-      r.glow(p.x, py, 28, col, 0.55);
-      r.circle(p.x, py, 14, 'rgba(15,22,35,0.88)');
-      r.ring(p.x, py, 14, col, 2.2);
-      r.text(p.kind === 'nitro' ? '⚡' : p.kind === 'shield' ? '🛡' : '🧲', p.x, py + 1, 13, col, 'center', 800);
+    // улучшения на дороге (только в дуэли)
+    if (duel.connected) {
+      for (const p of this.powerups) {
+        if (!p.active) continue;
+        if (Math.abs(p.x - r.camX) > R || Math.abs(p.y - r.camY) > R) continue;
+        const bob = Math.sin(this.t * 4 + p.x * 0.1) * 3.5;
+        const py = p.y + bob;
+        const col = p.kind === 'nitro' ? '#4ae8ff' : p.kind === 'shield' ? '#ffcc00' : '#ff66cc';
+        r.glow(p.x, py, 28, col, 0.55);
+        r.circle(p.x, py, 14, 'rgba(15,22,35,0.88)');
+        r.ring(p.x, py, 14, col, 2.2);
+        r.text(p.kind === 'nitro' ? '⚡' : p.kind === 'shield' ? '🛡' : '🧲', p.x, py + 1, 13, col, 'center', 800);
+      }
     }
 
     r.drawParticles();
 
-    // соперник (второй игрок или бот)
-    if (this.ghost) {
+    // соперник (только в дуэли)
+    if (duel.connected && this.ghost) {
       const gh = this.ghost;
       g.save(); g.translate(gh.x, gh.y); g.rotate(gh.a); g.scale(1.35, 1.35);
       r.roundRect(-17, -9, 38, 24, 6, 'rgba(0,0,0,0.32)');
       g.fillStyle = '#101116';
       g.fillRect(-15, -13.5, 9, 5); g.fillRect(-15, 8.5, 9, 5);
       g.fillRect(7, -13.5, 9, 5); g.fillRect(7, 8.5, 9, 5);
-      const rivalCol = duel.connected ? '#00e5ff' : '#ff9f30';
+      const rivalCol = '#00e5ff';
       r.roundRect(-19, -10.5, 38, 21, 6, rivalCol);
       g.fillStyle = 'rgba(255,255,255,0.85)';
       g.fillRect(-19, -1.5, 38, 3);

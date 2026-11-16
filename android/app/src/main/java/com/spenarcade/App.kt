@@ -3,16 +3,20 @@ package com.spenarcade
 import android.app.Application
 import android.util.Log
 import com.google.android.gms.games.PlayGamesSdk
+import com.my.target.common.MyTargetManager
 
 /**
- * Play Games SDK требует инициализации в Application.onCreate.
- *
- * Пока в res/values/games-ids.xml стоит заглушка "0" (проект в Play Console
- * ещё не создан), SDK не трогаем вовсе: приложение работает как раньше.
+ * Play Games SDK и myTarget SDK требуют инициализации в Application.onCreate.
  */
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
+        try {
+            MyTargetManager.initSdk(this)
+            MyTargetManager.setDebugMode(BuildConfig.DEBUG)
+        } catch (e: Throwable) {
+            Log.w("App", "myTarget init: ${e.message}")
+        }
         if (playGamesConfigured(this)) {
             try {
                 PlayGamesSdk.initialize(this)

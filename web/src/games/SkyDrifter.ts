@@ -348,7 +348,7 @@ export class SkyDrifter implements Scene {
     this.comboTimer -= dt;
     if (this.comboTimer <= 0 && this.combo > 1) this.combo = 1;
 
-    // --- второй пилот / соперник в каньоне ------------------------------------
+    // --- второй пилот / соперник в каньоне (только в дуэли) -------------------
     if (duel.connected) {
       duel.reportPos(this.px, this.py, this.heading, { score: this.score });
       const o = duel.opp;
@@ -356,58 +356,52 @@ export class SkyDrifter implements Scene {
         this.rival.x = damp(this.rival.x, o.x, 0.1, dt);
         this.rival.y = damp(this.rival.y, o.y, 0.1, dt);
         this.rival.heading = Number(o.a) || 0;
-      }
-    } else {
-      // ИИ-соперник для одиночной гонки
-      const botSp = SkyDrifter.BASE_SPEED + 15 + Math.sin(this.t * 0.4) * 55;
-      this.rival.x += botSp * dt;
-      const rMid = this.mid(this.rival.x);
-      const targetRy = rMid + Math.sin(this.t * 1.8) * 32;
-      this.rival.y = damp(this.rival.y, targetRy, 0.14, dt);
-      this.rival.heading = damp(this.rival.heading, clamp((targetRy - this.rival.y) * 0.02, -0.6, 0.6), 0.1, dt);
-    }
 
-    // Физическая коллизия самолётов (толчок крыльями)
-    const cdx = this.px - this.rival.x;
-    const cdy = this.py - this.rival.y;
-    const cdist = Math.hypot(cdx, cdy);
-    const colRadius = 28;
-    if (cdist < colRadius && cdist > 0.001) {
-      const nx = cdx / cdist;
-      const ny = cdy / cdist;
-      const pen = colRadius - cdist;
-      this.px += nx * pen * 0.6;
-      this.py += ny * pen * 0.6;
-      this.vy += ny * 140;
-      this.speed = clamp(this.speed + nx * 40, SkyDrifter.MIN_SPEED, SkyDrifter.BOOST_SPEED);
-      audio.hit();
-      ctx.input.vibrate(28);
-      r.addShake(5);
-      r.burst((this.px + this.rival.x) / 2, (this.py + this.rival.y) / 2, 14, 220, '#aee4ff', 0.4);
-      r.popup(this.px, this.py - 24, 'ТОЛЧОК КРЫЛОМ!', '#aee4ff', 14);
-    }
+        // Физическая коллизия самолётов (толчок крыльями)
+        const cdx = this.px - this.rival.x;
+        const cdy = this.py - this.rival.y;
+        const cdist = Math.hypot(cdx, cdy);
+        const colRadius = 28;
+        if (cdist < colRadius && cdist > 0.001) {
+          const nx = cdx / cdist;
+          const ny = cdy / cdist;
+          const pen = colRadius - cdist;
+          this.px += nx * pen * 0.6;
+          this.py += ny * pen * 0.6;
+          this.vy += ny * 140;
+          this.speed = clamp(this.speed + nx * 40, SkyDrifter.MIN_SPEED, SkyDrifter.BOOST_SPEED);
+          audio.hit();
+          ctx.input.vibrate(28);
+          r.addShake(5);
+          r.burst((this.px + this.rival.x) / 2, (this.py + this.rival.y) / 2, 14, 220, '#aee4ff', 0.4);
+          r.popup(this.px, this.py - 24, 'ТОЛЧОК КРЫЛОМ!', '#aee4ff', 14);
+        }
 
-    // Спутная струя (драфтинг за хвостом соперника)
-    const inWakeX = this.rival.x - 220 < this.px && this.px < this.rival.x - 22;
-    const inWakeY = Math.abs(this.py - this.rival.y) < 34;
-    if (inWakeX && inWakeY) {
-      this.drafting = true;
-      this.speed = Math.min(this.speed + 220 * dt, SkyDrifter.BOOST_SPEED + 60);
-      this.score += 45 * dt;
-      this.draftTimer += dt;
-      if (this.rng() < 0.35) {
-        r.spawn(this.px, this.py, -180, (this.rng() - 0.5) * 40, 0.3, 3, '#7dffb0');
-      }
-      if (this.draftTimer > 1.4) {
-        this.draftTimer = 0;
-        r.popup(this.px, this.py - 24, '⚡ ДРАФТИНГ +СКОРОСТЬ!', '#7dffb0', 16);
-        audio.pickup();
+        // Спутная струя (драфтинг за хвостом соперника)
+        const inWakeX = this.rival.x - 220 < this.px && this.px < this.rival.x - 22;
+        const inWakeY = Math.abs(this.py - this.rival.y) < 34;
+        if (inWakeX && inWakeY) {
+          this.drafting = true;
+          this.speed = Math.min(this.speed + 220 * dt, SkyDrifter.BOOST_SPEED + 60);
+          this.score += 45 * dt;
+          this.draftTimer += dt;
+          if (this.rng() < 0.35) {
+            r.spawn(this.px, this.py, -180, (this.rng() - 0.5) * 40, 0.3, 3, '#7dffb0');
+          }
+          if (this.draftTimer > 1.4) {
+            this.draftTimer = 0;
+            r.popup(this.px, this.py - 24, '⚡ ДРАФТИНГ +СКОРОСТЬ!', '#7dffb0', 16);
+            audio.pickup();
+          }
+        } else {
+          this.drafting = false;
+        }
+
+        this.rivalAheadDist = (this.rival.x - this.px) / 10;
       }
     } else {
       this.drafting = false;
     }
-
-    this.rivalAheadDist = (this.rival.x - this.px) / 10;
     this.score += this.speed * dt * 0.08;
 
     // камера ведёт с опережением по курсу — игрок видит, куда летит
@@ -767,8 +761,8 @@ export class SkyDrifter implements Scene {
       }
     }
 
-    // соперник (второй игрок или бот)
-    {
+    // соперник (только в дуэли)
+    if (duel.connected) {
       const rx = this.rival.x, ry = this.rival.y;
       if (this.drafting) {
         g.strokeStyle = 'rgba(125,255,176,0.5)';
@@ -819,11 +813,13 @@ export class SkyDrifter implements Scene {
     r.label(`${Math.floor(this.score)}`, 18, 30, 28, '#ffffff', 'left', 800);
     r.label(`${(this.distance / 1000).toFixed(2)} км`, 18, 56, 13, '#a9bde8');
 
-    // индикатор дуэли / дистанции соперника
-    const leading = this.px >= this.rival.x;
-    const gapMeters = Math.abs(this.rivalAheadDist).toFixed(0);
-    const duelText = leading ? `🥇 1-Е МЕСТО (+${gapMeters}м)` : `🥈 2-Е МЕСТО (−${gapMeters}м)`;
-    r.label(duelText, ctx.w / 2, 30, 13, leading ? '#7dffb0' : '#ffd166', 'center', 800);
+    // индикатор дуэли / дистанции соперника (только в дуэли)
+    if (duel.connected) {
+      const leading = this.px >= this.rival.x;
+      const gapMeters = Math.abs(this.rivalAheadDist).toFixed(0);
+      const duelText = leading ? `🥇 1-Е МЕСТО (+${gapMeters}м)` : `🥈 2-Е МЕСТО (−${gapMeters}м)`;
+      r.label(duelText, ctx.w / 2, 30, 13, leading ? '#7dffb0' : '#ffd166', 'center', 800);
+    }
     if (this.combo > 1) {
       r.juice(`×${this.combo}`, 34, 78, 15, '#ffd166', clamp(this.combo / 10, 0, 1));
       r.bar(18, 90, 80, 4, this.comboTimer / 4, '#ffd166');
