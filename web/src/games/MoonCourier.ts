@@ -1,3 +1,4 @@
+import { duel } from '../core/Duel';
 import { Scene, SceneContext, owns } from '../core/Engine';
 import { drawGesture } from '../core/Gestures';
 import { Shell } from '../core/Shell';
@@ -90,7 +91,8 @@ export class MoonCourier implements Scene {
   /** Заданный крен [-1;1] — рычаг, который двигают пером. */
   private lever = 0;
   private fuel = 100;
-  private thrusting = false;
+  private thrustL = false;
+  private thrustR = false;
   private landed = true;
   private homePad = 0;
   private target = 1;
@@ -198,7 +200,7 @@ export class MoonCourier implements Scene {
     this.y = this.py = p.y - this.foot;
     this.vx = 0; this.vy = 0; this.angle = 0; this.angVel = 0; this.lever = 0;
     this.landed = true;
-    this.thrusting = false;
+    this.thrustL = false; this.thrustR = false;
   }
 
   private ground(x: number) {
@@ -270,8 +272,28 @@ export class MoonCourier implements Scene {
 
     const ship = this.ship, world = this.world;
     this.px = this.x; this.py = this.y;
-    const wantThrust = pen.button && this.fuel > 0;
-    this.thrusting = wantThrust;
+
+    // Сдвоенное управление (кооператив):
+    // Игрок 1 (стилус) = Левый двигатель (тяга + правый крен)
+    // Игрок 2 (дуэль / напарник) = Правый двигатель (тяга + левый крен)
+    const wantThrustL = pen.button && this.fuel > 0;
+    let wantThrustR = false;
+    if (duel.connected && duel.opp) {
+      wantThrustR = !!duel.opp.thrustR && this.fuel > 0;
+    } else {
+      // ИИ-напарник помогает балансировать и лететь
+      if (wantThrustL) {
+        if (this.angle < 0.28) wantThrustR = true;
+      } else if (this.angle > 0.08) {
+        wantThrustR = true;
+      }
+    }
+    this.thrustL = wantThrustL;
+    this.thrustR = wantThrustR;
+    const wantThrust = (wantThrustL || wantThrustR) && this.fuel > 0;
+    if (duel.connected) {
+      duel.reportPos(this.x, this.y, this.angle, { thrustR: wantThrustL });
+    }
 
     // --- ветер и буря ------------------------------------------------------------
     if (world.wind > 0) {
@@ -304,7 +326,18 @@ export class MoonCourier implements Scene {
       const targetVel = hasRcs ? clamp((want - this.angle) * 3.2, -ship.turn, ship.turn) : 0;
       const prevVel = this.angVel;
       this.angVel = damp(this.angVel, targetVel, ship.lag, dt);
+
+      // Сдвоенное управление (Twin Fuselage Physics):
+      // Левый двигатель толкает слева -> крен вправо (+к угловой скорости)
+      // Правый двигатель толкает справа -> крен влево (-к угловой скорости)
+      const engineTorque = 2.4;
+      if (this.thrustL && !this.thrustR) {
+        this.angVel += engineTorque * dt;
+      } else if (this.thrustR && !this.thrustL) {
+        this.angVel -= engineTorque * dt;
+      }
       this.angle += this.angVel * dt;
+
       // Маневровые работают, когда меняют вращение, — за это и платим топливом.
       const push = Math.abs(this.angVel - prevVel) / dt;
       if (push > 0.25 && hasRcs) {
@@ -322,18 +355,41 @@ export class MoonCourier implements Scene {
 
       this.vy += this.gravity() * dt;
       this.vx += this.wind * 0.55 * dt;
-      if (wantThrust) {
-        this.vx += Math.sin(this.angle) * ship.thrust * dt;
-        this.vy -= Math.cos(this.angle) * ship.thrust * dt;
-        this.fuel = Math.max(0, this.fuel - ship.burn * (owns(ctx.save, 'lander_tank') ? 0.75 : 1) * dt);
+
+      // Линейная тяга двигателей
+      let thrustMult = 0;
+      if (this.thrustL && this.thrustR) thrustMult = 1.0;
+      else if (this.thrustL || this.thrustR) thrustMult = 0.55;
+
+      if (thrustMult > 0) {
+        this.vx += Math.sin(this.angle) * ship.thrust * thrustMult * dt;
+        this.vy -= Math.cos(this.angle) * ship.thrust * thrustMult * dt;
+        this.fuel = Math.max(0, this.fuel - ship.burn * thrustMult * (owns(ctx.save, 'lander_tank') ? 0.75 : 1) * dt);
         this.thrustSnd -= dt;
         if (this.thrustSnd <= 0) { this.thrustSnd = 0.07; audio.thrust(); }
-        const ex = this.x - Math.sin(this.angle) * 14 * ship.scale, ey = this.y + Math.cos(this.angle) * 14 * ship.scale;
-        for (let i = 0; i < 2; i++) {
-          r.spawn(ex, ey,
-            -Math.sin(this.angle) * 200 + (this.rng() - 0.5) * 70 + this.vx,
-            Math.cos(this.angle) * 200 + (this.rng() - 0.5) * 70 + this.vy,
-            0.35, 4 * ship.scale, this.rng() < 0.5 ? '#ffb347' : '#ffe9a8', { drag: 2 });
+
+        const ca = Math.cos(this.angle), sa = Math.sin(this.angle);
+        // Выхлоп левого двигателя (под левым корпусом, x = -10, y = 14)
+        if (this.thrustL) {
+          const lx = this.x - sa * 14 * ship.scale - ca * 10 * ship.scale;
+          const ly = this.y + ca * 14 * ship.scale - sa * 10 * ship.scale;
+          for (let i = 0; i < 2; i++) {
+            r.spawn(lx, ly,
+              -sa * 190 + (this.rng() - 0.5) * 50 + this.vx,
+              ca * 190 + (this.rng() - 0.5) * 50 + this.vy,
+              0.35, 3.5 * ship.scale, this.rng() < 0.5 ? '#00e5ff' : '#ffe9a8', { drag: 2 });
+          }
+        }
+        // Выхлоп правого двигателя (под правым корпусом, x = +10, y = 14)
+        if (this.thrustR) {
+          const rx = this.x - sa * 14 * ship.scale + ca * 10 * ship.scale;
+          const ry = this.y + ca * 14 * ship.scale + sa * 10 * ship.scale;
+          for (let i = 0; i < 2; i++) {
+            r.spawn(rx, ry,
+              -sa * 190 + (this.rng() - 0.5) * 50 + this.vx,
+              ca * 190 + (this.rng() - 0.5) * 50 + this.vy,
+              0.35, 3.5 * ship.scale, this.rng() < 0.5 ? '#ffb347' : '#ffd54f', { drag: 2 });
+          }
         }
         if (this.fuel <= 0) { this.say('ТОПЛИВО КОНЧИЛОСЬ', '#ff8080'); audio.fail(); }
       }
@@ -544,7 +600,7 @@ export class MoonCourier implements Scene {
 
     r.drawParticles();
 
-    // ---- корабль -------------------------------------------------------------
+    // ---- корабль (СДВОЕННЫЙ КАТАМАРАН / ДУЭТ-КОРАБЛЬ) -------------------------
     if (this.dead <= 0 && !this.over) {
       const ix = lerp(this.px, this.x, alpha), iy = lerp(this.py, this.y, alpha);
       g.save();
@@ -556,47 +612,75 @@ export class MoonCourier implements Scene {
       g.scale(big, big);
       g.translate(0, -MoonCourier.FOOT);
       const top = -11 - (ship.tall - 1) * 18;   // верх корпуса: дальние ракеты длиннее
-      if (this.thrusting) {
-        const fl = 16 + Math.sin(this.t * 50) * 5;
-        r.glow(0, 16, 30, '#ffb347', 0.8);
-        g.fillStyle = '#ffb347';
-        g.beginPath(); g.moveTo(-5, 9); g.lineTo(0, 9 + fl); g.lineTo(5, 9); g.fill();
-        g.fillStyle = '#fff3c4';
-        g.beginPath(); g.moveTo(-2.5, 9); g.lineTo(0, 9 + fl * 0.55); g.lineTo(2.5, 9); g.fill();
-      }
-      // опоры
+
+      // Центральная соединительная ферма / мостик между гондолами
+      g.fillStyle = '#4a5578';
+      g.fillRect(-10, top + 8, 20, 5);
+      g.fillRect(-8, 0, 16, 4);
+      // Диагональные раскосы фермы
+      g.strokeStyle = '#6b7a9e';
+      g.lineWidth = 1.5;
+      g.beginPath();
+      g.moveTo(-9, top + 10); g.lineTo(9, 2);
+      g.moveTo(9, top + 10); g.lineTo(-9, 2);
+      g.stroke();
+
+      // Опоры посадки (левая и правая)
       g.strokeStyle = '#c9d6ff';
       g.lineWidth = 2;
       g.beginPath();
-      g.moveTo(-7, 5); g.lineTo(-13, 13); g.moveTo(-16, 13); g.lineTo(-10, 13);
-      g.moveTo(7, 5); g.lineTo(13, 13); g.moveTo(16, 13); g.lineTo(10, 13);
+      // Левая нога
+      g.moveTo(-10, 5); g.lineTo(-16, 13); g.moveTo(-19, 13); g.lineTo(-13, 13);
+      // Правая нога
+      g.moveTo(10, 5); g.lineTo(16, 13); g.moveTo(13, 13); g.lineTo(19, 13);
       g.stroke();
-      // сопло
-      g.fillStyle = '#6b7396';
-      g.beginPath(); g.moveTo(-4, 6); g.lineTo(-6, 11); g.lineTo(6, 11); g.lineTo(4, 6); g.fill();
-      // боковые баки у ракет побольше
-      if (ship.tall >= 2) {
-        const th = Math.min(-top - 6, 30);
-        r.roundRect(-14.5, 6 - th, 5, th, 2.5, '#9fb0d8');
-        r.roundRect(9.5, 6 - th, 5, th, 2.5, '#9fb0d8');
+
+      // Пламя левого двигателя (P1)
+      if (this.thrustL) {
+        const fl = 14 + Math.sin(this.t * 50) * 5;
+        r.glow(-10, 15, 24, '#00e5ff', 0.8);
+        g.fillStyle = '#00e5ff';
+        g.beginPath(); g.moveTo(-14, 9); g.lineTo(-10, 9 + fl); g.lineTo(-6, 9); g.fill();
+        g.fillStyle = '#e0f7fa';
+        g.beginPath(); g.moveTo(-12, 9); g.lineTo(-10, 9 + fl * 0.55); g.lineTo(-8, 9); g.fill();
       }
-      // корпус и обтекатель
-      r.roundRect(-10, top, 20, 7 - top, 6, ship.hull);
-      if (ship.tall > 1) {
-        g.fillStyle = ship.hull;
-        g.beginPath(); g.moveTo(-9, top + 4); g.quadraticCurveTo(0, top - 16, 9, top + 4); g.fill();
-        // пояса на длинном корпусе
-        g.fillStyle = 'rgba(40,50,90,0.35)';
-        for (let yb = -8; yb > top + 8; yb -= 18) g.fillRect(-10, yb, 20, 2);
+      // Пламя правого двигателя (P2)
+      if (this.thrustR) {
+        const fl = 14 + Math.sin(this.t * 50 + 2) * 5;
+        r.glow(10, 15, 24, '#ffb347', 0.8);
+        g.fillStyle = '#ffb347';
+        g.beginPath(); g.moveTo(6, 9); g.lineTo(10, 9 + fl); g.lineTo(14, 9); g.fill();
+        g.fillStyle = '#fff3c4';
+        g.beginPath(); g.moveTo(8, 9); g.lineTo(10, 9 + fl * 0.55); g.lineTo(12, 9); g.fill();
       }
-      r.roundRect(-10, 1, 20, 6, 3, 'rgba(60,70,110,0.35)');
-      r.circle(0, top + 9, 4.5, '#1b2a55');
-      r.circle(-1.2, top + 7.8, 1.5, '#7fb6ff');
-      // сопла маневровых — точки у «плеч»
-      r.circle(-10, top + 3, 1.3, '#56607f'); r.circle(10, top + 3, 1.3, '#56607f');
-      // посылка: на крыше у скаута, на борту у ракет
-      if (ship.tall > 1) r.roundRect(-3.5, -6, 7, 6, 1.5, '#ffb347');
-      else r.roundRect(-4, top - 5, 8, 6, 1.5, '#ffb347');
+
+      // Сопла двигателей
+      g.fillStyle = '#555e7d';
+      g.beginPath(); g.moveTo(-13, 6); g.lineTo(-15, 11); g.lineTo(-5, 11); g.lineTo(-7, 6); g.fill();
+      g.beginPath(); g.moveTo(7, 6); g.lineTo(5, 11); g.lineTo(15, 11); g.lineTo(13, 6); g.fill();
+
+      // Левый корпус (гондола P1)
+      r.roundRect(-15, top, 10, 7 - top, 4, ship.hull);
+      // Правый корпус (гондола P2)
+      r.roundRect(5, top, 10, 7 - top, 4, ship.hull);
+
+      // Обтекатели носовые
+      g.fillStyle = ship.hull;
+      g.beginPath(); g.moveTo(-15, top + 3); g.quadraticCurveTo(-10, top - 10, -5, top + 3); g.fill();
+      g.beginPath(); g.moveTo(5, top + 3); g.quadraticCurveTo(10, top - 10, 15, top + 3); g.fill();
+
+      // Иллюминаторы капсул:
+      // P1 (левый) - Cyan
+      r.circle(-10, top + 8, 3.2, '#00e5ff');
+      r.circle(-11, top + 7, 1.2, '#ffffff');
+      // P2 (правый) - Amber/Gold
+      r.circle(10, top + 8, 3.2, '#ffb347');
+      r.circle(9, top + 7, 1.2, '#ffffff');
+
+      // Посылка в центре между корпусами
+      r.roundRect(-5, -4, 10, 8, 2, '#ffcc00');
+      r.roundRect(-4, -3, 8, 2, 1, '#ff9900');
+
       g.restore();
     }
 
@@ -664,19 +748,29 @@ export class MoonCourier implements Scene {
     for (let i = 0; i < this.lives; i++) r.roundRect(18 + i * 15, 76, 10, 10, 3, '#e6ecff');
 
     // топливо и приборы
-    const bx = w / 2 - 80;
-    r.panel(bx - 10, 10, 180, 50, 10, 0.5);
-    r.bar(bx, 17, 160, 8, this.fuel / 100, this.fuel < 20 ? '#ff6b6b' : '#ffb347');
+    const bx = w / 2 - 90;
+    r.panel(bx - 10, 10, 200, 50, 10, 0.5);
+    r.bar(bx, 17, 180, 8, this.fuel / 100, this.fuel < 20 ? '#ff6b6b' : '#ffb347');
     const okV = Math.abs(this.vy) < this.safeVy(ctx), okH = Math.abs(this.vx) < this.safeVx(ctx);
     const okA = Math.abs(this.angle) < MoonCourier.SAFE_ANGLE;
     const good = '#7dffb0', bad = '#ff8080';
-    r.text(`↓ ${Math.abs(this.vy).toFixed(0)}`, bx, 44, 12.5, okV ? good : bad, 'left', 700);
-    r.text(`↔ ${Math.abs(this.vx).toFixed(0)}`, bx + 58, 44, 12.5, okH ? good : bad, 'left', 700);
-    r.text(`∠ ${Math.abs(this.angle * 57.3).toFixed(0)}°`, bx + 116, 44, 12.5, okA ? good : bad, 'left', 700);
+    r.text(`↓ ${Math.abs(this.vy).toFixed(0)}`, bx + 10, 44, 12.5, okV ? good : bad, 'left', 700);
+    r.text(`↔ ${Math.abs(this.vx).toFixed(0)}`, bx + 75, 44, 12.5, okH ? good : bad, 'left', 700);
+    r.text(`∠ ${Math.abs(this.angle * 57.3).toFixed(0)}°`, bx + 135, 44, 12.5, okA ? good : bad, 'left', 700);
+
+    // Сдвоенные двигатели (Кооператив: P1 левый / P2 правый)
+    const ey = 66;
+    r.roundRect(bx - 10, ey, 95, 17, 4, this.thrustL ? 'rgba(0,229,255,0.22)' : 'rgba(255,255,255,0.06)');
+    r.circle(bx - 2, ey + 8.5, 3.5, this.thrustL ? '#00e5ff' : '#556677');
+    r.text('P1 ЛЕВЫЙ', bx + 6, ey + 12, 9, this.thrustL ? '#00e5ff' : '#8899aa', 'left', 700);
+
+    r.roundRect(bx + 95, ey, 95, 17, 4, this.thrustR ? 'rgba(255,179,71,0.22)' : 'rgba(255,255,255,0.06)');
+    r.circle(bx + 103, ey + 8.5, 3.5, this.thrustR ? '#ffb347' : '#556677');
+    r.text(duel.connected ? 'P2 ПРАВЫЙ' : 'ИИ ПРАВЫЙ', bx + 111, ey + 12, 9, this.thrustR ? '#ffb347' : '#8899aa', 'left', 700);
 
     // рычаг крена: где он стоит и где сейчас корпус
     {
-      const gx = w / 2 - 60, gy = 68, gw = 120;
+      const gx = w / 2 - 60, gy = 89, gw = 120;
       r.roundRect(gx, gy, gw, 5, 2.5, 'rgba(255,255,255,0.16)');
       r.roundRect(gx + gw / 2 - 0.5, gy - 2, 1, 9, 0, 'rgba(255,255,255,0.4)');
       r.roundRect(gx + gw / 2 - 2 + (this.angle / MoonCourier.MAX_ANGLE) * (gw / 2 - 2), gy - 1, 4, 7, 2, 'rgba(255,255,255,0.55)');

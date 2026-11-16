@@ -23,6 +23,7 @@ interface TrackPreset {
 interface Cone { x: number; y: number; hit: boolean; }
 /** Сооружения на трассе: мост, разводной мост-трамплин, ж/д переезд. */
 interface Feat { kind: 'bridge' | 'jump' | 'cross'; i: number; len: number; }
+interface RacerPowerup { x: number; y: number; kind: 'nitro' | 'shield' | 'magnet'; active: boolean; respawnT: number; }
 interface Decor { x: number; y: number; a: number; kind: number; s: number; }
 interface Gate { i: number; x: number; y: number; nx: number; ny: number; w: number; }
 
@@ -55,6 +56,11 @@ export class TiltRacer implements Scene {
   private airT = 0;
   private narrow = false;
   private ghost: { x: number; y: number; a: number } | null = null;
+  private powerups: RacerPowerup[] = [];
+  private nitroT = 0;
+  private shieldT = 0;
+  private magnetT = 0;
+  private botProgress = 0;
   private static readonly JUMP_SPEED = 230;
   private noise = makeNoise1D(11);
   private rng = makeRng(11);
@@ -328,6 +334,22 @@ export class TiltRacer implements Scene {
       const t = this.track[i % n];
       this.gates.push({ i, x: t.x, y: t.y, nx: t.nx, ny: t.ny, w: t.width });
     }
+
+    // Улучшения на дороге (Нитро, Силовой таран, Магнит очков)
+    this.powerups = [];
+    const kinds: ('nitro' | 'shield' | 'magnet')[] = ['nitro', 'shield', 'magnet'];
+    for (let i = Math.floor(TiltRacer.GATE_STEP * 0.5); i < n; i += Math.floor(TiltRacer.GATE_STEP * 1.4)) {
+      const t = this.track[i % n];
+      const kind = kinds[Math.floor(i / 28) % kinds.length];
+      const off = (i % 2 === 0 ? 0.32 : -0.32) * t.width;
+      this.powerups.push({
+        x: t.x + t.nx * off,
+        y: t.y + t.ny * off,
+        kind,
+        active: true,
+        respawnT: 0,
+      });
+    }
   }
 
   /** Знаковое расстояние в сегментах от точки b до точки a по кругу. */
@@ -426,9 +448,14 @@ export class TiltRacer implements Scene {
     const cs = Math.cos(this.heading), sn = Math.sin(this.heading);
     const turbo = owns(ctx.save, 'race_turbo') ? 1.15 : 1;
     const tires = owns(ctx.save, 'race_tires');
+    const nitroBoost = this.nitroT > 0 ? 1.55 : 1;
     if (!inAir) {
-      this.vx += cs * throttle * TiltRacer.ENGINE * turbo * dt;
-      this.vy += sn * throttle * TiltRacer.ENGINE * turbo * dt;
+      this.vx += cs * throttle * TiltRacer.ENGINE * turbo * nitroBoost * dt;
+      this.vy += sn * throttle * TiltRacer.ENGINE * turbo * nitroBoost * dt;
+      if (this.nitroT > 0) {
+        this.vx += cs * 140 * dt;
+        this.vy += sn * 140 * dt;
+      }
     }
 
     this.braking = false;
@@ -452,7 +479,8 @@ export class TiltRacer implements Scene {
     // Потолок скорости, отдельный для переднего и заднего хода.
     {
       const sp = Math.hypot(this.vx, this.vy);
-      const cap = fwdSpeed < -1 ? TiltRacer.MAX_REVERSE : TiltRacer.MAX_SPEED * (turbo > 1 ? 1.12 : 1);
+      let cap = fwdSpeed < -1 ? TiltRacer.MAX_REVERSE : TiltRacer.MAX_SPEED * (turbo > 1 ? 1.12 : 1);
+      if (this.nitroT > 0) cap *= 1.4;
       if (sp > cap) { this.vx = this.vx / sp * cap; this.vy = this.vy / sp * cap; }
     }
 
@@ -549,7 +577,7 @@ export class TiltRacer implements Scene {
         this.driftBank = 0;
       }
     }
-    if (this.offTrack) {
+    if (this.offTrack && this.shieldT <= 0) {
       // Съезд на обочину — резкая потеря скорости, а не мгновенный конец.
       const over = clamp((dist - t.width) / 100, 0.15, 1);
       const k = Math.exp(-(tires ? 1.5 : 2.6) * over * dt);
@@ -558,6 +586,42 @@ export class TiltRacer implements Scene {
       if (speed > 120 && Math.random() < 0.5) {
         r.spawn(this.x - cs * 14, this.y - sn * 14, (Math.random() - 0.5) * 120, (Math.random() - 0.5) * 120,
           0.5, 3.5, '#7a6a48', { additive: false });
+      }
+    }
+
+    // --- обновления и сбор усилений -------------------------------------------
+    if (this.nitroT > 0) this.nitroT = Math.max(0, this.nitroT - dt);
+    if (this.shieldT > 0) this.shieldT = Math.max(0, this.shieldT - dt);
+    if (this.magnetT > 0) this.magnetT = Math.max(0, this.magnetT - dt);
+
+    const pickupRadius = this.magnetT > 0 ? 56 : 30;
+    for (const p of this.powerups) {
+      if (!p.active) {
+        p.respawnT -= dt;
+        if (p.respawnT <= 0) p.active = true;
+        continue;
+      }
+      const pd = Math.hypot(this.x - p.x, this.y - p.y);
+      if (pd < pickupRadius) {
+        p.active = false;
+        p.respawnT = 11;
+        audio.pickup();
+        ctx.input.vibrate(22);
+        if (p.kind === 'nitro') {
+          this.nitroT = 4.8;
+          r.burst(p.x, p.y, 18, 220, '#4ae8ff', 0.6);
+          r.popup(this.x, this.y - 32, '⚡ НИТРО-УСКОРЕНИЕ!', '#4ae8ff', 20);
+        } else if (p.kind === 'shield') {
+          this.shieldT = 6.0;
+          r.burst(p.x, p.y, 18, 220, '#ffcc00', 0.6);
+          r.popup(this.x, this.y - 32, '🛡️ СИЛОВОЙ ТАРАН!', '#ffcc00', 20);
+        } else if (p.kind === 'magnet') {
+          this.magnetT = 7.0;
+          this.score += 250;
+          ctx.save.coins += 2;
+          r.burst(p.x, p.y, 18, 220, '#ff66cc', 0.6);
+          r.popup(this.x, this.y - 32, '🧲 МАГНИТ ОЧКОВ ×2!', '#ff66cc', 20);
+        }
       }
     }
 
@@ -632,15 +696,80 @@ export class TiltRacer implements Scene {
       }
     }
 
-    // --- соперник-призрак -----------------------------------------------------
+    // --- второй игрок / соперник ---------------------------------------------
+    let rivalX = 0, rivalY = 0;
+    let hasRival = false;
+
     if (duel.connected) {
-      duel.reportPos(this.x, this.y, this.heading);
+      duel.reportPos(this.x, this.y, this.heading, {
+        nitro: this.nitroT > 0,
+        shield: this.shieldT > 0,
+      });
       const o = duel.opp;
       if (o) {
         if (!this.ghost) this.ghost = { x: o.x, y: o.y, a: o.a };
         this.ghost.x = damp(this.ghost.x, o.x, 0.08, dt);
         this.ghost.y = damp(this.ghost.y, o.y, 0.08, dt);
         this.ghost.a += angleDiff(this.ghost.a, o.a) * (1 - Math.pow(2, -dt / 0.08));
+        rivalX = this.ghost.x; rivalY = this.ghost.y;
+        hasRival = true;
+      }
+    } else {
+      // Автономный соперник для одиночной тренировки
+      const nTrack = this.track.length;
+      if (nTrack > 0) {
+        this.botProgress += dt * 265;
+        const botIdx = Math.floor(this.botProgress / 40) % nTrack;
+        const bt = this.track[botIdx];
+        const nextBt = this.track[(botIdx + 1) % nTrack];
+        const botHeading = Math.atan2(nextBt.y - bt.y, nextBt.x - bt.x);
+        const sideOff = Math.sin(this.t * 0.9) * (bt.width * 0.35);
+        const bx = bt.x + bt.nx * sideOff;
+        const by = bt.y + bt.ny * sideOff;
+        if (!this.ghost) this.ghost = { x: bx, y: by, a: botHeading };
+        this.ghost.x = damp(this.ghost.x, bx, 0.12, dt);
+        this.ghost.y = damp(this.ghost.y, by, 0.12, dt);
+        this.ghost.a += angleDiff(this.ghost.a, botHeading) * (1 - Math.pow(2, -dt / 0.1));
+        rivalX = this.ghost.x; rivalY = this.ghost.y;
+        hasRival = true;
+      }
+    }
+
+    // Коллизия со вторым игроком / соперником
+    if (hasRival && !inAir) {
+      const cdx = this.x - rivalX;
+      const cdy = this.y - rivalY;
+      const cdist = Math.hypot(cdx, cdy);
+      const colRadius = 36;
+      if (cdist < colRadius && cdist > 0.001) {
+        const nx = cdx / cdist;
+        const ny = cdy / cdist;
+        const pen = colRadius - cdist;
+        this.x += nx * pen * 0.6;
+        this.y += ny * pen * 0.6;
+
+        if (this.shieldT > 0) {
+          this.vx += nx * 220;
+          this.vy += ny * 220;
+          this.score += 200;
+          audio.win();
+          ctx.input.vibrate(45);
+          r.addShake(9);
+          r.burst((this.x + rivalX) / 2, (this.y + rivalY) / 2, 22, 280, '#ffea70', 0.6);
+          r.popup(this.x, this.y - 30, 'ТАРАН! +200', '#ffd166', 20);
+        } else {
+          const dot = this.vx * nx + this.vy * ny;
+          if (dot < 0) {
+            this.vx -= 1.5 * dot * nx;
+            this.vy -= 1.5 * dot * ny;
+          }
+          this.vx += nx * 90;
+          this.vy += ny * 90;
+          audio.hit();
+          ctx.input.vibrate(28);
+          r.addShake(5);
+          r.burst((this.x + rivalX) / 2, (this.y + rivalY) / 2, 10, 160, '#ffcc44', 0.4);
+        }
       }
     }
 
@@ -876,20 +1005,44 @@ export class TiltRacer implements Scene {
       r.circle(cone.x, cone.y, 3.5, '#ff7a2a');
     }
 
-    r.drawParticles();
-
-    if (this.ghost && duel.connected) {
-      const gh = this.ghost;
-      g.save(); g.translate(gh.x, gh.y); g.rotate(gh.a); g.scale(1.35, 1.35);
-      g.globalAlpha = 0.6;
-      r.roundRect(-19, -10.5, 38, 21, 6, '#5ad2ff');
-      r.roundRect(-5, -8, 13, 16, 3.5, '#101a30');
-      g.globalAlpha = 1;
-      g.restore();
-      r.glow(gh.x, gh.y, 40, '#5ad2ff', 0.35);
+    // улучшения на дороге
+    for (const p of this.powerups) {
+      if (!p.active) continue;
+      if (Math.abs(p.x - r.camX) > R || Math.abs(p.y - r.camY) > R) continue;
+      const bob = Math.sin(this.t * 4 + p.x * 0.1) * 3.5;
+      const py = p.y + bob;
+      const col = p.kind === 'nitro' ? '#4ae8ff' : p.kind === 'shield' ? '#ffcc00' : '#ff66cc';
+      r.glow(p.x, py, 28, col, 0.55);
+      r.circle(p.x, py, 14, 'rgba(15,22,35,0.88)');
+      r.ring(p.x, py, 14, col, 2.2);
+      r.text(p.kind === 'nitro' ? '⚡' : p.kind === 'shield' ? '🛡' : '🧲', p.x, py + 1, 13, col, 'center', 800);
     }
 
-    // ---- машина ----------------------------------------------------------------
+    r.drawParticles();
+
+    // соперник (второй игрок или бот)
+    if (this.ghost) {
+      const gh = this.ghost;
+      g.save(); g.translate(gh.x, gh.y); g.rotate(gh.a); g.scale(1.35, 1.35);
+      r.roundRect(-17, -9, 38, 24, 6, 'rgba(0,0,0,0.32)');
+      g.fillStyle = '#101116';
+      g.fillRect(-15, -13.5, 9, 5); g.fillRect(-15, 8.5, 9, 5);
+      g.fillRect(7, -13.5, 9, 5); g.fillRect(7, 8.5, 9, 5);
+      const rivalCol = duel.connected ? '#00e5ff' : '#ff9f30';
+      r.roundRect(-19, -10.5, 38, 21, 6, rivalCol);
+      g.fillStyle = 'rgba(255,255,255,0.85)';
+      g.fillRect(-19, -1.5, 38, 3);
+      r.roundRect(-5, -8, 13, 16, 3.5, '#101a30');
+      r.roundRect(-11, -7, 5, 14, 2, '#172544');
+      g.fillStyle = '#fff3c0';
+      g.fillRect(16.5, -9, 2.5, 5); g.fillRect(16.5, 4, 2.5, 5);
+      g.fillStyle = '#8a1c1c';
+      g.fillRect(-19, -9, 2.5, 5); g.fillRect(-19, 4, 2.5, 5);
+      g.restore();
+      r.glow(gh.x, gh.y, 38, rivalCol, 0.4);
+    }
+
+    // ---- машина игрока ---------------------------------------------------------
     const ix = lerp(this.prevX, this.x, alpha);
     const iy = lerp(this.prevY, this.y, alpha);
     g.save();
@@ -930,6 +1083,19 @@ export class TiltRacer implements Scene {
     g.fillStyle = this.braking ? '#ff3030' : '#8a1c1c';
     g.fillRect(-19, -9, 2.5, 5); g.fillRect(-19, 4, 2.5, 5);
     g.restore();
+
+    // пламя нитро и силовой купол
+    if (this.shieldT > 0) {
+      const shieldPulse = 0.65 + Math.sin(this.t * 8) * 0.35;
+      r.glow(ix, iy, 54, '#ffcc00', shieldPulse * 0.45);
+      r.ring(ix, iy, 32, '#ffe066', 2.5);
+    }
+    if (this.nitroT > 0) {
+      const ncs = Math.cos(this.heading), nsn = Math.sin(this.heading);
+      r.glow(ix - ncs * 26, iy - nsn * 26, 32, '#4ae8ff', 0.85);
+      r.spawn(ix - ncs * 22, iy - nsn * 22, -ncs * 160 + (Math.random() - 0.5) * 40, -nsn * 160 + (Math.random() - 0.5) * 40, 0.35, 4.5, '#4ae8ff');
+    }
+
     if (this.braking) {
       r.glow(ix - Math.cos(this.heading) * 26, iy - Math.sin(this.heading) * 26, 22, '#ff3030', 0.5);
     }
@@ -1053,6 +1219,18 @@ export class TiltRacer implements Scene {
 
     r.label(`${Math.floor(this.score)}`, 18, 30, 28, '#ffffff', 'left', 800);
     r.label(`круг ${this.lap}`, 18, 54, 12, '#7dffb0');
+    let badgeY = 70;
+    if (this.nitroT > 0) {
+      r.label(`⚡ НИТРО ${this.nitroT.toFixed(1)}с`, 18, badgeY, 11, '#4ae8ff', 'left', 800);
+      badgeY += 15;
+    }
+    if (this.shieldT > 0) {
+      r.label(`🛡 ТАРАН ${this.shieldT.toFixed(1)}с`, 18, badgeY, 11, '#ffcc00', 'left', 800);
+      badgeY += 15;
+    }
+    if (this.magnetT > 0) {
+      r.label(`🧲 МАГНИТ ${this.magnetT.toFixed(1)}с`, 18, badgeY, 11, '#ff66cc', 'left', 800);
+    }
 
     // время — по центру сверху, главное число заезда
     const low = this.timeLeft < 8;

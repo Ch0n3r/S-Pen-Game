@@ -1,3 +1,4 @@
+import { duel } from '../core/Duel';
 import { Scene, SceneContext, owns } from '../core/Engine';
 import { drawGesture } from '../core/Gestures';
 import { Shell } from '../core/Shell';
@@ -5,7 +6,10 @@ import { PointerCursor } from '../input/PointerCursor';
 import { clamp, compact, damp, makeRng } from '../core/math';
 
 interface Brick { c: number; r: number; hp: number; max: number; hit: number; }
-interface Ball { x: number; y: number; px: number; py: number; vx: number; vy: number; stuck: boolean; dead: boolean; }
+interface Ball {
+  x: number; y: number; px: number; py: number; vx: number; vy: number;
+  stuck: boolean; dead: boolean; owner: 'p1' | 'p2'; fire: number;
+}
 type DropKind = 'wide' | 'multi' | 'life' | 'slow';
 interface Drop { x: number; y: number; kind: DropKind; dead: boolean; }
 
@@ -18,19 +22,16 @@ const DROP_INFO: Record<DropKind, { color: string; label: string; text: string }
 const HP_COLORS = ['#5ad2ff', '#ffd166', '#ff7ab8'];
 
 /**
- * NEON BLOCKS — ракетка, шар и стена блоков.
+ * NEON BLOCKS — дуэль ракеток с двух сторон сквозь стену блоков.
  *
  * Управление:
- *   перо влево/вправо — ракетка идёт за пером один к одному
- *   нажатие кнопки    — запустить шар с ракетки
- *   удержание кнопки  — шар летит быстрее
+ *   перо влево/вправо — ракетка идёт за пером
+ *   нажатие кнопки    — запустить шар
+ *   удержание кнопки  — зарядка огненного шара и резкое ускорение
  *
- * Шар отскакивает от ракетки как от движущейся стенки: куда и как быстро
- * она шла в момент удара — туда его и «подрезает». Неподвижная ракетка
- * отражает шар зеркально.
- *
- * Ракетка управляется каналом дельт, а не наклоном: наклон самоцентрируется,
- * и ракетка уезжала бы в центр каждый раз, когда рука замирает.
+ * Игрок 1 (снизу) и Игрок 2 / Бот (сверху) разбивают блоки в центре,
+ * а затем играют друг против друга в понг. Тот, кто пропустит шар за ракетку,
+ * теряет жизнь!
  */
 export class NeonBlocks implements Scene {
   name = 'blocks';
@@ -41,6 +42,9 @@ export class NeonBlocks implements Scene {
   private drops: Drop[] = [];
   private paddle = new PointerCursor();
   private paddleW = 96;
+  private rivalX = 0;
+  private rivalLives = 3;
+  private holdCharge = 0;
   private wideT = 0;
   private slowT = 0;
   private lives = 3;
@@ -59,7 +63,6 @@ export class NeonBlocks implements Scene {
   private bound = false;
 
   private static readonly COLS = 10;
-  private static readonly TOP = 58;
   private static readonly BRICK_H = 18;
   private static readonly BALL_R = 6;
   private static readonly PADDLE_H = 10;
@@ -69,7 +72,7 @@ export class NeonBlocks implements Scene {
     if (kind === 'button_down') this.wantLaunch = true;
   };
 
-  private shell = new Shell('blocks', () => this.restart(), () => { this.over = false; this.overT = 0; this.lives = 1; this.resetBall(); });
+  private shell = new Shell('blocks', () => this.restart(), () => { this.over = false; this.overT = 0; this.lives = 1; this.resetBall('p1'); });
   private ctxRef: SceneContext | null = null;
 
   enter(ctx: SceneContext) {
@@ -82,10 +85,13 @@ export class NeonBlocks implements Scene {
   private restart() {
     const ctx = this.ctxRef!;
     this.rng = makeRng((Date.now() & 0xffff) | 9);
-    this.lives = owns(ctx.save, 'blocks_life') ? 4 : 3; this.level = 1; this.score = 0; this.combo = 0;
+    this.lives = owns(ctx.save, 'blocks_life') ? 4 : 3;
+    this.rivalLives = 3;
+    this.level = 1; this.score = 0; this.combo = 0;
     this.over = false; this.overT = 0; this.note = null;
     this.paddle.reset(ctx.w / 2, 0);
-    this.paddleVel = 0; this.boost = 0;
+    this.rivalX = ctx.w / 2;
+    this.paddleVel = 0; this.boost = 0; this.holdCharge = 0;
     if (!this.bound) { ctx.input.onEvent(this.onEvent); this.bound = true; }
     ctx.r.camX = ctx.w / 2; ctx.r.camY = ctx.h / 2;
     ctx.r.camZoom = 1; ctx.r.camRot = 0;
@@ -98,12 +104,13 @@ export class NeonBlocks implements Scene {
     this.bricks.length = 0;
     this.drops.length = 0;
     this.wideT = 0; this.slowT = 0; this.clearT = 0;
+    this.rivalLives = 3 + Math.floor(this.level / 2);
     const cols = NeonBlocks.COLS;
-    const rows = Math.min(4 + Math.floor(this.level / 2), 7);
+    const rows = Math.min(3 + Math.floor(this.level / 2), 5);
     const pattern = (this.level - 1) % 5;
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
-        const m = Math.min(c, cols - 1 - c); // симметрия относительно центра
+        const m = Math.min(c, cols - 1 - c);
         let on = true;
         if (pattern === 1) on = (r + c) % 2 === 0;
         else if (pattern === 2) on = m >= r - 1;
@@ -115,21 +122,27 @@ export class NeonBlocks implements Scene {
         this.bricks.push({ c, r, hp, max: hp, hit: 0 });
       }
     }
-    this.resetBall();
+    this.resetBall('p1');
   }
 
-  private resetBall() {
+  private resetBall(servedTo: 'p1' | 'p2' = 'p1') {
     this.balls.length = 0;
-    this.balls.push({ x: 0, y: 0, px: 0, py: 0, vx: 0, vy: 0, stuck: true, dead: false });
+    this.balls.push({
+      x: 0, y: 0, px: 0, py: 0, vx: 0, vy: 0,
+      stuck: true, dead: false, owner: servedTo, fire: 0,
+    });
     this.combo = 0;
   }
 
-  private speed() { return (300 + Math.min(this.level - 1, 8) * 18) * (this.slowT > 0 ? 0.7 : 1); }
+  private speed() { return (320 + Math.min(this.level - 1, 8) * 20) * (this.slowT > 0 ? 0.7 : 1); }
 
   private geo(ctx: SceneContext) {
     const margin = 14;
     const bw = (ctx.w - margin * 2) / NeonBlocks.COLS;
-    return { margin, bw, py: ctx.h - 30 };
+    const midY = ctx.h * 0.48;
+    const rows = Math.min(3 + Math.floor(this.level / 2), 5);
+    const topY = midY - (rows * (NeonBlocks.BRICK_H + 4)) / 2;
+    return { margin, bw, py: ctx.h - 30, py2: 38, topY };
   }
 
   private say(text: string, color: string) { this.note = { text, color, t: 1.4 }; }
@@ -149,10 +162,10 @@ export class NeonBlocks implements Scene {
       return;
     }
 
-    const { margin, bw, py } = this.geo(ctx);
+    const { margin, bw, py, py2, topY } = this.geo(ctx);
     const BR = NeonBlocks.BALL_R;
 
-    // --- ракетка -------------------------------------------------------------
+    // --- ракетка игрока 1 (снизу) --------------------------------------------
     this.wideT = Math.max(0, this.wideT - dt);
     this.slowT = Math.max(0, this.slowT - dt);
     const wideBase = owns(ctx.save, 'blocks_wide');
@@ -163,13 +176,29 @@ export class NeonBlocks implements Scene {
     this.paddle.move(d.dx * ctx.w, 0, dt, half + 4, 0, ctx.w - half - 4, 0);
     const px = this.paddle.x;
     this.paddleVel = damp(this.paddleVel, (px - prevPx) / dt, 0.04, dt);
-    // Удержание кнопки разгоняет шар: быстрее проходишь уровень, труднее ловить.
-    this.boost = damp(this.boost, ctx.pen.button ? 1 : 0, 0.08, dt);
+
+    // Зарядка огненного шара при удержании кнопки пера
+    if (ctx.pen.button) {
+      this.holdCharge += dt;
+      this.boost = damp(this.boost, 1, 0.08, dt);
+    } else {
+      this.holdCharge = Math.max(0, this.holdCharge - dt * 2.5);
+      this.boost = damp(this.boost, 0, 0.08, dt);
+    }
+
+    // Соперник (верхняя ракетка)
+    if (duel.connected && duel.opp) {
+      this.rivalX = damp(this.rivalX, duel.opp.x, 0.1, dt);
+    } else {
+      const activeBall = this.balls.find(b => !b.stuck);
+      const targetRivalX = activeBall ? activeBall.x : ctx.w / 2;
+      this.rivalX = damp(this.rivalX, targetRivalX, 0.09, dt);
+    }
 
     if (this.note) { this.note.t -= dt; if (this.note.t <= 0) this.note = null; }
     for (const b of this.bricks) b.hit = Math.max(0, b.hit - dt);
 
-    // Уровень пройден: короткая пауза — и следующая стена.
+    // Уровень пройден
     if (this.clearT > 0) {
       this.clearT -= dt;
       if (this.clearT <= 0) { this.level++; this.buildLevel(); }
@@ -178,30 +207,49 @@ export class NeonBlocks implements Scene {
     }
 
     // --- шары ------------------------------------------------------------------
-    const sp = this.speed() * (1 + this.boost * 0.7);
+    const baseSp = this.speed();
     for (const b of this.balls) {
       b.px = b.x; b.py = b.y;
+      const sp = baseSp * (1 + (b.fire || 0) * 0.35 + (b.owner === 'p1' ? this.boost * 0.4 : 0));
       if (b.stuck) {
-        b.x = px; b.y = py - BR - 1;
-        b.px = b.x; b.py = b.y;
-        if (this.wantLaunch) {
-          b.stuck = false;
-          const a = -Math.PI / 2 + (this.rng() - 0.5) * 0.5;
-          b.vx = Math.cos(a) * sp; b.vy = Math.sin(a) * sp;
-          audio.bounce(1.2);
+        if (b.owner === 'p2') {
+          b.x = this.rivalX; b.y = py2 + NeonBlocks.PADDLE_H + BR + 1;
+          b.px = b.x; b.py = b.y;
+          // Соперник запускает шар вниз через короткую паузу
+          if (this.t % 2 > 0.8) {
+            b.stuck = false;
+            const a = Math.PI / 2 + (this.rng() - 0.5) * 0.5;
+            b.vx = Math.cos(a) * sp; b.vy = Math.sin(a) * sp;
+            audio.bounce(1.2);
+          }
+        } else {
+          b.x = px; b.y = py - BR - 1;
+          b.px = b.x; b.py = b.y;
+          if (this.wantLaunch) {
+            b.stuck = false;
+            const a = -Math.PI / 2 + (this.rng() - 0.5) * 0.5;
+            b.vx = Math.cos(a) * sp; b.vy = Math.sin(a) * sp;
+            audio.bounce(1.2);
+          }
         }
         continue;
       }
-      // Скорость держим постоянной по модулю (бонус и уровень её меняют).
+
+      // Скорость держим постоянной по модулю
       const cur = Math.hypot(b.vx, b.vy) || 1;
       b.vx = b.vx / cur * sp; b.vy = b.vy / cur * sp;
-      // Почти горизонтальный шар летал бы от стены к стене вечно.
       if (Math.abs(b.vy) < sp * 0.22) {
         b.vy = (b.vy < 0 ? -1 : 1) * sp * 0.22;
         b.vx = Math.sign(b.vx || 1) * Math.sqrt(sp * sp - b.vy * b.vy);
       }
 
-      // Подшаги: за один шаг шар не должен пролетать больше своего радиуса.
+      // Огненные искры
+      if (b.fire > 0) {
+        const fireCol = b.owner === 'p1' ? '#4ae8ff' : '#ff5a36';
+        r.spawn(b.x, b.y, (Math.random() - 0.5) * 40, (Math.random() - 0.5) * 40, 0.3, 3 + b.fire, fireCol);
+      }
+
+      // Подшаги
       const steps = Math.max(1, Math.ceil((sp * dt) / (BR * 0.8)));
       for (let s = 0; s < steps && !b.dead; s++) {
         b.x += b.vx * dt / steps;
@@ -209,32 +257,64 @@ export class NeonBlocks implements Scene {
 
         if (b.x < BR) { b.x = BR; b.vx = Math.abs(b.vx); audio.bounce(0.9); }
         if (b.x > ctx.w - BR) { b.x = ctx.w - BR; b.vx = -Math.abs(b.vx); audio.bounce(0.9); }
-        if (b.y < 46 + BR) { b.y = 46 + BR; b.vy = Math.abs(b.vy); audio.bounce(0.9); }
 
-        // ракетка
+        // Нижняя ракетка (Игрок 1)
         if (b.vy > 0 && b.y + BR >= py && b.y - BR <= py + NeonBlocks.PADDLE_H &&
             b.x > px - half - BR && b.x < px + half + BR) {
-          // Зеркальный отскок плюс подрезка скоростью ракетки.
+          b.owner = 'p1';
           b.vy = -Math.abs(b.vy);
           b.vx += clamp(this.paddleVel, -900, 900) * 0.55;
+
+          // Огненное усиление шара
+          if (ctx.pen.button || this.holdCharge > 0.25) {
+            b.fire = Math.min(3, Math.max(1, Math.floor(this.holdCharge * 2.5) + 1));
+            r.popup(b.x, py - 20, b.fire >= 3 ? '🔥 ОГНЕННЫЙ ШАР МАКС!' : '⚡ УСКОРЕНИЕ!', '#4ae8ff', 16);
+            ctx.input.vibrate(30);
+            r.burst(b.x, py, 14, 180, '#4ae8ff', 0.4);
+          } else {
+            b.fire = Math.max(0, b.fire - 1);
+            ctx.input.vibrate(8);
+            r.burst(b.x, py, 5, 90, '#ffffff', 0.25);
+          }
           const m = Math.hypot(b.vx, b.vy) || 1;
-          b.vx = b.vx / m * sp; b.vy = b.vy / m * sp;
-          // не положе ~25° к горизонту, иначе шар уходит в бесконечный зигзаг
-          if (-b.vy < sp * 0.42) {
-            b.vy = -sp * 0.42;
-            b.vx = Math.sign(b.vx || 1) * Math.sqrt(sp * sp - b.vy * b.vy);
+          const curSp = baseSp * (1 + b.fire * 0.35);
+          b.vx = b.vx / m * curSp; b.vy = b.vy / m * curSp;
+          if (-b.vy < curSp * 0.42) {
+            b.vy = -curSp * 0.42;
+            b.vx = Math.sign(b.vx || 1) * Math.sqrt(curSp * curSp - b.vy * b.vy);
           }
           b.y = py - BR;
           this.combo = 0;
-          audio.bounce(1.1);
-          ctx.input.vibrate(8);
-          r.burst(b.x, py, 5, 90, '#ffffff', 0.25);
+          audio.bounce(1.1 + b.fire * 0.15);
         }
 
-        // блоки: берём ближайшее пересечение и отражаем по оси меньшего входа
+        // Верхняя ракетка (Игрок 2 / Соперник)
+        if (b.vy < 0 && b.y - BR <= py2 + NeonBlocks.PADDLE_H && b.y + BR >= py2 &&
+            b.x > this.rivalX - half - BR && b.x < this.rivalX + half + BR) {
+          b.owner = 'p2';
+          b.vy = Math.abs(b.vy);
+          const rivalCut = (this.rng() - 0.5) * 260;
+          b.vx += rivalCut;
+          if (this.rng() < 0.3) {
+            b.fire = Math.min(3, b.fire + 1);
+            r.burst(b.x, py2 + NeonBlocks.PADDLE_H, 12, 180, '#ff5a36', 0.4);
+          }
+          const m = Math.hypot(b.vx, b.vy) || 1;
+          const curSp = baseSp * (1 + b.fire * 0.35);
+          b.vx = b.vx / m * curSp; b.vy = b.vy / m * curSp;
+          if (b.vy < curSp * 0.42) {
+            b.vy = curSp * 0.42;
+            b.vx = Math.sign(b.vx || 1) * Math.sqrt(curSp * curSp - b.vy * b.vy);
+          }
+          b.y = py2 + NeonBlocks.PADDLE_H + BR;
+          audio.bounce(1.1 + b.fire * 0.15);
+          r.burst(b.x, py2 + NeonBlocks.PADDLE_H, 6, 90, '#ffd166', 0.25);
+        }
+
+        // Блоки в центре
         for (const k of this.bricks) {
           if (k.hp <= 0) continue;
-          const x0 = margin + k.c * bw + 2, y0 = NeonBlocks.TOP + k.r * (NeonBlocks.BRICK_H + 4);
+          const x0 = margin + k.c * bw + 2, y0 = topY + k.r * (NeonBlocks.BRICK_H + 4);
           const x1 = x0 + bw - 4, y1 = y0 + NeonBlocks.BRICK_H;
           const nx = clamp(b.x, x0, x1), ny = clamp(b.y, y0, y1);
           const dx = b.x - nx, dy = b.y - ny;
@@ -242,31 +322,50 @@ export class NeonBlocks implements Scene {
           const penX = Math.min(Math.abs(b.x - x0), Math.abs(b.x - x1));
           const penY = Math.min(Math.abs(b.y - y0), Math.abs(b.y - y1));
           const inside = dx === 0 && dy === 0;
-          // Огненный шар из магазина прошивает блок, который и так рассыпался бы.
-          if (k.hp <= 1 && owns(ctx.save, 'blocks_fire')) { /* летит дальше */ }
+          if (k.hp <= 1 && (b.fire > 0 || owns(ctx.save, 'blocks_fire'))) { /* прошивает */ }
           else if (inside ? penX < penY : Math.abs(dx) > Math.abs(dy)) {
             b.vx = (b.x < (x0 + x1) / 2 ? -1 : 1) * Math.abs(b.vx);
           } else {
             b.vy = (b.y < (y0 + y1) / 2 ? -1 : 1) * Math.abs(b.vy);
           }
-          this.hitBrick(ctx, k, (x0 + x1) / 2, (y0 + y1) / 2);
+          this.hitBrick(ctx, k, (x0 + x1) / 2, (y0 + y1) / 2, b.fire);
           break;
         }
 
-        if (b.y > ctx.h + 20) b.dead = true;
+        // Пропуск за верхний край (Соперник пропустил!)
+        if (b.y < 16) {
+          b.dead = true;
+          this.rivalLives--;
+          this.score += 600;
+          ctx.save.coins += 2;
+          audio.win();
+          ctx.input.vibrate(35);
+          r.flash('#7dffb0', 0.2);
+          r.popup(ctx.w / 2, ctx.h * 0.38, 'ГОЛ! СОПЕРНИК −1 ЖИЗНЬ  +600', '#7dffb0', 20);
+          if (this.rivalLives <= 0) {
+            this.clearT = 1.2;
+            return;
+          }
+        }
+
+        // Пропуск за нижний край (Игрок 1 пропустил!)
+        if (b.y > ctx.h + 16) {
+          b.dead = true;
+          this.lives--;
+          audio.fail();
+          ctx.input.vibrate(60);
+          r.addShake(8);
+          r.flash('#ff4060', 0.2);
+          r.popup(ctx.w / 2, ctx.h * 0.62, 'ПРОПУСК! −1 ЖИЗНЬ', '#ff4060', 20);
+          if (this.lives <= 0) { this.over = true; return; }
+        }
       }
     }
     this.wantLaunch = false;
     compact(this.balls, (b) => !b.dead);
 
     if (this.balls.length === 0) {
-      this.lives--;
-      audio.fail();
-      ctx.input.vibrate(60);
-      r.addShake(8);
-      r.flash('#ff4060', 0.18);
-      if (this.lives <= 0) { this.over = true; return; }
-      this.resetBall();
+      this.resetBall(this.lives > this.rivalLives ? 'p2' : 'p1');
     }
 
     // --- бонусы ----------------------------------------------------------------
@@ -296,21 +395,33 @@ export class NeonBlocks implements Scene {
     }
   }
 
-  private hitBrick(ctx: SceneContext, k: Brick, cx: number, cy: number) {
+  private hitBrick(ctx: SceneContext, k: Brick, cx: number, cy: number, fire = 0) {
     const { r, audio } = ctx;
-    k.hp--;
+    const dmg = fire > 0 ? 2 : 1;
+    k.hp -= dmg;
     k.hit = 0.12;
     this.combo++;
-    if (k.hp > 0) { audio.bounce(1.4); this.score += 10; return; }
-    const gain = 50 + Math.min(this.combo, 12) * 10;
+    if (fire > 0) {
+      r.burst(cx, cy, 18, 240, '#ff7a3c', 0.5, 300);
+      r.addShake(4);
+      // всплеск огня по соседним блокам
+      for (const adj of this.bricks) {
+        if (adj !== k && adj.hp > 0 && Math.abs(adj.c - k.c) <= 1 && Math.abs(adj.r - k.r) <= 1) {
+          adj.hp--;
+          adj.hit = 0.1;
+        }
+      }
+    }
+    if (k.hp > 0) { audio.bounce(1.4); this.score += 15; return; }
+    const gain = (50 + Math.min(this.combo, 12) * 10) * (fire > 0 ? 2 : 1);
     this.score += gain;
     const color = HP_COLORS[(k.max - 1) % HP_COLORS.length];
     r.burst(cx, cy, 12, 200, color, 0.5, 300);
-    if (this.combo >= 3) r.popup(cx, cy, `+${gain}`, color, 13);
+    if (this.combo >= 2) r.popup(cx, cy, `+${gain}`, color, 14);
     audio.bounce(1.6 + Math.min(this.combo, 10) * 0.08);
     ctx.input.vibrate(10);
     r.addShake(2);
-    if (this.combo % 8 === 0) ctx.save.coins += 1;
+    if (this.combo % 7 === 0) ctx.save.coins += 1;
     // Бонус выпадает не чаще, чем нужно, чтобы поле не засыпало.
     if (this.drops.length < 2 && this.rng() < 0.13) {
       const roll = this.rng();
@@ -338,6 +449,7 @@ export class NeonBlocks implements Scene {
         this.balls.push({
           x: src.x, y: src.y, px: src.x, py: src.y,
           vx: Math.cos(base + da) * sp, vy: Math.sin(base + da) * sp, stuck: false, dead: false,
+          owner: src.owner, fire: src.fire,
         });
       }
     }
@@ -350,23 +462,21 @@ export class NeonBlocks implements Scene {
     r.gradient([[0, '#0a0620'], [1, '#1a0a2e']]);
 
     r.camera();
-    const { margin, bw, py } = this.geo(ctx);
+    const { margin, bw, py, py2, topY } = this.geo(ctx);
 
     // сетка-перспектива на фоне
     g.strokeStyle = 'rgba(255,122,184,0.07)';
     g.lineWidth = 1;
     g.beginPath();
-    for (let x = 0; x <= w; x += 40) { g.moveTo(x, 46); g.lineTo(x, h); }
+    for (let x = 0; x <= w; x += 40) { g.moveTo(x, 0); g.lineTo(x, h); }
     const sh = (this.t * 20) % 40;
-    for (let y = 46 + sh; y <= h; y += 40) { g.moveTo(0, y); g.lineTo(w, y); }
+    for (let y = sh; y <= h; y += 40) { g.moveTo(0, y); g.lineTo(w, y); }
     g.stroke();
-    g.fillStyle = 'rgba(255,255,255,0.08)';
-    g.fillRect(0, 44, w, 2);
 
-    // блоки
+    // блоки в центре
     for (const k of this.bricks) {
       if (k.hp <= 0) continue;
-      const x = margin + k.c * bw + 2, y = NeonBlocks.TOP + k.r * (NeonBlocks.BRICK_H + 4);
+      const x = margin + k.c * bw + 2, y = topY + k.r * (NeonBlocks.BRICK_H + 4);
       const bwid = bw - 4, bh = NeonBlocks.BRICK_H;
       const color = HP_COLORS[(k.hp - 1) % HP_COLORS.length];
       r.glow(x + bwid / 2, y + bh / 2, bwid * 0.75, color, 0.16);
@@ -389,8 +499,14 @@ export class NeonBlocks implements Scene {
 
     r.drawParticles();
 
-    // ракетка
-    const px = this.paddle.x, half = this.paddleW / 2;
+    // верхняя ракетка (соперник / игрок 2)
+    const rx = this.rivalX, half = this.paddleW / 2;
+    r.glow(rx, py2 + 5, half * 1.3, '#ffd166', 0.4);
+    r.roundRect(rx - half, py2, this.paddleW, NeonBlocks.PADDLE_H, 5, '#ffd166');
+    r.roundRect(rx - half + 4, py2 + 2, this.paddleW - 8, 3, 1.5, 'rgba(255,255,255,0.8)');
+
+    // нижняя ракетка (игрок 1)
+    const px = this.paddle.x;
     const pc = this.wideT > 0 ? '#5ad2ff' : '#ffffff';
     r.glow(px, py + 5, half * 1.3, this.wideT > 0 ? '#5ad2ff' : '#ff7ab8', 0.4);
     r.roundRect(px - half, py, this.paddleW, NeonBlocks.PADDLE_H, 5, pc);
@@ -402,16 +518,23 @@ export class NeonBlocks implements Scene {
     // шары
     for (const b of this.balls) {
       const x = b.px + (b.x - b.px) * alpha, y = b.py + (b.y - b.py) * alpha;
+      const bRad = NeonBlocks.BALL_R + (b.fire || 0) * 1.8;
+      const fireCol = b.owner === 'p1' ? '#4ae8ff' : '#ff5a36';
+
       if (!b.stuck) {
         const sp = Math.hypot(b.vx, b.vy) || 1;
-        for (let i = 1; i <= 4; i++) {
-          g.globalAlpha = 0.22 - i * 0.045;
-          r.circle(x - (b.vx / sp) * i * 6, y - (b.vy / sp) * i * 6, NeonBlocks.BALL_R - i * 0.8, '#ff7ab8');
+        for (let i = 1; i <= (b.fire > 0 ? 6 : 4); i++) {
+          g.globalAlpha = 0.28 - i * 0.04;
+          const trCol = b.fire > 0 ? fireCol : '#ff7ab8';
+          r.circle(x - (b.vx / sp) * i * 7, y - (b.vy / sp) * i * 7, Math.max(1, bRad - i * 0.8), trCol);
         }
         g.globalAlpha = 1;
       }
-      r.glow(x, y, 20, this.slowT > 0 ? '#7dffb0' : '#ff7ab8', 0.7);
-      r.circle(x, y, NeonBlocks.BALL_R, '#ffffff');
+      r.glow(x, y, 22 + (b.fire || 0) * 12, b.fire > 0 ? fireCol : (this.slowT > 0 ? '#7dffb0' : '#ff7ab8'), 0.75);
+      r.circle(x, y, bRad, b.fire > 0 ? '#ffffff' : '#ffffff');
+      if (b.fire > 0) {
+        r.ring(x, y, bRad + 2, fireCol, 2);
+      }
     }
 
     r.drawPopups();
@@ -423,10 +546,24 @@ export class NeonBlocks implements Scene {
     r.label(`${Math.floor(this.score)}`, 18, 24, 24, '#ffffff', 'left', 800);
     r.label(`${this.level}`, w / 2, 24, 15, '#ffb3d6', 'center');
     r.ring(w / 2, 23.5, 13, 'rgba(255,179,214,0.6)', 1.5);
-    if (this.combo >= 3) r.juice(`комбо ×${this.combo}`, w / 2, h * 0.52, 16, '#ff7ab8', clamp(this.combo / 14, 0, 1));
-    for (let i = 0; i < this.lives; i++) r.label('♥', w - 76 - i * 17, 24, 15, '#ff7ab8', 'right');
+    if (this.combo >= 2) r.juice(`комбо ×${this.combo}`, w / 2, h * 0.52, 16, '#ff7ab8', clamp(this.combo / 14, 0, 1));
 
-    if (this.balls.length > 0 && this.balls[0].stuck && this.clearT <= 0 && !this.over) {
+    // Жизни соперника (сверху справа)
+    r.label('СОПЕРНИК', w - 18, 14, 10, '#ffd166', 'right', 800);
+    for (let i = 0; i < this.rivalLives; i++) r.label('♥', w - 18 - i * 16, 28, 14, '#ffd166', 'right');
+
+    // Жизни игрока 1 (снизу слева)
+    r.label('ВЫ', 18, h - 28, 10, '#ff7ab8', 'left', 800);
+    for (let i = 0; i < this.lives; i++) r.label('♥', 18 + i * 16, h - 14, 14, '#ff7ab8', 'left');
+
+    // Индикатор накопления заряда огненного шара
+    if (this.holdCharge > 0.05) {
+      const chargeRatio = clamp(this.holdCharge / 1.2, 0, 1);
+      r.bar(w / 2 - 50, h * 0.72, 100, 6, chargeRatio, chargeRatio >= 1 ? '#ffcc00' : '#4ae8ff');
+      r.label('🔥 ЗАРЯДКА ОГНЯ', w / 2, h * 0.72 - 10, 11, '#4ae8ff', 'center', 800);
+    }
+
+    if (this.balls.length > 0 && this.balls[0].stuck && this.balls[0].owner === 'p1' && this.clearT <= 0 && !this.over) {
       g.globalAlpha = 0.6 + Math.sin(this.t * 5) * 0.4;
       drawGesture(r, 'press', w / 2, h * 0.6, 44, '#ff7ab8', this.t);
       g.globalAlpha = 1;

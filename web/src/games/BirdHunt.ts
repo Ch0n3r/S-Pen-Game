@@ -9,7 +9,10 @@ import { clamp, compact, damp, lerp, makeRng, segmentHitsCircle, SpatialHash, TA
 interface Bird {
   x: number; y: number; r: number;
   vx: number; vy: number;
-  flap: number; hp: number; maxHp: number; kind: 0 | 1 | 2 | 3 | 4; // 0 обычная, 1 быстрая, 2 жирная, 3 золотая, 4 босс
+  flap: number; hp: number; maxHp: number; kind: 0 | 1 | 2 | 3 | 4 | 5; // 0 обычная, 1 быстрая, 2 жирная, 3 золотая, 4 босс, 5 броненосец
+  armor?: number;
+  lastHitBy?: 'p1' | 'p2';
+  lastHitT?: number;
   alive: boolean; panic: number;
   /** Птица уже показалась на экране. До этого она «за кулисами» и не может
    *  считаться улетевшей. */
@@ -95,6 +98,7 @@ const KINDS = [
   { body: '#8a5a2b', wing: '#5c3a18', belly: '#d9a35c', pts: 260, name: 'гусь' },
   { body: '#ffcf3a', wing: '#e09a12', belly: '#fff2b0', pts: 500, name: 'золотая' },
   { body: '#5a1420', wing: '#2e0a12', belly: '#b03a48', pts: 1500, name: 'босс' },
+  { body: '#3a4a5e', wing: '#202a36', belly: '#7f94ab', pts: 450, name: 'броненосец' },
 ] as const;
 
 /**
@@ -121,6 +125,8 @@ export class BirdHunt implements Scene {
   private hash = new SpatialHash<Bird>(72);
 
   private aim = new PointerCursor();
+  private partnerAim = { x: 300, y: 200, shootT: 0 };
+  private partnerCooldown = 0;
   private recoil = 0;
   /** Отдача — визуальный подброс прицела, сам затухает. */
   private kick = 0;
@@ -350,20 +356,24 @@ export class BirdHunt implements Scene {
     // Раз в четыре волны в стае летит золотая птица — за неё редкое улучшение.
     const gold = this.wave % 4 === 3 ? Math.floor(this.rng() * count) : -1;
     for (let i = 0; i < count; i++) {
-      const kind: 0 | 1 | 2 | 3 | 4 = i === gold ? 3 : this.rng() < 0.15 && this.wave > 2 ? 2
-                            : this.rng() < 0.25 + this.wave * 0.03 ? 1 : 0;
-      const speed = kind === 3 ? 330 : kind === 1 ? 250 + this.wave * 12 : kind === 2 ? 105 : 150 + this.wave * 8;
+      const kind: 0 | 1 | 2 | 3 | 4 | 5 = i === gold ? 3
+        : this.rng() < 0.22 && this.wave > 1 ? 5 // бронированный ворон
+        : this.rng() < 0.15 && this.wave > 2 ? 2
+        : this.rng() < 0.25 + this.wave * 0.03 ? 1 : 0;
+      const speed = kind === 3 ? 330 : kind === 5 ? 190 + this.wave * 10 : kind === 1 ? 250 + this.wave * 12 : kind === 2 ? 105 : 150 + this.wave * 8;
       // Стая входит клином: птицы растянуты за краем экрана и влетают по очереди.
       const back = 40 + i * 34 + this.rng() * 20;
+      const hp = kind === 5 ? 2 + tough : kind === 2 ? 3 + tough * 2 : kind === 3 ? 2 : 1 + tough;
       this.birds.push({
-        x: fromLeft ? -back : ctx.w + back,
+        x: fromLeft ? -back : ctx.w * 1.5 + back,
         y: clamp(baseY + (this.rng() * 2 - 1) * ctx.h * 0.2, ctx.h * 0.1, ctx.h * 0.68),
-        r: kind === 2 ? 24 : kind === 1 || kind === 3 ? 13 : 16,
+        r: kind === 5 ? 20 : kind === 2 ? 24 : kind === 1 || kind === 3 ? 13 : 16,
         vx: fromLeft ? speed : -speed,
         vy: (this.rng() * 2 - 1) * 30,
         flap: this.rng() * TAU,
-        hp: (kind === 2 ? 3 + tough * 2 : kind === 3 ? 2 : 1 + tough),
-        maxHp: (kind === 2 ? 3 + tough * 2 : kind === 3 ? 2 : 1 + tough),
+        hp,
+        maxHp: hp,
+        armor: kind === 5 ? (2 + Math.floor(this.wave / 3)) : 0,
         kind,
         alive: true,
         panic: 0,
@@ -426,10 +436,45 @@ export class BirdHunt implements Scene {
     const d = ctx.input.consumeDelta();
     if (pen.hover && pen.hoverDistance < 0.45 && pen.source === 'native') {
       // Перо у экрана — наводимся абсолютно, прямо под кончик.
-      this.aim.follow(pen.hoverX * ctx.w, pen.hoverY * ctx.h, dt);
+      this.aim.follow(pen.hoverX * ctx.w * 1.5, pen.hoverY * ctx.h, dt);
     } else {
       this.aim.move(d.dx * ctx.w * BirdHunt.AIM_GAIN, d.dy * ctx.h * BirdHunt.AIM_GAIN, dt,
-        16, 16, ctx.w - 16, ctx.h - 44);
+        16, 16, ctx.w * 1.5 - 16, ctx.h - 44);
+    }
+    r.camX = damp(r.camX, clamp(this.aim.x, ctx.w / 2, ctx.w * 1.5 - ctx.w / 2), 0.12, dt);
+
+    // --- напарник (кооператив) ------------------------------------------------
+    this.partnerAim.shootT = Math.max(0, this.partnerAim.shootT - dt);
+    const targetBird = this.birds.find(b => b.alive && b.entered && Math.abs(b.x - this.partnerAim.x) < 400);
+    if (targetBird) {
+      this.partnerAim.x = damp(this.partnerAim.x, targetBird.x + targetBird.vx * 0.08, 0.07, dt);
+      this.partnerAim.y = damp(this.partnerAim.y, targetBird.y + targetBird.vy * 0.08, 0.07, dt);
+      this.partnerCooldown -= dt;
+      if (this.partnerCooldown <= 0 && this.intermission <= 0 && !this.choosing) {
+        this.partnerCooldown = 1.3 + this.rng() * 0.6;
+        this.partnerAim.shootT = 0.22;
+        r.burst(this.partnerAim.x, this.partnerAim.y, 8, 140, '#ffd166', 0.25);
+        audio.gun('gun_pistol');
+        if (Math.hypot(targetBird.x - this.partnerAim.x, targetBird.y - this.partnerAim.y) < targetBird.r + 24) {
+          if (targetBird.kind === 5 && (targetBird.armor ?? 0) > 0) {
+            targetBird.armor!--;
+            audio.hit();
+            r.burst(targetBird.x, targetBird.y, 8, 140, '#aab4c8', 0.3);
+            r.popup(targetBird.x, targetBird.y - 15, 'БРОНЯ −1', '#aab4c8', 12);
+          } else {
+            const now = this.t;
+            if (targetBird.lastHitBy === 'p1' && now - (targetBird.lastHitT ?? 0) < 0.8) {
+              r.burst(targetBird.x, targetBird.y, 20, 260, '#ffd166', 0.55);
+              r.popup(targetBird.x, targetBird.y - 28, '⚡ КООП-ЗАЛП! +500', '#ffd166', 18);
+              this.score += 500;
+              ctx.save.coins += 2;
+            }
+            targetBird.lastHitBy = 'p2';
+            targetBird.lastHitT = now;
+            this.damage(ctx, targetBird, false);
+          }
+        }
+      }
     }
 
     this.kick = damp(this.kick, 0, 0.07, dt);
@@ -693,6 +738,27 @@ export class BirdHunt implements Scene {
     const far = clamp((Math.hypot(b.x - ctx.w / 2, b.y - ctx.h) / ctx.h - 0.45) / 0.6, 0, 1);
     const falloff = chained ? 1 : clamp(1 - (off - this.mods.aimTol) / this.mods.aimRange, 0.2, 1) * lerp(1, this.mods.farDmg, far);
     if (b.kind === 4 && this.screamT > 0) this.screamHits++;
+
+    // Броня бронированного ворона поглощает попадания
+    if (b.kind === 5 && (b.armor ?? 0) > 0) {
+      b.armor!--;
+      ctx.audio.hit();
+      ctx.r.burst(b.x, b.y, 10, 160, '#aab4c8', 0.35);
+      ctx.r.popup(b.x, b.y - b.r - 18, 'БРОНЯ −1', '#aab4c8', 13);
+      b.hurt = 0.12;
+      return;
+    }
+
+    const now = this.t;
+    if (b.lastHitBy === 'p2' && now - (b.lastHitT ?? 0) < 0.8) {
+      ctx.r.burst(b.x, b.y, 20, 260, '#ffd166', 0.55);
+      ctx.r.popup(b.x, b.y - 30, '⚡ КООП-ЗАЛП! +500', '#ffd166', 18);
+      this.score += 500;
+      ctx.save.coins += 2;
+    }
+    b.lastHitBy = 'p1';
+    b.lastHitT = now;
+
     // кровь от попадания
     for (let i = 0; i < 4; i++) {
       ctx.r.spawn(b.x, b.y, (this.rng() - 0.5) * 200, (this.rng() - 0.7) * 160, 0.7, 2.2, '#b0141e', { drag: 1.2, gravity: 500, additive: false });
@@ -1049,6 +1115,19 @@ export class BirdHunt implements Scene {
       }
       g.stroke();
     }
+    // прицел напарника (золотой)
+    {
+      const pax = this.partnerAim.x - (r.camX - w / 2);
+      const pay = this.partnerAim.y;
+      r.glow(pax, pay, 22, '#ffd166', 0.5);
+      r.circle(pax, pay, 3.5, '#ffd166');
+      r.ring(pax, pay, 16, '#ffd166', 1.8);
+      r.label('НАПАРНИК', pax, pay - 20, 9, '#ffd166', 'center', 800);
+      if (this.partnerAim.shootT > 0) {
+        r.glow(pax, pay, 34, '#ffd166', 0.85);
+      }
+    }
+
     if (reloading) {
       const t = 1 - this.reloading / this.mods.reload;
       g.strokeStyle = '#7dffb0';

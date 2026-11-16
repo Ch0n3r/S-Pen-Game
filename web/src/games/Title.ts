@@ -421,7 +421,7 @@ export class Title implements Scene {
       this.actionBox = { x: px + (pw - bw) / 2, y: py + ph - bh - 16, w: bw, h: bh };
       r.roundRect(this.actionBox.x, this.actionBox.y, bw, bh, bh / 2, '#ff4d88');
       drawIcon(g, 'donate', this.actionBox.x + 28, this.actionBox.y + bh / 2, 9, '#ffffff');
-      r.text('ПЕРЕЙТИ К ОПЛАТЕ', this.actionBox.x + bw / 2 + 10, this.actionBox.y + bh / 2 + 1, 13.5, '#ffffff', 'center', 800);
+      r.text('ПОДДЕРЖАТЬ', this.actionBox.x + bw / 2 + 10, this.actionBox.y + bh / 2 + 1, 13.5, '#ffffff', 'center', 800);
     } else {
       const lines = [
         `S Pen Arcade · версия ${VERSION}`,

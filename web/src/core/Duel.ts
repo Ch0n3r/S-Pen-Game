@@ -47,9 +47,14 @@ class Duel {
   /** Общее зерно раунда: у обоих одна и та же трасса и те же пещеры. */
   seed = 1;
   /** Где сейчас соперник (для «призрака» в гонке и полёте). */
-  opp: { x: number; y: number; a: number; at: number } | null = null;
+  opp: { x: number; y: number; a: number; at: number; [key: string]: unknown } | null = null;
   private lastPos = 0;
   private lastSent = 0;
+  isHost = true;
+  private listeners: Set<(m: Record<string, unknown>) => void> = new Set();
+
+  on(fn: (m: Record<string, unknown>) => void) { this.listeners.add(fn); }
+  off(fn: (m: Record<string, unknown>) => void) { this.listeners.delete(fn); }
 
   readonly myName: string;
 
@@ -86,6 +91,7 @@ class Duel {
 
   invite(p: Peer) {
     this.pending = p.id;
+    this.isHost = true;
     try { window.NearbyNative?.invite(p.id); } catch { this.pending = ''; }
   }
 
@@ -93,10 +99,11 @@ class Duel {
     const p = this.incoming;
     if (!p) return;
     this.incoming = null;
+    if (accept) this.isHost = false;
     try { window.NearbyNative?.answer(p.id, accept); } catch { /* соединение пропало */ }
   }
 
-  private send(obj: Record<string, unknown>) {
+  send(obj: Record<string, unknown>) {
     if (!this.connected) return;
     try { window.NearbyNative?.send(JSON.stringify(obj)); } catch { /* соединение пропало */ }
   }
@@ -119,12 +126,20 @@ class Duel {
     this.send({ t: 'score', game: this.game, s: Math.floor(score) });
   }
 
-  /** Моё положение — десять раз в секунду, сопернику для призрака. */
-  reportPos(x: number, y: number, a: number) {
+  /** Моё положение — десять раз в секунду, сопернику для синхронизации. */
+  reportPos(x: number, y: number, a: number, extra?: Record<string, unknown>) {
     const now = performance.now();
-    if (now - this.lastPos < 100) return;
+    if (now - this.lastPos < 60) return;
     this.lastPos = now;
-    this.send({ t: 'pos', game: this.game, x: Math.round(x), y: Math.round(y), a: Math.round(a * 100) / 100 });
+    const payload: Record<string, unknown> = {
+      t: 'pos',
+      game: this.game,
+      x: Math.round(x),
+      y: Math.round(y),
+      a: Math.round(a * 100) / 100,
+      ...extra,
+    };
+    this.send(payload);
   }
 
   reportDone(score: number) { this.send({ t: 'done', game: this.game, s: Math.floor(score) }); }
@@ -142,8 +157,8 @@ class Duel {
         break;
       case 'invite':
         // Мы сами позвали этого игрока — подтверждаем без вопроса.
-        if (this.pending === id) { try { window.NearbyNative?.answer(id, true); } catch { /* пропало */ } }
-        else this.incoming = { id, name };
+        if (this.pending === id) { this.isHost = true; try { window.NearbyNative?.answer(id, true); } catch { /* пропало */ } }
+        else { this.isHost = false; this.incoming = { id, name }; }
         break;
       case 'connected':
         this.state = 'connected';
@@ -165,12 +180,17 @@ class Duel {
         let m: Record<string, unknown>;
         try { m = JSON.parse(String(e.d)); } catch { return; }
         const s = Number(m.s);
-        if (m.t === 'start' && typeof m.game === 'string' && /^[a-z]{1,16}$/.test(m.game)) { this.wantStart = m.game; const sd = Number(m.seed); if (Number.isFinite(sd) && sd > 0) this.seed = Math.floor(sd); }
+        if (m.t === 'start' && typeof m.game === 'string' && /^[a-z]{1,16}$/.test(m.game)) {
+          this.wantStart = m.game;
+          const sd = Number(m.seed);
+          if (Number.isFinite(sd) && sd > 0) this.seed = Math.floor(sd);
+        }
         else if (m.t === 'pos' && m.game === this.game && Number.isFinite(Number(m.x)) && Number.isFinite(Number(m.y))) {
-          this.opp = { x: Number(m.x), y: Number(m.y), a: Number(m.a) || 0, at: performance.now() };
+          this.opp = { ...m, x: Number(m.x), y: Number(m.y), a: Number(m.a) || 0, at: performance.now() };
         }
         else if (m.t === 'score' && Number.isFinite(s)) this.oppScore = s;
         else if (m.t === 'done' && Number.isFinite(s)) { this.oppScore = s; this.oppDone = true; }
+        for (const l of this.listeners) l(m);
         break;
       }
     }
