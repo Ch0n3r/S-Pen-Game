@@ -25,7 +25,7 @@ interface Cone { x: number; y: number; hit: boolean; }
 interface Feat { kind: 'bridge' | 'jump' | 'cross'; i: number; len: number; }
 interface RacerPowerup { x: number; y: number; kind: 'nitro' | 'shield' | 'cannon'; active: boolean; respawnT: number; }
 interface RacerBullet { x: number; y: number; vx: number; vy: number; life: number; owner: 'player' | 'rival'; }
-interface Decor { x: number; y: number; a: number; kind: number; s: number; }
+interface Decor { x: number; y: number; a: number; kind: number; s: number; text?: string; }
 interface Gate { i: number; x: number; y: number; nx: number; ny: number; w: number; }
 
 /**
@@ -52,6 +52,10 @@ export class TiltRacer implements Scene {
   private gates: Gate[] = [];
   private feats: Feat[] = [];
   private decor: Decor[] = [];
+  /** Единое русло реки через всю карту */
+  private riverPts: { x: number; y: number; w: number }[] = [];
+  /** Железнодорожная ветка через всю карту */
+  private railPts: { x: number; y: number }[] = [];
   /** В прыжке через разведённый мост: колёса не касаются дороги. */
   private air: Feat | null = null;
   private airT = 0;
@@ -261,6 +265,97 @@ export class TiltRacer implements Scene {
       b.minY = Math.min(b.minY, p.y); b.maxY = Math.max(b.maxY, p.y);
     }
 
+    // Сооружения ставим на самых прямых участках:
+    // southI (низ петли) — Разведённый мост (jump)
+    // northI (верх петли) — Большой каменный мост (bridge)
+    // crossI (запад петли) — Железнодорожный переезд (cross)
+    const tang = (i: number) => { const t = this.track[((i % n) + n) % n]; return { x: t.ny, y: -t.nx }; };
+    const straightest = (target: number) => {
+      let best = target, bestV = -Infinity;
+      for (let i = target - 50; i <= target + 50; i++) {
+        const a = tang(i - 26), b2 = tang(i + 26), c = tang(i);
+        const v = a.x * b2.x + a.y * b2.y + a.x * c.x + a.y * c.y;
+        if (v > bestV) { bestV = v; best = i; }
+      }
+      return ((best % n) + n) % n;
+    };
+
+    const southI = straightest(Math.floor(n * 0.25));
+    const crossI = straightest(Math.floor(n * 0.50));
+    const northI = straightest(Math.floor(n * 0.75));
+
+    this.feats = [];
+    this.feats.push({ kind: 'jump', i: southI, len: 8 });
+    this.feats.push({ kind: 'bridge', i: northI, len: 12 });
+    this.feats.push({ kind: 'cross', i: crossI, len: 2 });
+
+    // 1. ЕДИНОЕ РУСЛО РЕКИ ЧЕРЕЗ ВСЮ КАРТУ (от северных гор через долину к южному морю)
+    this.riverPts = [];
+    {
+      const qN = this.track[northI];
+      const qS = this.track[southI];
+      let ndx = qN.nx, ndy = qN.ny;
+      if (ndy < 0) { ndx = -ndx; ndy = -ndy; }
+      let sdx = qS.nx, sdy = qS.ny;
+      if (sdy < 0) { sdx = -sdx; sdy = -sdy; }
+
+      const waypoints = [
+        { x: qN.x - ndx * 2200, y: -4200, w: 72 },
+        { x: qN.x - ndx * 550, y: qN.y - ndy * 550, w: 74 },
+        { x: qN.x, y: qN.y, w: 76 },
+        { x: qN.x + ndx * 500, y: qN.y + ndy * 500, w: 74 },
+        { x: (qN.x + qS.x) * 0.5 + 70, y: (qN.y + qS.y) * 0.5, w: 70 },
+        { x: qS.x - sdx * 500, y: qS.y - sdy * 500, w: 78 },
+        { x: qS.x, y: qS.y, w: 86 },
+        { x: qS.x + sdx * 550, y: qS.y + sdy * 550, w: 84 },
+        { x: qS.x + sdx * 2200, y: 4200, w: 88 },
+      ];
+
+      for (let k = 0; k < waypoints.length - 1; k++) {
+        const p0 = waypoints[k], p1 = waypoints[k + 1];
+        const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+        const steps = Math.max(3, Math.ceil(dist / 38));
+        for (let s = 0; s < steps; s++) {
+          const u = s / steps;
+          this.riverPts.push({
+            x: lerp(p0.x, p1.x, u),
+            y: lerp(p0.y, p1.y, u),
+            w: lerp(p0.w, p1.w, u),
+          });
+        }
+      }
+      this.riverPts.push(waypoints[waypoints.length - 1]);
+    }
+
+    // 2. ЖЕЛЕЗНОДОРОЖНАЯ ВЕТКА ЧЕРЕЗ ВСЮ КАРТУ (проходит по западному флангу карты)
+    this.railPts = [];
+    {
+      const qC = this.track[crossI];
+      const rdx = qC.nx, rdy = qC.ny;
+      const tdx = qC.ny, tdy = -qC.nx;
+      const railWaypoints = [
+        { x: qC.x + rdx * 2200 - tdx * 1300, y: qC.y + rdy * 2200 - tdy * 1300 },
+        { x: qC.x + rdx * 600 - tdx * 250, y: qC.y + rdy * 600 - tdy * 250 },
+        { x: qC.x, y: qC.y },
+        { x: qC.x - rdx * 600 - tdx * 250, y: qC.y - rdy * 600 - tdy * 250 },
+        { x: qC.x - rdx * 2200 - tdx * 1300, y: qC.y - rdy * 2200 - tdy * 1300 },
+      ];
+
+      for (let k = 0; k < railWaypoints.length - 1; k++) {
+        const p0 = railWaypoints[k], p1 = railWaypoints[k + 1];
+        const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+        const steps = Math.max(3, Math.ceil(dist / 20));
+        for (let s = 0; s < steps; s++) {
+          const u = s / steps;
+          this.railPts.push({
+            x: lerp(p0.x, p1.x, u),
+            y: lerp(p0.y, p1.y, u),
+          });
+        }
+      }
+      this.railPts.push(railWaypoints[railWaypoints.length - 1]);
+    }
+
     // Мини-карта: осевая линия, река и ж/д линия в маленький холст.
     {
       const ms = Math.min(96 / (b.maxX - b.minX), 70 / (b.maxY - b.minY));
@@ -271,32 +366,30 @@ export class TiltRacer implements Scene {
       mg.scale(2, 2);
       mg.translate(4, 4);
 
-      // 1. Реки на миникарте (синие линии через всю карту)
-      for (const f of this.feats) {
-        if (f.kind === 'cross') continue;
-        const q = this.track[f.i];
-        const rx = q.nx, ry = q.ny;
+      // 1. Река на миникарте
+      if (this.riverPts.length > 1) {
         mg.strokeStyle = '#2980b9';
         mg.lineWidth = 3.5;
         mg.beginPath();
-        const p0x = (q.x - rx * 3200 - b.minX) * ms, p0y = (q.y - ry * 3200 - b.minY) * ms;
-        const p1x = (q.x + rx * 3200 - b.minX) * ms, p1y = (q.y + ry * 3200 - b.minY) * ms;
-        mg.moveTo(p0x, p0y); mg.lineTo(p1x, p1y);
+        for (let k = 0; k < this.riverPts.length; k++) {
+          const pt = this.riverPts[k];
+          const px = (pt.x - b.minX) * ms, py = (pt.y - b.minY) * ms;
+          k === 0 ? mg.moveTo(px, py) : mg.lineTo(px, py);
+        }
         mg.stroke();
       }
 
-      // 2. Ж/д линия на миникарте (пунктир через всю карту)
-      for (const f of this.feats) {
-        if (f.kind !== 'cross') continue;
-        const q = this.track[f.i];
-        const rx = q.nx, ry = q.ny;
+      // 2. Ж/д линия на миникарте
+      if (this.railPts.length > 1) {
         mg.strokeStyle = '#8a92a3';
         mg.lineWidth = 2;
         mg.setLineDash([3, 3]);
         mg.beginPath();
-        const p0x = (q.x - rx * 3200 - b.minX) * ms, p0y = (q.y - ry * 3200 - b.minY) * ms;
-        const p1x = (q.x + rx * 3200 - b.minX) * ms, p1y = (q.y + ry * 3200 - b.minY) * ms;
-        mg.moveTo(p0x, p0y); mg.lineTo(p1x, p1y);
+        for (let k = 0; k < this.railPts.length; k++) {
+          const pt = this.railPts[k];
+          const px = (pt.x - b.minX) * ms, py = (pt.y - b.minY) * ms;
+          k === 0 ? mg.moveTo(px, py) : mg.lineTo(px, py);
+        }
         mg.stroke();
         mg.setLineDash([]);
       }
@@ -317,49 +410,125 @@ export class TiltRacer implements Scene {
       this.mapScale = ms;
     }
 
-    // Сооружения ставим на самых прямых участках возле четверти, половины
-    // и трёх четвертей круга: прыгать через реку в повороте — лотерея.
-    const tang = (i: number) => { const t = this.track[((i % n) + n) % n]; return { x: t.ny, y: -t.nx }; };
-    const straightest = (target: number) => {
-      let best = target, bestV = -Infinity;
-      for (let i = target - 50; i <= target + 50; i++) {
-        const a = tang(i - 26), b2 = tang(i + 26), c = tang(i);
-        const v = a.x * b2.x + a.y * b2.y + a.x * c.x + a.y * c.y;
-        if (v > bestV) { bestV = v; best = i; }
-      }
-      return best;
-    };
-    this.feats.push({ kind: 'bridge', i: straightest(Math.floor(n * 0.24)), len: 11 });
-    this.feats.push({ kind: 'jump', i: straightest(Math.floor(n * 0.52)), len: 8 });
-    this.feats.push({ kind: 'cross', i: straightest(Math.floor(n * 0.79)), len: 2 });
     const nearFeat = (i: number, pad: number) => this.feats.some(f => Math.abs(this.rel(i, f.i)) < f.len + pad);
 
-    // Застройка и природный декор за отбойником
-    for (let i = 0; i < n; i += 9) {
-      if (nearFeat(i, 30)) continue;
+    // РЕАЛИСТИЧЕСКОЕ ЗОНИРОВАНИЕ ДЕКОРАЦИЙ
+    this.decor = [];
+    for (let i = 0; i < n; i += 7) {
       const t = this.track[i];
-      for (const side of [1, -1]) {
-        if (this.rng() < 0.38) continue;
-        const off = (t.width + TiltRacer.FENCE + 55 + this.rng() * 140) * side;
-        const x = t.x + t.nx * off, y = t.y + t.ny * off;
-        let ok = true;
-        for (let k = 0; k < n && ok; k += 5) {
-          const q = this.track[k];
-          if ((q.x - x) ** 2 + (q.y - y) ** 2 < (q.width + TiltRacer.FENCE + 40) ** 2) ok = false;
+      const tangA = Math.atan2(-t.nx, t.ny);
+
+      // ЗОНА 1: СТАРТ-ФИНИШ И ПАДДОК (вокруг i = 0)
+      if (i < 65 || i > n - 65) {
+        if (i % 21 === 0) {
+          const off = (t.width + TiltRacer.FENCE + 46);
+          this.decor.push({ x: t.x + t.nx * off, y: t.y + t.ny * off, a: tangA, kind: 5, s: 1.15 });
         }
-        if (!ok) continue;
+        if (i % 42 === 0) {
+          const off = (t.width + TiltRacer.FENCE + 95);
+          this.decor.push({ x: t.x + t.nx * off, y: t.y + t.ny * off, a: 0, kind: 8, s: 1.2 });
+        }
+        if (i % 28 === 0 && i > 10 && i < n - 15) {
+          const off = -(t.width + TiltRacer.FENCE + 48);
+          this.decor.push({ x: t.x + t.nx * off, y: t.y + t.ny * off, a: tangA, kind: 9, s: 1.1 });
+        }
+        if (i === 0) {
+          this.decor.push({ x: t.x, y: t.y, a: tangA, kind: 11, s: 1.0 });
+        }
+        continue;
+      }
 
-        const rv = this.rng();
-        let k = 0;
-        if (rv < 0.32) k = 0;                            // дуб / берёза
-        else if (rv < 0.50) k = 4;                       // пушистая ель
-        else if (rv < 0.68) k = 1 + Math.floor(this.rng() * 3); // дом (1..3)
-        else if (rv < 0.80) k = 5;                       // трибуна со зрителями
-        else if (rv < 0.90) k = 6;                       // связка покрышек
-        else if (rv < 0.96) k = 7;                       // указатель дистанции
-        else k = 8;                                      // мачта освещения
+      // ЗОНА 2: ГОНОЧНЫЕ ВИРАЖИ И ЗОНА БЕЗОПАСНОСТИ (i = 65 .. southI - 35)
+      if (i >= 65 && i < southI - 35) {
+        const curve = Math.abs(this.track[(i + 5) % n].nx - t.nx);
+        if (curve > 0.07) {
+          const off = (t.width + TiltRacer.FENCE + 12);
+          this.decor.push({ x: t.x + t.nx * off, y: t.y + t.ny * off, a: tangA, kind: 6, s: 1.0 });
+        }
+        if (i === 72) {
+          const off = -(t.width + TiltRacer.FENCE + 18);
+          this.decor.push({ x: t.x + t.nx * off, y: t.y + t.ny * off, a: tangA, kind: 7, s: 1.0, text: '150m' });
+        } else if (i === 86) {
+          const off = -(t.width + TiltRacer.FENCE + 18);
+          this.decor.push({ x: t.x + t.nx * off, y: t.y + t.ny * off, a: tangA, kind: 7, s: 1.0, text: '100m' });
+        } else if (i === 100) {
+          const off = -(t.width + TiltRacer.FENCE + 18);
+          this.decor.push({ x: t.x + t.nx * off, y: t.y + t.ny * off, a: tangA, kind: 7, s: 1.0, text: '50m' });
+        }
+        if (i === 120 || i === 180) {
+          const off = (t.width + TiltRacer.FENCE + 38);
+          this.decor.push({ x: t.x + t.nx * off, y: t.y + t.ny * off, a: tangA, kind: 10, s: 1.0 });
+        }
+        if (i % 28 === 0 && this.rng() < 0.6) {
+          const off = -(t.width + TiltRacer.FENCE + 90 + this.rng() * 60);
+          this.decor.push({ x: t.x + t.nx * off, y: t.y + t.ny * off, a: 0, kind: 0, s: 0.9 + this.rng() * 0.4 });
+        }
+        continue;
+      }
 
-        this.decor.push({ x, y, a: Math.atan2(-t.nx, t.ny), kind: k, s: 0.85 + this.rng() * 0.5 });
+      // ЗОНА 3: НАБЕРЕЖНАЯ И РАЗВЕДЁННЫЙ МОСТ (southI - 35 .. southI + 35)
+      if (Math.abs(this.rel(i, southI)) < 35) {
+        if (Math.abs(this.rel(i, southI)) > 12) {
+          if (i === southI - 20) {
+            const off = -(t.width + TiltRacer.FENCE + 55);
+            this.decor.push({ x: t.x + t.nx * off, y: t.y + t.ny * off, a: tangA, kind: 17, s: 1.0 });
+          }
+          if (i % 14 === 0) {
+            const off = (t.width + TiltRacer.FENCE + 18);
+            this.decor.push({ x: t.x + t.nx * off, y: t.y + t.ny * off, a: 0, kind: 8, s: 0.85 });
+          }
+        }
+        continue;
+      }
+
+      // ЗОНА 4: ЗАГОРОДНЫЙ ПОСЁЛОК / ДЕРЕВЕНЬКА (southI + 35 .. crossI - 35)
+      if (i >= southI + 35 && i < crossI - 35) {
+        if (i % 21 === 0) {
+          const side = i % 42 === 0 ? 1 : -1;
+          const off = (t.width + TiltRacer.FENCE + 58 + this.rng() * 15) * side;
+          const hKind = 1 + Math.floor(this.rng() * 3);
+          this.decor.push({ x: t.x + t.nx * off, y: t.y + t.ny * off, a: tangA, kind: hKind, s: 1.05 + this.rng() * 0.2 });
+          this.decor.push({ x: t.x + t.nx * (off - 22 * side), y: t.y + t.ny * (off - 22 * side), a: tangA, kind: 16, s: 1.0 });
+          this.decor.push({ x: t.x + t.nx * (off + 35 * side) + t.ny * 25, y: t.y + t.ny * (off + 35 * side) - t.nx * 25, a: 0, kind: 0, s: 0.85 });
+        }
+        continue;
+      }
+
+      // ЗОНА 5: ЖЕЛЕЗНОДОРОЖНЫЙ ПЕРЕЕЗД И УЗЕЛ (crossI - 35 .. crossI + 35)
+      if (Math.abs(this.rel(i, crossI)) < 35) {
+        if (i === crossI - 12) {
+          const off = (t.width + TiltRacer.FENCE + 32);
+          this.decor.push({ x: t.x + t.nx * off, y: t.y + t.ny * off, a: tangA, kind: 14, s: 1.1 });
+        } else if (i === crossI + 14) {
+          const off = (t.width + TiltRacer.FENCE + 34);
+          this.decor.push({ x: t.x + t.nx * off, y: t.y + t.ny * off, a: tangA, kind: 15, s: 1.0 });
+        }
+        continue;
+      }
+
+      // ЗОНА 6: ГУСТОЙ ХВОЙНЫЙ И ЛИСТВЕННЫЙ ЛЕС (crossI + 35 .. northI - 35)
+      if (i >= crossI + 35 && i < northI - 35) {
+        for (const side of [1, -1]) {
+          if (this.rng() < 0.72) {
+            const off = (t.width + TiltRacer.FENCE + 40 + this.rng() * 120) * side;
+            const treeKind = this.rng() < 0.7 ? 4 : 0;
+            this.decor.push({ x: t.x + t.nx * off, y: t.y + t.ny * off, a: 0, kind: treeKind, s: 0.85 + this.rng() * 0.5 });
+          }
+          if (this.rng() < 0.22) {
+            const off = (t.width + TiltRacer.FENCE + 24 + this.rng() * 30) * side;
+            this.decor.push({ x: t.x + t.nx * off, y: t.y + t.ny * off, a: this.rng() * TAU, kind: this.rng() < 0.5 ? 12 : 13, s: 0.9 });
+          }
+        }
+        continue;
+      }
+
+      // ЗОНА 7: БОЛЬШОЙ КАМЕННЫЙ МОСТ ЧЕРЕЗ РЕКУ (вокруг northI)
+      if (Math.abs(this.rel(i, northI)) < 35) {
+        if (Math.abs(this.rel(i, northI)) > 14 && i % 14 === 0) {
+          const off = (t.width + TiltRacer.FENCE + 20);
+          this.decor.push({ x: t.x + t.nx * off, y: t.y + t.ny * off, a: 0, kind: 8, s: 0.8 });
+        }
+        continue;
       }
     }
 
@@ -918,239 +1087,310 @@ export class TiltRacer implements Scene {
       }
     }
 
-    // застройка: дома, деревья, трибуны, связки шин и указатели
+    // 1. РЕКА ЧЕРЕЗ ВСЮ КАРТУ
+    if (this.riverPts.length > 1) {
+      for (let k = 0; k < this.riverPts.length - 1; k++) {
+        const p0 = this.riverPts[k], p1 = this.riverPts[k + 1];
+        const midX = (p0.x + p1.x) * 0.5, midY = (p0.y + p1.y) * 0.5;
+        if (Math.abs(midX - r.camX) > R + 220 || Math.abs(midY - r.camY) > R + 220) continue;
+
+        const vx = p1.x - p0.x, vy = p1.y - p0.y;
+        const vlen = Math.hypot(vx, vy) || 1;
+        const nx = -vy / vlen, ny = vx / vlen;
+        const hl0 = p0.w, hl1 = p1.w;
+
+        // Песчаный берег
+        g.fillStyle = '#baa474';
+        g.beginPath();
+        g.moveTo(p0.x + nx * (hl0 + 26), p0.y + ny * (hl0 + 26));
+        g.lineTo(p1.x + nx * (hl1 + 26), p1.y + ny * (hl1 + 26));
+        g.lineTo(p1.x - nx * (hl1 + 26), p1.y - ny * (hl1 + 26));
+        g.lineTo(p0.x - nx * (hl0 + 26), p0.y - ny * (hl0 + 26));
+        g.closePath();
+        g.fill();
+
+        // Мокрый песок
+        g.fillStyle = '#8f7b53';
+        g.beginPath();
+        g.moveTo(p0.x + nx * (hl0 + 8), p0.y + ny * (hl0 + 8));
+        g.lineTo(p1.x + nx * (hl1 + 8), p1.y + ny * (hl1 + 8));
+        g.lineTo(p1.x - nx * (hl1 + 8), p1.y - ny * (hl1 + 8));
+        g.lineTo(p0.x - nx * (hl0 + 8), p0.y - ny * (hl0 + 8));
+        g.closePath();
+        g.fill();
+
+        // Водное русло
+        g.fillStyle = '#1c5f9c';
+        g.beginPath();
+        g.moveTo(p0.x + nx * hl0, p0.y + ny * hl0);
+        g.lineTo(p1.x + nx * hl1, p1.y + ny * hl1);
+        g.lineTo(p1.x - nx * hl1, p1.y - ny * hl1);
+        g.lineTo(p0.x - nx * hl0, p0.y - ny * hl0);
+        g.closePath();
+        g.fill();
+
+        // Глубокий фарватер
+        g.fillStyle = '#0d3866';
+        g.beginPath();
+        g.moveTo(p0.x + nx * (hl0 * 0.58), p0.y + ny * (hl0 * 0.58));
+        g.lineTo(p1.x + nx * (hl1 * 0.58), p1.y + ny * (hl1 * 0.58));
+        g.lineTo(p1.x - nx * (hl1 * 0.58), p1.y - ny * (hl1 * 0.58));
+        g.lineTo(p0.x - nx * (hl0 * 0.58), p0.y - ny * (hl0 * 0.58));
+        g.closePath();
+        g.fill();
+
+        // Течение и рябь
+        const waveOff = Math.sin(k * 0.45 + this.t * 3.5) * (hl0 * 0.35);
+        g.strokeStyle = 'rgba(175, 230, 255, 0.32)';
+        g.lineWidth = 2.5;
+        g.beginPath();
+        g.moveTo(midX + nx * waveOff - vx * 0.35, midY + ny * waveOff - vy * 0.35);
+        g.lineTo(midX + nx * waveOff + vx * 0.35, midY + ny * waveOff + vy * 0.35);
+        g.stroke();
+
+        // Пена у берега
+        g.strokeStyle = 'rgba(255, 255, 255, 0.32)';
+        g.lineWidth = 1.8;
+        g.setLineDash([8, 12]);
+        g.beginPath();
+        for (const side of [1, -1]) {
+          g.moveTo(p0.x + nx * (hl0 - 1) * side, p0.y + ny * (hl0 - 1) * side);
+          g.lineTo(p1.x + nx * (hl1 - 1) * side, p1.y + ny * (hl1 - 1) * side);
+        }
+        g.stroke();
+        g.setLineDash([]);
+      }
+    }
+
+    // 2. ЖЕЛЕЗНОДОРОЖНАЯ ВЕТКА ЧЕРЕЗ ВСЮ КАРТУ
+    if (this.railPts.length > 1) {
+      for (let k = 0; k < this.railPts.length - 1; k++) {
+        const p0 = this.railPts[k], p1 = this.railPts[k + 1];
+        const midX = (p0.x + p1.x) * 0.5, midY = (p0.y + p1.y) * 0.5;
+        if (Math.abs(midX - r.camX) > R + 220 || Math.abs(midY - r.camY) > R + 220) continue;
+
+        const vx = p1.x - p0.x, vy = p1.y - p0.y;
+        const vlen = Math.hypot(vx, vy) || 1;
+        const ux = vx / vlen, uy = vy / vlen;
+        const nx = -uy, ny = ux;
+
+        // Балластная гравийная призма
+        g.fillStyle = '#2d251e';
+        g.beginPath();
+        g.moveTo(p0.x + nx * 26, p0.y + ny * 26);
+        g.lineTo(p1.x + nx * 26, p1.y + ny * 26);
+        g.lineTo(p1.x - nx * 26, p1.y - ny * 26);
+        g.lineTo(p0.x - nx * 26, p0.y - ny * 26);
+        g.closePath();
+        g.fill();
+
+        g.fillStyle = '#443c32';
+        g.beginPath();
+        g.moveTo(p0.x + nx * 20, p0.y + ny * 20);
+        g.lineTo(p1.x + nx * 20, p1.y + ny * 20);
+        g.lineTo(p1.x - nx * 20, p1.y - ny * 20);
+        g.lineTo(p0.x - nx * 20, p0.y - ny * 20);
+        g.closePath();
+        g.fill();
+
+        // Деревянная шпала
+        g.fillStyle = '#1e1813';
+        g.beginPath();
+        g.moveTo(midX + nx * 18 - ux * 2.8, midY + ny * 18 - uy * 2.8);
+        g.lineTo(midX - nx * 18 - ux * 2.8, midY - ny * 18 - uy * 2.8);
+        g.lineTo(midX - nx * 18 + ux * 2.8, midY - ny * 18 + uy * 2.8);
+        g.lineTo(midX + nx * 18 + ux * 2.8, midY + ny * 18 + uy * 2.8);
+        g.closePath();
+        g.fill();
+
+        // Стальные рельсы
+        for (const ro of [-9, 9]) {
+          g.strokeStyle = '#5a6270';
+          g.lineWidth = 4;
+          g.beginPath();
+          g.moveTo(p0.x + nx * ro, p0.y + ny * ro);
+          g.lineTo(p1.x + nx * ro, p1.y + ny * ro);
+          g.stroke();
+
+          g.strokeStyle = '#f0f3fa';
+          g.lineWidth = 1.8;
+          g.beginPath();
+          g.moveTo(p0.x + nx * ro, p0.y + ny * ro);
+          g.lineTo(p1.x + nx * ro, p1.y + ny * ro);
+          g.stroke();
+        }
+      }
+    }
+
+    // 3. ЗАСТРОЙКА И ДЕКОРАЦИИ ПО ЗОНАМ
     for (const d of this.decor) {
       if (Math.abs(d.x - r.camX) > R + 70 || Math.abs(d.y - r.camY) > R + 70) continue;
       if (d.kind === 0) {
-        // Лиственное дерево
-        r.circle(d.x + 5, d.y + 6, 24 * d.s, 'rgba(0,0,0,0.28)');
-        r.circle(d.x, d.y, 24 * d.s, '#1f5a2c');
-        r.circle(d.x - 5 * d.s, d.y - 6 * d.s, 14 * d.s, '#2f7a3c');
+        // Лиственное дерево (дуб / берёза)
+        r.circle(d.x + 5 * d.s, d.y + 6 * d.s, 22 * d.s, 'rgba(0,0,0,0.28)');
+        r.circle(d.x, d.y, 23 * d.s, '#1a4e25');
+        r.circle(d.x - 4 * d.s, d.y - 4 * d.s, 16 * d.s, '#267336');
+        r.circle(d.x - 7 * d.s, d.y - 6 * d.s, 9 * d.s, '#3ea352');
       } else if (d.kind === 4) {
-        // Пушистая ель (несколько ярусов кроны)
+        // Пушистая сосна (4 яруса хвои)
         r.circle(d.x + 4, d.y + 5, 20 * d.s, 'rgba(0,0,0,0.25)');
         g.save(); g.translate(d.x, d.y);
         const sr = d.s;
         r.circle(0, 0, 22 * sr, '#0d381c');
         r.circle(0, -6 * sr, 16 * sr, '#144e27');
-        r.circle(0, -12 * sr, 10 * sr, '#226b38');
-        r.circle(-3 * sr, -14 * sr, 4 * sr, '#398b52');
+        r.circle(0, -12 * sr, 11 * sr, '#226b38');
+        r.circle(-3 * sr, -15 * sr, 5 * sr, '#398b52');
         g.restore();
       } else if (d.kind === 5) {
-        // Гоночная трибуна со зрителями
-        const tw = 44 * d.s, th = 22 * d.s;
+        // Главная гоночная трибуна со зрителями
+        const tw = 48 * d.s, th = 24 * d.s;
         g.save(); g.translate(d.x, d.y); g.rotate(d.a);
         r.roundRect(-tw, -th, tw * 2, th * 2, 4, 'rgba(0,0,0,0.3)');
         r.roundRect(-tw + 4, -th + 3, tw * 2 - 8, th * 2 - 6, 3, '#2a3142');
-        // скамейки и зрители (цветные точки)
+        g.fillStyle = '#d63031'; g.fillRect(-tw + 2, -th + 1, tw * 2 - 4, 4);
         for (let row = -1; row <= 1; row++) {
           g.fillStyle = '#4f5b72';
           g.fillRect(-tw + 8, row * 6 - 2, tw * 2 - 16, 3.5);
-          for (let sit = -tw + 12; sit < tw - 12; sit += 8) {
-            const hsh = Math.abs(Math.sin(sit * 13 + row * 7));
-            g.fillStyle = ['#e74c3c', '#3498db', '#f1c40f', '#2ecc71', '#ecf0f1'][Math.floor(hsh * 5)];
+          for (let sit = -tw + 12; sit < tw - 12; sit += 7) {
+            const hsh = Math.abs(Math.sin(sit * 17 + row * 11));
+            g.fillStyle = ['#e74c3c', '#3498db', '#f1c40f', '#2ecc71', '#ecf0f1', '#e67e22'][Math.floor(hsh * 6)];
             g.beginPath(); g.arc(sit, row * 6 - 3, 2.2, 0, TAU); g.fill();
           }
         }
-        // флажки по краям крыши
         g.fillStyle = '#e74c3c';
-        g.beginPath(); g.moveTo(-tw + 8, -th); g.lineTo(-tw + 16, -th - 6); g.lineTo(-tw + 8, -th - 12); g.fill();
+        g.beginPath(); g.moveTo(-tw + 6, -th); g.lineTo(-tw + 16, -th - 6); g.lineTo(-tw + 6, -th - 11); g.fill();
+        g.fillStyle = '#3498db';
+        g.beginPath(); g.moveTo(tw - 6, -th); g.lineTo(tw - 16, -th - 6); g.lineTo(tw - 6, -th - 11); g.fill();
         g.restore();
       } else if (d.kind === 6) {
         // Связки гоночных шин (бело-красные)
         g.save(); g.translate(d.x, d.y); g.rotate(d.a);
         for (let ti = -2; ti <= 2; ti++) {
           const col = Math.abs(ti) % 2 === 0 ? '#ffffff' : '#d93829';
-          r.circle(ti * 10 * d.s, 0, 7 * d.s, '#14161a');
-          r.circle(ti * 10 * d.s, 0, 5.5 * d.s, col);
-          r.circle(ti * 10 * d.s, 0, 2.5 * d.s, '#14161a');
+          r.circle(ti * 9 * d.s, 0, 6.5 * d.s, '#14161a');
+          r.circle(ti * 9 * d.s, 0, 5.2 * d.s, col);
+          r.circle(ti * 9 * d.s, 0, 2.4 * d.s, '#14161a');
         }
         g.restore();
       } else if (d.kind === 7) {
-        // Щит дистанции (100m / 50m)
+        // Щит дистанции (150m / 100m / 50m)
         g.save(); g.translate(d.x, d.y); g.rotate(d.a);
         r.roundRect(-16 * d.s, -10 * d.s, 32 * d.s, 20 * d.s, 2, 'rgba(0,0,0,0.3)');
         r.roundRect(-16 * d.s, -10 * d.s, 32 * d.s, 20 * d.s, 2, '#ffffff');
         r.roundRect(-15 * d.s, -9 * d.s, 30 * d.s, 18 * d.s, 2, '#182030');
-        r.text('100m', 0, 3 * d.s, 9 * d.s, '#ffffff', 'center', 800);
+        r.text(d.text || '100m', 0, 3 * d.s, 9 * d.s, '#ffffff', 'center', 800);
         g.restore();
       } else if (d.kind === 8) {
         // Мачта освещения
         g.save(); g.translate(d.x, d.y);
-        r.circle(0, 0, 5 * d.s, '#4a5366');
-        r.circle(0, 0, 2 * d.s, '#eef2fa');
-        r.glow(0, 0, 20 * d.s, '#ffffff', 0.2);
+        r.circle(0, 0, 6 * d.s, '#4a5366');
+        r.circle(0, 0, 2.5 * d.s, '#eef2fa');
+        r.glow(0, 0, 26 * d.s, '#ffffff', 0.25);
+        g.restore();
+      } else if (d.kind === 9) {
+        // Боксы команд в паддоке
+        const gw = 40 * d.s, gh = 26 * d.s;
+        g.save(); g.translate(d.x, d.y); g.rotate(d.a);
+        r.roundRect(-gw, -gh, gw * 2, gh * 2, 4, 'rgba(0,0,0,0.35)');
+        r.roundRect(-gw, -gh, gw * 2, gh * 2, 3, '#2d3436');
+        r.roundRect(-gw + 5, -gh + 4, gw - 8, gh * 2 - 8, 2, '#1e272e');
+        r.roundRect(3, -gh + 4, gw - 8, gh * 2 - 8, 2, '#1e272e');
+        g.fillStyle = 'rgba(255,255,255,0.12)';
+        for (let rY = -gh + 7; rY < gh - 5; rY += 5) {
+          g.fillRect(-gw + 6, rY, gw - 10, 1.8);
+          g.fillRect(4, rY, gw - 10, 1.8);
+        }
+        g.fillStyle = '#0984e3'; g.fillRect(-gw + 4, -gh + 1, gw * 2 - 8, 3.5);
+        g.restore();
+      } else if (d.kind === 10) {
+        // Судейский пост безопасности
+        g.save(); g.translate(d.x, d.y); g.rotate(d.a);
+        r.roundRect(-12 * d.s, -12 * d.s, 24 * d.s, 24 * d.s, 3, '#e17055');
+        r.roundRect(-9 * d.s, -9 * d.s, 18 * d.s, 18 * d.s, 2, '#dfe6e9');
+        r.circle(0, 0, 3.5 * d.s, '#ff7675');
+        g.fillStyle = '#00b894';
+        g.fillRect(4 * d.s, -7 * d.s, 8 * d.s, 5 * d.s);
+        g.restore();
+      } else if (d.kind === 11) {
+        // Стартовая арка над трассой
+        const aw = 54 * d.s, ah = 10 * d.s;
+        g.save(); g.translate(d.x, d.y); g.rotate(d.a);
+        g.fillStyle = '#2d3436'; g.fillRect(-aw, -ah, aw * 2, ah * 2);
+        g.strokeStyle = '#636e72'; g.lineWidth = 1.5;
+        g.strokeRect(-aw, -ah, aw * 2, ah * 2);
+        for (let light = -3; light <= 3; light++) {
+          r.circle(light * 12 * d.s, 0, 3 * d.s, '#ff3838');
+          r.glow(light * 12 * d.s, 0, 10 * d.s, '#ff3838', 0.6);
+        }
+        g.restore();
+      } else if (d.kind === 12) {
+        // Замшелый лесной валун
+        r.circle(d.x + 3, d.y + 3, 10 * d.s, 'rgba(0,0,0,0.22)');
+        r.circle(d.x, d.y, 10 * d.s, '#576574');
+        r.circle(d.x - 2 * d.s, d.y - 2 * d.s, 6 * d.s, '#558b2f');
+      } else if (d.kind === 13) {
+        // Лесной кустарник с цветами
+        r.circle(d.x, d.y, 11 * d.s, '#2e7d32');
+        r.circle(d.x - 3 * d.s, d.y - 2 * d.s, 7 * d.s, '#43a047');
+        r.circle(d.x - 4 * d.s, d.y + 2 * d.s, 1.8 * d.s, '#fff9c4');
+        r.circle(d.x + 3 * d.s, d.y - 3 * d.s, 1.8 * d.s, '#ffffff');
+      } else if (d.kind === 14) {
+        // Будка дежурного по переезду
+        g.save(); g.translate(d.x, d.y); g.rotate(d.a);
+        r.roundRect(-16 * d.s, -14 * d.s, 32 * d.s, 28 * d.s, 3, '#c0392b');
+        r.roundRect(-12 * d.s, -10 * d.s, 24 * d.s, 20 * d.s, 2, '#34495e');
+        g.fillStyle = '#f1c40f'; g.fillRect(-8 * d.s, -6 * d.s, 16 * d.s, 12 * d.s);
+        g.strokeStyle = '#bdc3c7'; g.lineWidth = 1.5;
+        g.beginPath(); g.moveTo(0, -14 * d.s); g.lineTo(0, -24 * d.s); g.stroke();
+        g.restore();
+      } else if (d.kind === 15) {
+        // Склад шпал и рельсов
+        g.save(); g.translate(d.x, d.y); g.rotate(d.a);
+        r.roundRect(-22 * d.s, -14 * d.s, 44 * d.s, 28 * d.s, 3, '#2c3e50');
+        for (let sY = -10; sY <= 10; sY += 5) {
+          g.fillStyle = '#4a3319'; g.fillRect(-18 * d.s, sY * d.s, 36 * d.s, 3.5 * d.s);
+        }
+        g.fillStyle = '#bdc3c7'; g.fillRect(-16 * d.s, 12 * d.s, 32 * d.s, 2 * d.s);
+        g.restore();
+      } else if (d.kind === 16) {
+        // Штакетник деревни
+        g.save(); g.translate(d.x, d.y); g.rotate(d.a);
+        g.fillStyle = '#ecf0f1';
+        for (let pX = -18; pX <= 18; pX += 6) {
+          g.fillRect(pX * d.s, -4 * d.s, 2.5 * d.s, 8 * d.s);
+        }
+        g.fillStyle = '#bdc3c7';
+        g.fillRect(-20 * d.s, -1 * d.s, 40 * d.s, 2 * d.s);
+        g.restore();
+      } else if (d.kind === 17) {
+        // Причал с катером
+        g.save(); g.translate(d.x, d.y); g.rotate(d.a);
+        g.fillStyle = '#795548'; g.fillRect(-12 * d.s, -22 * d.s, 24 * d.s, 44 * d.s);
+        g.fillStyle = '#4e342e';
+        for (let plank = -20; plank <= 20; plank += 6) {
+          g.fillRect(-12 * d.s, plank * d.s, 24 * d.s, 1.2 * d.s);
+        }
+        r.roundRect(16 * d.s, -14 * d.s, 14 * d.s, 28 * d.s, 5, '#0984e3');
+        r.roundRect(18 * d.s, -10 * d.s, 10 * d.s, 14 * d.s, 3, '#ffffff');
         g.restore();
       } else {
-        // Дома (1..3)
+        // Дома деревни (1..3)
         const hw = 34 * d.s, hh = 24 * d.s;
         g.save(); g.translate(d.x, d.y); g.rotate(d.a);
-        g.fillStyle = 'rgba(0,0,0,0.3)'; g.fillRect(-hw + 6, -hh + 7, hw * 2, hh * 2);
-        g.fillStyle = ['#b5523a', '#6a7890', '#b89a5a'][d.kind - 1]; g.fillRect(-hw, -hh, hw * 2, hh * 2);
+        g.fillStyle = 'rgba(0,0,0,0.32)'; g.fillRect(-hw + 6, -hh + 8, hw * 2, hh * 2);
+        const wallCols = ['#e0d7c5', '#8a5d3b', '#5a6270'];
+        g.fillStyle = wallCols[d.kind - 1]; g.fillRect(-hw, -hh, hw * 2, hh * 2);
+        const roofCols = ['#c0392b', '#4a2f13', '#2c3e50'];
+        g.fillStyle = roofCols[d.kind - 1]; g.fillRect(-hw, -hh, hw * 2, hh * 1.05);
+        g.fillStyle = 'rgba(255,255,255,0.35)'; g.fillRect(-hw, -hh, hw * 2, 2.5);
         g.fillStyle = 'rgba(0,0,0,0.22)'; g.fillRect(-hw, 0, hw * 2, hh);
-        g.fillStyle = 'rgba(255,255,255,0.35)'; g.fillRect(-hw, -1, hw * 2, 2);
-        g.fillStyle = '#3a3038'; g.fillRect(hw * 0.4, -hh * 0.7, 7, 7);
+        g.fillStyle = '#f1c40f';
+        g.fillRect(-hw + 7, -hh + 6, 8 * d.s, 7 * d.s);
+        g.fillRect(hw - 15 * d.s, -hh + 6, 8 * d.s, 7 * d.s);
+        g.fillStyle = '#833420'; g.fillRect(hw * 0.45, -hh - 6 * d.s, 7 * d.s, 8 * d.s);
+        r.circle(hw * 0.45 + 3, -hh - 10 * d.s, 4 * d.s, 'rgba(255,255,255,0.45)');
+        r.circle(hw * 0.45 + 5, -hh - 16 * d.s, 6 * d.s, 'rgba(255,255,255,0.28)');
         g.restore();
-      }
-    }
-
-    // РЕКИ ЧЕРЕЗ ВСЮ КАРТУ (под обычным и разводным мостами)
-    for (const f of this.feats) {
-      if (f.kind === 'cross') continue;
-      const q = this.track[f.i];
-      const rx = q.nx, ry = q.ny;
-      const tx = q.ny, ty = -q.nx;
-      const dx = r.camX - q.x, dy = r.camY - q.y;
-      const distToRiverLine = Math.abs(dx * tx + dy * ty);
-      const hl = f.kind === 'jump' ? 82 : 62;
-      if (distToRiverLine > R + hl + 180) continue;
-
-      const uCam = dx * rx + dy * ry;
-      const u0 = Math.max(-4200, uCam - R - 220);
-      const u1 = Math.min(4200, uCam + R + 220);
-      if (u0 >= u1) continue;
-
-      // 1. Песчано-каменистый берег
-      g.fillStyle = '#baa474';
-      g.beginPath();
-      g.moveTo(q.x + rx * u1 + tx * (hl + 28), q.y + ry * u1 + ty * (hl + 28));
-      g.lineTo(q.x + rx * u0 + tx * (hl + 28), q.y + ry * u0 + ty * (hl + 28));
-      g.lineTo(q.x + rx * u0 - tx * (hl + 28), q.y + ry * u0 - ty * (hl + 28));
-      g.lineTo(q.x + rx * u1 - tx * (hl + 28), q.y + ry * u1 - ty * (hl + 28));
-      g.closePath();
-      g.fill();
-
-      // Мокрый темный песок у уреза воды
-      g.fillStyle = '#8f7b53';
-      g.beginPath();
-      g.moveTo(q.x + rx * u1 + tx * (hl + 9), q.y + ry * u1 + ty * (hl + 9));
-      g.lineTo(q.x + rx * u0 + tx * (hl + 9), q.y + ry * u0 + ty * (hl + 9));
-      g.lineTo(q.x + rx * u0 - tx * (hl + 9), q.y + ry * u0 - ty * (hl + 9));
-      g.lineTo(q.x + rx * u1 - tx * (hl + 9), q.y + ry * u1 - ty * (hl + 9));
-      g.closePath();
-      g.fill();
-
-      // 2. Основное русло реки
-      g.fillStyle = '#1c5f9c';
-      g.beginPath();
-      g.moveTo(q.x + rx * u1 + tx * hl, q.y + ry * u1 + ty * hl);
-      g.lineTo(q.x + rx * u0 + tx * hl, q.y + ry * u0 + ty * hl);
-      g.lineTo(q.x + rx * u0 - tx * hl, q.y + ry * u0 - ty * hl);
-      g.lineTo(q.x + rx * u1 - tx * hl, q.y + ry * u1 - ty * hl);
-      g.closePath();
-      g.fill();
-
-      // Глубокий фарватер по центру
-      g.fillStyle = '#0d3866';
-      g.beginPath();
-      g.moveTo(q.x + rx * u1 + tx * (hl * 0.62), q.y + ry * u1 + ty * (hl * 0.62));
-      g.lineTo(q.x + rx * u0 + tx * (hl * 0.62), q.y + ry * u0 + ty * (hl * 0.62));
-      g.lineTo(q.x + rx * u0 - tx * (hl * 0.62), q.y + ry * u0 - ty * (hl * 0.62));
-      g.lineTo(q.x + rx * u1 - tx * (hl * 0.62), q.y + ry * u1 - ty * (hl * 0.62));
-      g.closePath();
-      g.fill();
-
-      // 3. Течение и блики воды
-      g.strokeStyle = 'rgba(175, 230, 255, 0.28)';
-      g.lineWidth = 3;
-      g.beginPath();
-      const waveStep = 65;
-      const startW = Math.floor(u0 / waveStep) * waveStep;
-      for (let wu = startW; wu <= u1; wu += waveStep) {
-        const off = Math.sin(wu * 0.04 + this.t * 3.5) * (hl * 0.4);
-        const wx = q.x + rx * wu + tx * off;
-        const wy = q.y + ry * wu + ty * off;
-        g.moveTo(wx - rx * 28, wy - ry * 28);
-        g.lineTo(wx + rx * 28, wy + ry * 28);
-      }
-      g.stroke();
-
-      // Пена у береговой линии
-      g.strokeStyle = 'rgba(255, 255, 255, 0.35)';
-      g.lineWidth = 2;
-      g.setLineDash([12, 14]);
-      g.beginPath();
-      for (const side of [1, -1]) {
-        g.moveTo(q.x + rx * u0 + tx * (hl - 1) * side, q.y + ry * u0 + ty * (hl - 1) * side);
-        g.lineTo(q.x + rx * u1 + tx * (hl - 1) * side, q.y + ry * u1 + ty * (hl - 1) * side);
-      }
-      g.stroke();
-      g.setLineDash([]);
-    }
-
-    // ЖЕЛЕЗНОДОРОЖНАЯ ВЕТКА ЧЕРЕЗ ВСЮ КАРТУ
-    for (const f of this.feats) {
-      if (f.kind !== 'cross') continue;
-      const q = this.track[f.i];
-      const rx = q.nx, ry = q.ny;
-      const tx = q.ny, ty = -q.nx;
-      const dx = r.camX - q.x, dy = r.camY - q.y;
-      const distToRail = Math.abs(dx * tx + dy * ty);
-      if (distToRail > R + 220) continue;
-
-      const uCam = dx * rx + dy * ry;
-      const u0 = Math.max(-4200, uCam - R - 220);
-      const u1 = Math.min(4200, uCam + R + 220);
-      if (u0 >= u1) continue;
-
-      // 1. Балластная гравийная призма насыпи
-      g.fillStyle = '#2d251e';
-      g.beginPath();
-      g.moveTo(q.x + rx * u1 + tx * 26, q.y + ry * u1 + ty * 26);
-      g.lineTo(q.x + rx * u0 + tx * 26, q.y + ry * u0 + ty * 26);
-      g.lineTo(q.x + rx * u0 - tx * 26, q.y + ry * u0 - ty * 26);
-      g.lineTo(q.x + rx * u1 - tx * 26, q.y + ry * u1 - ty * 26);
-      g.closePath();
-      g.fill();
-
-      g.fillStyle = '#443c32';
-      g.beginPath();
-      g.moveTo(q.x + rx * u1 + tx * 21, q.y + ry * u1 + ty * 21);
-      g.lineTo(q.x + rx * u0 + tx * 21, q.y + ry * u0 + ty * 21);
-      g.lineTo(q.x + rx * u0 - tx * 21, q.y + ry * u0 - ty * 21);
-      g.lineTo(q.x + rx * u1 - tx * 21, q.y + ry * u1 - ty * 21);
-      g.closePath();
-      g.fill();
-
-      // 2. Деревянные шпалы со стальными подкладками
-      const tieStep = 16;
-      const startTie = Math.floor(u0 / tieStep) * tieStep;
-      g.fillStyle = '#1e1813';
-      g.strokeStyle = '#4e5462';
-      g.lineWidth = 1;
-      for (let tu = startTie; tu <= u1; tu += tieStep) {
-        const cx = q.x + rx * tu, cy = q.y + ry * tu;
-        // шпала
-        g.beginPath();
-        g.moveTo(cx + tx * 18 - rx * 2.8, cy + ty * 18 - ry * 2.8);
-        g.lineTo(cx - tx * 18 - rx * 2.8, cy - ty * 18 - ry * 2.8);
-        g.lineTo(cx - tx * 18 + rx * 2.8, cy - ty * 18 + ry * 2.8);
-        g.lineTo(cx + tx * 18 + rx * 2.8, cy + ty * 18 + ry * 2.8);
-        g.closePath();
-        g.fill();
-        // металлические накладки под рельсы
-        for (const ro of [-9, 9]) {
-          g.strokeRect(cx + tx * ro - 3, cy + ty * ro - 3, 6, 6);
-        }
-      }
-
-      // 3. Непрерывные стальные рельсы
-      for (const ro of [-9, 9]) {
-        // Тень подошвы рельса
-        g.strokeStyle = '#5a6270';
-        g.lineWidth = 4;
-        g.beginPath();
-        g.moveTo(q.x + rx * u0 + tx * ro, q.y + ry * u0 + ty * ro);
-        g.lineTo(q.x + rx * u1 + tx * ro, q.y + ry * u1 + ty * ro);
-        g.stroke();
-
-        // Зеркальная полированная головка рельса
-        g.strokeStyle = '#f0f3fa';
-        g.lineWidth = 1.8;
-        g.beginPath();
-        g.moveTo(q.x + rx * u0 + tx * ro, q.y + ry * u0 + ty * ro);
-        g.lineTo(q.x + rx * u1 + tx * ro, q.y + ry * u1 + ty * ro);
-        g.stroke();
       }
     }
 
@@ -1446,14 +1686,39 @@ export class TiltRacer implements Scene {
       const q = at(f.i);
       if (Math.abs(q.x - r.camX) > R + 300 || Math.abs(q.y - r.camY) > R + 300) continue;
       const tx = q.ny, ty = -q.nx;
-      if (f.kind !== 'cross') {
-        // перила моста по самой кромке
-        g.strokeStyle = '#d8b25a'; g.lineWidth = 6; g.lineJoin = 'round';
+      if (f.kind === 'bridge') {
+        // БОЛЬШОЙ КАМЕННЫЙ И АРОЧНЫЙ МОСТ С ПЕРИЛАМИ И ФОНАРЯМИ
+        const ext = q.width + 6;
+        // Мощные каменные быки-устои моста в русле реки
+        for (const bSide of [-1, 1]) {
+          const pierI = f.i + (f.len - 2) * bSide;
+          const pt = at(pierI);
+          g.fillStyle = '#2c3e50';
+          r.roundRect(pt.x + pt.nx * (ext + 14) - 8, pt.y + pt.ny * (ext + 14) - 8, 16, 16, 3, '#2c3e50');
+          r.roundRect(pt.x - pt.nx * (ext + 14) - 8, pt.y - pt.ny * (ext + 14) - 8, 16, 16, 3, '#2c3e50');
+          // Декоративные золотистые фонари моста
+          r.circle(pt.x + pt.nx * (ext + 14), pt.y + pt.ny * (ext + 14), 4, '#f1c40f');
+          r.glow(pt.x + pt.nx * (ext + 14), pt.y + pt.ny * (ext + 14), 16, '#f39c12', 0.6);
+          r.circle(pt.x - pt.nx * (ext + 14), pt.y - pt.ny * (ext + 14), 4, '#f1c40f');
+          r.glow(pt.x - pt.nx * (ext + 14), pt.y - pt.ny * (ext + 14), 16, '#f39c12', 0.6);
+        }
+
+        // Ажурные стальные фермы моста по кромкам
+        g.strokeStyle = '#34495e'; g.lineWidth = 8; g.lineJoin = 'round';
         for (const side of [1, -1]) {
           g.beginPath();
-          for (let i = f.i - f.len - 5; i <= f.i + f.len + 5; i++) {
+          for (let i = f.i - f.len - 3; i <= f.i + f.len + 3; i++) {
             const t = at(i);
-            g.lineTo(t.x + t.nx * (t.width + 6) * side, t.y + t.ny * (t.width + 6) * side);
+            g.lineTo(t.x + t.nx * ext * side, t.y + t.ny * ext * side);
+          }
+          g.stroke();
+        }
+        g.strokeStyle = '#bdc3c7'; g.lineWidth = 3;
+        for (const side of [1, -1]) {
+          g.beginPath();
+          for (let i = f.i - f.len - 3; i <= f.i + f.len + 3; i++) {
+            const t = at(i);
+            g.lineTo(t.x + t.nx * ext * side, t.y + t.ny * ext * side);
           }
           g.stroke();
         }
