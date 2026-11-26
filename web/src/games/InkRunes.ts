@@ -3,7 +3,7 @@ import { Scene, SceneContext, owns } from '../core/Engine';
 import { Shell } from '../core/Shell';
 import { buildRuneRecognizer, buildRuneTemplates, Pt } from '../core/GestureRecognizer';
 import { PointerCursor } from '../input/PointerCursor';
-import { clamp, compact, damp, makeRng, TAU } from '../core/math';
+import { clamp, compact, makeRng, TAU } from '../core/math';
 
 type FoeType = 'imp' | 'knight' | 'bat' | 'golem' | 'frost' | 'shaman' | 'boss';
 
@@ -16,20 +16,21 @@ const ELEM: Record<Elem, { name: string; color: string; symbol: string }> = {
   air:   { name: 'вихрь',  color: '#b388ff', symbol: '◎' },
   steam: { name: 'пар',    color: '#f2f6ff', symbol: '≋' },
 };
-interface Foe {
-  x: number; y: number; r: number; hp: number; maxHp: number;
-  speed: number; type: FoeType;
-  frozen: number; burn: number; alive: boolean; wob: number; hurt: number;
+/** Данные отрисовки: гостю не нужны скорость, маршрут или таймеры ИИ. */
+interface FoeView extends Pt {
+  r: number; hp: number; maxHp: number; type: FoeType;
+  frozen: number; burn: number; wob: number; hurt: number;
+  /** Оберег шамана и босса и оглушение после его сбития. */
+  ward: Elem | null; stun: number;
+}
+interface Foe extends FoeView {
+  speed: number; alive: boolean;
   /** Метка «уже задет этим заклинанием» — для цепной молнии. */
   mark: number;
   /** Номер точки маршрута, к которой идёт пеший враг; -1 — летит напрямик. */
   wp: number;
   /** Таймеры босса: призыв и огненный шар. */
   t1: number; t2: number;
-  /** Щит-оберег шамана и босса: пробивается только этой стихией. */
-  ward: Elem | null;
-  /** Оберег сбит: враг оглушён и уязвим, сек. */
-  stun: number;
   /** Чтобы «иммунитет» и «×2» не сыпались каждый кадр. */
   msgT: number;
 }
@@ -95,6 +96,59 @@ const FOE: Record<FoeType, { r: number; pts: number; dmg: number; weak: Elem | n
 /** Короткоживущий рисованный эффект заклинания. */
 interface Fx { kind: 'ring' | 'bolt'; x: number; y: number; t: number; life: number; radius: number; color: string; pts: number[]; }
 
+type Player = 1 | 2;
+interface Spellbook {
+  mana: number;
+  cooldowns: Record<Rune, number>;
+  /** Первая половина обычного комбо, со временем до истечения. */
+  lastCast: { rune: Rune; t: number } | null;
+  /** Последние личные руны для тройного комбо лечения. */
+  history: { rune: Rune; t: number }[];
+}
+const newSpellbook = (): Spellbook => ({
+  mana: 100, cooldowns: { fire: 0, ice: 0, shield: 0, chain: 0, vortex: 0 }, lastCast: null, history: [],
+});
+
+interface CoopRound {
+  role: Player;
+  seed: number;
+  sent: number;
+  lastSentAt: number;
+  seenState: number;
+  seenEvent: number;
+  cursor: (Pt & { drawing: boolean }) | null;
+  partnerRune: Rune | null;
+  pendingCast: { player: Player; rune: Rune; at: number } | null;
+  coins: number;
+  foes: FoeView[];
+  bolts: Pt[];
+}
+
+const FUSION_WINDOW = 4;
+const FUSIONS = {
+  steam: { name: '⚡ КООП: ПАРОВОЙ СВЕРХВЗРЫВ!', color: '#e8f4ff' },
+  storm: { name: '⚡ КООП: ГРОЗОВОЙ ВИХРЬ!', color: '#d8c8ff' },
+  resonance: { name: '⚡ КООП: РЕЗОНАНС СТИХИЙ!', color: '#ffd166' },
+} as const;
+type Fusion = keyof typeof FUSIONS;
+
+const FOE_TYPES: readonly FoeType[] = ['imp', 'knight', 'bat', 'golem', 'frost', 'shaman', 'boss'];
+const WARDS: readonly Elem[] = ['fire', 'ice', 'elec', 'air', 'steam'];
+// Ограничиваем только призыв босса в коопе, чтобы все враги влезали в каждый снимок (<1.5 КБ).
+const COOP_FOE_LIMIT = 40;
+// [type, x, y, hp/1000, flags]: лёд, огонь, оглушение, вспышка | оберег | фаза анимации.
+type FoePacket = [type: number, x: number, y: number, health: number, flags: number];
+type FxPacket = [x: number, y: number, radius: number, life: number, color: string, ...points: number[]];
+type VortexPacket = [x: number, y: number, time: number, fire: boolean];
+const wirePos = (p: number, size: number) => Math.round(clamp(p / Math.max(1, size), 0, 1) * 1000) / 1000;
+const inRange = (v: unknown, min: number, max: number): v is number =>
+  typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
+const count = (v: unknown, max = Number.MAX_SAFE_INTEGER): v is number => inRange(v, 0, max) && Number.isSafeInteger(v);
+const isList = (v: unknown): v is unknown[] => Array.isArray(v);
+const isRune = (v: unknown): v is Rune => RUNES.some(r => r === v);
+const isVortexPacket = (v: unknown): v is VortexPacket => isList(v) && v.length === 4
+  && inRange(v[0], 0, 1) && inRange(v[1], 0, 1) && inRange(v[2], 0, 30) && typeof v[3] === 'boolean';
+
 /**
  * INK RUNES — «пишем» заклинания пером в воздухе.
  *
@@ -129,7 +183,6 @@ export class InkRunes implements Scene {
   private fx: Fx[] = [];
   private hp = 100;
   private maxHp = 100;
-  private mana = 100;
   private shield = 0;
   private score = 0;
   private wave = 0;
@@ -141,26 +194,20 @@ export class InkRunes implements Scene {
   private stamp = 0;
 
   private message: { text: string; color: string; t: number } | null = null;
-  private cooldowns: Record<Rune, number> = { fire: 0, ice: 0, shield: 0, chain: 0, vortex: 0 };
   private vortexTimer = 0;
   private vortexX = 0;
   private vortexY = 0;
   private vortexFire = false;
   /** Огненное кольцо вокруг ядра, сек. */
   private fireRing = 0;
-  /** Последняя руна — первая половина возможного комбо. */
-  private lastCast: { rune: Rune; t: number } | null = null;
   private unlocked: ComboId[] = [];
   private unlockFlash = 0;
   /** Очередь врагов волны: они выходят группами, а не всей толпой сразу. */
   private queue: { type: FoeType; x: number; at: number }[] = [];
   private waveClock = 0;
-  /** Последние руны с отметкой времени — для тройного комбо лечения. */
-  private history: { rune: Rune; t: number }[] = [];
+  private books = [newSpellbook(), newSpellbook()] as const;
+  private coop: CoopRound | null = null;
   private healCd = 0;
-  private partnerPos = { x: 200, y: 300 };
-  private partnerCastT = 3.0;
-  private partnerLastRune: Rune | null = null;
   private coopFusionT = 0;
   private coopFusionName = '';
 
@@ -191,26 +238,38 @@ export class InkRunes implements Scene {
   enter(ctx: SceneContext) {
     this.ctxRef = ctx;
     this.restart();
+    duel.on(this.onDuel);
+  }
+
+  exit() {
+    duel.off(this.onDuel);
+    this.coop = null;
+    this.ctxRef = null;
   }
 
   suspend(ctx: SceneContext) { this.shell.pause(ctx); }
 
   private restart() {
     const ctx = this.ctxRef!;
-    this.rng = makeRng((Date.now() & 0xffff) | 3);
+    this.coop = duel.connected ? {
+      role: duel.isHost ? 1 : 2, seed: duel.seed, sent: 0, lastSentAt: -Infinity,
+      seenState: 0, seenEvent: 0, cursor: null, partnerRune: null, pendingCast: null, coins: 0, foes: [], bolts: [],
+    } : null;
+    this.coopFusionT = 0; this.coopFusionName = '';
+    this.rng = makeRng(this.coop?.seed ?? ((Date.now() & 0xffff) | 3));
 
     this.cursor.reset(ctx.w / 2, ctx.h * 0.4);
     this.drawing = false; this.stroke.length = 0;
     this.ghost.length = 0; this.ghostT = 0;
     this.foes.length = 0; this.fx.length = 0; this.bolts.length = 0;
     this.maxHp = owns(ctx.save, 'runes_core') ? 130 : 100;
-    this.hp = this.maxHp; this.mana = 100; this.shield = 0;
+    this.hp = this.maxHp; this.shield = 0;
     this.score = 0; this.wave = 0; this.waveDelay = 1.0; this.kills = 0;
     this.over = false; this.overTimer = 0; this.message = null;
     this.vortexTimer = 0; this.vortexFire = false; this.fireRing = 0;
-    this.lastCast = null; this.unlocked = []; this.unlockFlash = 0;
-    this.queue = []; this.waveClock = 0; this.history = []; this.healCd = 0;
-    this.cooldowns = { fire: 0, ice: 0, shield: 0, chain: 0, vortex: 0 };
+    this.unlocked = []; this.unlockFlash = 0;
+    this.queue = []; this.waveClock = 0; this.healCd = 0;
+    this.books = [newSpellbook(), newSpellbook()];
 
     if (!this.bound) { ctx.input.onEvent(this.onEvent); this.bound = true; }
     // Эти игры рисуются прямо в экранных координатах, поэтому камеру ставим
@@ -222,7 +281,7 @@ export class InkRunes implements Scene {
     this.shell.begin(ctx);
   }
 
-  private core(ctx: SceneContext) { return { x: ctx.w / 2, y: ctx.h - 62 }; }
+  private core(ctx: SceneContext) { return { x: ctx.w / 2, y: this.coop ? ctx.h * 0.89 : ctx.h - 62 }; }
 
   private say(text: string, color: string, t = 1.3) { this.message = { text, color, t }; }
 
@@ -247,7 +306,7 @@ export class InkRunes implements Scene {
     if (pts.length < 8 || len < 60) { this.ghostT = 0; return; }
 
     const match = this.rec.recognize(pts);
-    if (!match || match.score < InkRunes.MIN_SCORE) {
+    if (!match || match.score < InkRunes.MIN_SCORE || !isRune(match.name)) {
       this.ghostColor = '#ff7070';
       this.say('руна не распознана', '#ff8080');
       ctx.audio.fail();
@@ -255,7 +314,12 @@ export class InkRunes implements Scene {
     }
     let cx = 0, cy = 0;
     for (const p of pts) { cx += p.x; cy += p.y; }
-    this.cast(ctx, match.name as Rune, cx / pts.length, cy / pts.length);
+    const x = cx / pts.length, y = cy / pts.length;
+    if (this.coop?.role === 2) {
+      this.sendCoopEvent({ k: 'cast', r: match.name, x: wirePos(x, ctx.w), y: wirePos(y, ctx.h) });
+    } else {
+      this.cast(ctx, match.name, x, y);
+    }
   }
 
   private findCombo(a: Rune, b: Rune): Combo | null {
@@ -266,23 +330,26 @@ export class InkRunes implements Scene {
     return null;
   }
 
-  private cast(ctx: SceneContext, rune: Rune, x: number, y: number) {
+  private cast(ctx: SceneContext, rune: Rune, x: number, y: number, player: Player = 1) {
+    const book = this.books[player - 1];
     const info = RUNE_INFO[rune];
-    if (this.cooldowns[rune] > 0) {
-      this.say(`${info.name}: ещё заряжается`, '#ffd166');
-      ctx.audio.tick();
+    const reason = book.cooldowns[rune] > 0 ? 'cd' : book.mana < info.cost ? 'mana' : null;
+    if (reason) {
+      if (player === 2) this.sendCoopEvent({ k: 'reject', r: rune, why: reason });
+      else this.castBlocked(ctx, rune, reason);
       return;
     }
-    if (this.mana < info.cost) {
-      this.say(`${info.name}: мало маны`, '#6b9cff');
-      ctx.audio.fail();
-      return;
+    book.mana -= info.cost;
+    book.cooldowns[rune] = info.cd;
+    const firstFx = this.fx.length;
+    if (player === 1) {
+      this.ghostColor = info.color;
+      this.say(info.name, info.color);
+      ctx.input.vibrate(35);
+    } else if (this.coop) {
+      this.coop.partnerRune = rune;
+      ctx.r.popup(x, y - 20, `СОЮЗНИК: ${info.name}`, info.color, 14);
     }
-    this.mana -= info.cost;
-    this.cooldowns[rune] = info.cd;
-    this.ghostColor = info.color;
-    this.say(info.name, info.color);
-    ctx.input.vibrate(35);
     ctx.audio.cast();
     const { r } = ctx;
 
@@ -327,22 +394,23 @@ export class InkRunes implements Scene {
     }
 
     // Вторая руна комбо? Тогда поверх неё срабатывает третье заклинание.
-    const prev = this.lastCast;
+    const prev = book.lastCast;
     const combo = prev && prev.rune !== rune ? this.findCombo(prev.rune, rune) : null;
     if (combo) {
-      this.lastCast = null;
-      this.combo(ctx, combo, x, y);
+      book.lastCast = null;
+      this.combo(ctx, combo, x, y, player);
     } else {
-      this.lastCast = { rune, t: COMBO_WINDOW };
+      book.lastCast = { rune, t: COMBO_WINDOW };
     }
 
     // Лечение: три нужные руны подряд. Сложно собрать в бою — зато чинит ядро.
-    this.history.push({ rune, t: this.t });
-    if (this.history.length > 3) this.history.shift();
-    if (this.wave >= HEAL_WAVE && this.healCd <= 0 && this.history.length === 3
-        && this.t - this.history[0].t < HEAL_WINDOW
-        && HEAL_RUNES.every(h => this.history.some(x => x.rune === h))) {
-      this.history.length = 0;
+    this.rememberRune(book, rune);
+    const history = book.history;
+    const healed = this.wave >= HEAL_WAVE && this.healCd <= 0 && history.length === 3
+      && this.t - history[0].t < HEAL_WINDOW
+      && HEAL_RUNES.every(h => history.some(entry => entry.rune === h));
+    if (healed) {
+      history.length = 0;
       this.healCd = 18;
       this.hp = Math.min(this.maxHp, this.hp + 35);
       const c = this.core(ctx);
@@ -352,6 +420,284 @@ export class InkRunes implements Scene {
       this.say('ИСЦЕЛЕНИЕ +35', '#7dffb0', 2);
       ctx.audio.win();
     }
+
+    if (this.coop?.role === 1) {
+      // Передаём и реальные дуги молнии: гость не угадывает попадания по своим снимкам.
+      const effects: FxPacket[] = [];
+      for (let i = firstFx; i < this.fx.length; i++) {
+        const f = this.fx[i];
+        const packet: FxPacket = [wirePos(f.x, ctx.w), wirePos(f.y, ctx.h), f.radius, f.life, f.color];
+        for (let j = 0; j < f.pts.length; j++) packet.push(wirePos(f.pts[j], j % 2 === 0 ? ctx.w : ctx.h));
+        effects.push(packet);
+      }
+      this.sendCoopEvent({ k: 'cast', r: rune, p: player, x: wirePos(x, ctx.w), y: wirePos(y, ctx.h),
+        co: combo ? COMBOS.indexOf(combo) : -1, hl: healed, fx: effects });
+      this.fuse(ctx, this.coop, player, rune, x, y);
+    }
+  }
+
+  private rememberRune(book: Spellbook, rune: Rune) {
+    book.history.push({ rune, t: this.t });
+    if (book.history.length > 3) book.history.shift();
+  }
+
+  private castBlocked(ctx: SceneContext, rune: Rune, why: 'cd' | 'mana' | 'wait') {
+    const { name } = RUNE_INFO[rune];
+    if (why === 'mana') {
+      this.say(`${name}: мало маны`, '#6b9cff');
+      ctx.audio.fail();
+    } else {
+      this.say(why === 'cd' ? `${name}: ещё заряжается` : 'Ведущий не готов', '#ffd166');
+      ctx.audio.tick();
+    }
+  }
+
+  private fuse(ctx: SceneContext, coop: CoopRound, player: Player, rune: Rune, x: number, y: number) {
+    const prev = coop.pendingCast;
+    if (!prev || prev.player === player || this.t - prev.at > FUSION_WINDOW) {
+      coop.pendingCast = { player, rune, at: this.t };
+      return;
+    }
+    // Обе руны израсходованы: одна и та же руна не запускает несколько слияний.
+    coop.pendingCast = null;
+    const pair = (a: Rune, b: Rune) => (prev.rune === a && rune === b) || (prev.rune === b && rune === a);
+    const fusion = pair('fire', 'ice') ? 'steam' : pair('vortex', 'chain') ? 'storm' : 'resonance';
+    for (const f of this.foes) {
+      if (!f.alive || f.hp <= 0) continue;
+      if (fusion === 'steam') {
+        this.hurt(f, 65, 'steam', true);
+        f.stun = Math.max(f.stun, 3);
+      } else if (fusion === 'storm') this.hurt(f, 55, 'elec', true);
+      else if (Math.hypot(f.x - x, f.y - y) <= 160) this.hurt(f, 35, 'fire', true);
+    }
+    this.score += 400;
+    this.awardCoins(ctx, 2);
+    this.showFusion(ctx, fusion, x, y);
+    this.sendCoopEvent({ k: 'fusion', f: fusion, x: wirePos(x, ctx.w), y: wirePos(y, ctx.h) });
+  }
+
+  private showFusion(ctx: SceneContext, fusion: Fusion, x: number, y: number) {
+    const { r, audio } = ctx;
+    const { name, color } = FUSIONS[fusion];
+    if (fusion === 'steam') {
+      r.burst(x, y, 34, 380, color, 0.8, 450);
+      r.addShake(12);
+      audio.explode();
+    } else if (fusion === 'storm') {
+      r.burst(x, y, 30, 350, color, 0.7);
+      r.addShake(10);
+      audio.bounce(1.8);
+    } else r.burst(x, y, 20, 240, color, 0.5);
+    this.coopFusionT = 2;
+    this.coopFusionName = name;
+    r.popup(ctx.w / 2, ctx.h * 0.4, name, '#ffd166', 22);
+  }
+
+  private awardCoins(ctx: SceneContext, coins: number) {
+    ctx.save.coins += coins;
+    if (this.coop) this.coop.coins += coins;
+  }
+
+  private sendCoopEvent(event: Record<string, unknown>) {
+    const coop = this.coop;
+    if (coop && duel.connected && coop.seed === duel.seed) duel.sendEvent({ ...event, sd: coop.seed, n: ++coop.sent });
+  }
+
+  private sendCoopState(ctx: SceneContext) {
+    const coop = this.coop;
+    if (!coop || !duel.connected || coop.seed !== duel.seed) return;
+    const minMs = coop.role === 1 ? 55 : 50;
+    // Не собираем массивы боя на тех кадрах, которые всё равно отбросит Duel.
+    if (performance.now() - coop.lastSentAt < minMs) return;
+    const cursor = {
+      cx: wirePos(this.cursor.x, ctx.w), cy: wirePos(this.cursor.y, ctx.h), dr: this.drawing && !this.over,
+      sd: coop.seed, n: ++coop.sent,
+    };
+    if (coop.role === 2) {
+      duel.sendState(cursor, 50);
+    } else {
+      const foes = this.foes.map((f): FoePacket => {
+        const flags = (f.frozen > 0 ? 1 : 0) | (f.burn > 0 ? 2 : 0) | (f.stun > 0 ? 4 : 0) | (f.hurt > 0.03 ? 8 : 0)
+          | ((f.ward ? WARDS.indexOf(f.ward) + 1 : 0) << 4) | (Math.floor(f.wob / TAU * 8) << 7);
+        return [FOE_TYPES.indexOf(f.type), wirePos(f.x, ctx.w), wirePos(f.y, ctx.h),
+          Math.round(clamp(f.hp / f.maxHp, 0, 1) * 1000), flags];
+      });
+      const book = this.books[1];
+      duel.sendState({
+        ...cursor, hp: Math.max(0, this.hp), mh: this.maxHp, sh: this.shield, wv: this.wave,
+        kl: this.kills, sc: this.score, ov: this.over, foes,
+        bolts: this.bolts.map(b => [wirePos(b.x, ctx.w), wirePos(b.y, ctx.h)]),
+        mp: Math.round(book.mana * 10) / 10, cd: RUNES.map(r => Math.ceil(book.cooldowns[r] * 20) / 20),
+        cn: coop.coins, uc: this.unlocked.length, hc: Math.ceil(this.healCd * 10) / 10,
+        fr: Math.max(0, Math.round(this.fireRing * 10) / 10),
+        vr: this.vortexTimer > 0
+          ? [wirePos(this.vortexX, ctx.w), wirePos(this.vortexY, ctx.h), Math.ceil(this.vortexTimer * 10) / 10, this.vortexFire]
+          : null,
+      }, 55);
+    }
+    coop.lastSentAt = performance.now();
+  }
+
+  private onDuel = (m: Record<string, unknown>) => {
+    const ctx = this.ctxRef, coop = this.coop;
+    if (!ctx || !coop || !duel.connected || ctx.scene !== this.name || m.game !== this.name
+        || coop.seed !== duel.seed || m.sd !== coop.seed || !count(m.n) || m.n === 0) return;
+    if (m.t === 'state') {
+      const { cx, cy, dr } = m;
+      if (m.n <= coop.seenState || !inRange(cx, 0, 1) || !inRange(cy, 0, 1) || typeof dr !== 'boolean') return;
+      if (coop.role === 2 && !this.applyCoopWorld(ctx, coop, m)) return;
+      coop.seenState = m.n;
+      coop.cursor = { x: cx, y: cy, drawing: dr };
+      return;
+    }
+    // Снимки и события могут прийти в разном порядке и не вытесняют друг друга.
+    if (m.t !== 'evt' || m.n <= coop.seenEvent) return;
+    if (coop.role === 1) {
+      const { r, x, y } = m;
+      if (m.k !== 'cast' || m.p !== undefined || !isRune(r) || !inRange(x, 0, 1) || !inRange(y, 0, 1)) return;
+      coop.seenEvent = m.n;
+      if (this.over) return;
+      if (this.shell.phase === 'playing') this.cast(ctx, r, x * ctx.w, y * ctx.h, 2);
+      else this.sendCoopEvent({ k: 'reject', r, why: 'wait' });
+    } else if (this.shell.phase !== 'over' && this.receiveCoopEvent(ctx, coop, m)) {
+      coop.seenEvent = m.n;
+    }
+  };
+
+  private applyCoopWorld(ctx: SceneContext, coop: CoopRound, m: Record<string, unknown>): boolean {
+    const { hp, mh, sh, wv, kl, sc, ov, mp, cd, cn, uc, hc, fr, vr } = m;
+    if (!inRange(mh, 1, 130) || !inRange(hp, 0, mh) || !inRange(sh, 0, 100) || !count(wv)
+        || !count(kl) || !count(sc) || typeof ov !== 'boolean' || !inRange(mp, 0, 100)
+        || !isList(cd) || cd.length !== RUNES.length || !count(cn) || cn < coop.coins
+        || !count(uc, COMBOS.length) || !inRange(hc, 0, 18) || !inRange(fr, 0, 7)) return false;
+    if (!cd.every((value, i): value is number => inRange(value, 0, RUNE_INFO[RUNES[i]].cd))) return false;
+    if (vr !== null && !isVortexPacket(vr)) return false;
+    if (!isList(m.foes) || m.foes.length > COOP_FOE_LIMIT || !isList(m.bolts) || m.bolts.length > 4) return false;
+
+    const foes: FoeView[] = [];
+    for (const row of m.foes) {
+      if (!isList(row) || row.length !== 5) return false;
+      const [kind, x, y, health, flags] = row;
+      if (!count(kind, FOE_TYPES.length - 1) || !inRange(x, 0, 1) || !inRange(y, 0, 1)
+          || !count(health, 1000) || !count(flags, 1023)) return false;
+      const ward = (flags >> 4) & 7;
+      if (ward > WARDS.length) return false;
+      const type = FOE_TYPES[kind];
+      foes.push({ x, y, type, r: FOE[type].r, hp: health, maxHp: 1000,
+        frozen: flags & 1, burn: flags & 2, stun: flags & 4, hurt: (flags & 8) ? 0.12 : 0,
+        ward: WARDS[ward - 1] ?? null, wob: (flags >> 7) * TAU / 8 });
+    }
+    const bolts: Pt[] = [];
+    for (const row of m.bolts) {
+      if (!isList(row) || row.length !== 2 || !inRange(row[0], 0, 1) || !inRange(row[1], 0, 1)) return false;
+      bolts.push({ x: row[0], y: row[1] });
+    }
+
+    if (this.shell.phase === 'playing') {
+      if (ov && !this.over) {
+        const c = this.core(ctx);
+        ctx.r.burst(c.x, c.y, 60, 420, '#ffd166', 1);
+        ctx.audio.fail();
+      } else if (hp < this.hp || sh < this.shield) {
+        ctx.r.addShake(hp < this.hp ? 12 : 5);
+        if (hp < this.hp) ctx.r.flash('#ff4040', 0.22);
+      }
+    }
+    this.hp = hp; this.maxHp = mh; this.shield = sh;
+    this.wave = wv; this.kills = kl; this.score = sc; this.over = ov;
+    coop.foes = foes; coop.bolts = bolts;
+    ctx.save.coins += cn - coop.coins;
+    coop.coins = cn;
+    if (uc !== this.unlocked.length) {
+      this.unlocked = COMBOS.slice(0, uc).map(c => c.id);
+      this.unlockFlash = 4;
+      const unlocked = COMBOS[uc - 1];
+      if (unlocked && this.shell.phase === 'playing') {
+        this.say(`НОВОЕ КОМБО · ${unlocked.name}`, unlocked.color, 2.6);
+        ctx.audio.win();
+      }
+    }
+    const book = this.books[1];
+    book.mana = mp;
+    for (let i = 0; i < RUNES.length; i++) book.cooldowns[RUNES[i]] = cd[i];
+    this.healCd = hc; this.fireRing = fr;
+    if (vr === null) this.vortexTimer = 0;
+    else {
+      // В гостевой копии центр воронки хранится в долях экрана, как и враги.
+      [this.vortexX, this.vortexY, this.vortexTimer, this.vortexFire] = vr;
+    }
+    return true;
+  }
+
+  private receiveCoopEvent(ctx: SceneContext, coop: CoopRound, m: Record<string, unknown>): boolean {
+    const playing = this.shell.phase === 'playing';
+    if (m.k === 'wave') {
+      if (!count(m.wv) || m.wv < this.wave) return false;
+      if (playing) this.showWave(m.wv);
+      return true;
+    }
+    if (m.k === 'reject') {
+      if (!isRune(m.r) || (m.why !== 'cd' && m.why !== 'mana' && m.why !== 'wait')) return false;
+      if (playing && !this.over) this.castBlocked(ctx, m.r, m.why);
+      return true;
+    }
+    const { x, y } = m;
+    if (!inRange(x, 0, 1) || !inRange(y, 0, 1)) return false;
+    const px = x * ctx.w, py = y * ctx.h;
+    if (m.k === 'fusion') {
+      if (m.f !== 'steam' && m.f !== 'storm' && m.f !== 'resonance') return false;
+      if (playing) this.showFusion(ctx, m.f, px, py);
+      return true;
+    }
+    const { r: rune, p, co, hl, fx } = m;
+    if (m.k !== 'cast' || !isRune(rune) || (p !== 1 && p !== 2) || (co !== -1 && !count(co, COMBOS.length - 1))
+        || typeof hl !== 'boolean' || !isList(fx) || fx.length > 10) return false;
+    const effects: Fx[] = [];
+    for (const row of fx) {
+      if (!isList(row) || row.length < 5 || row.length > 21 || row.length % 2 !== 1) return false;
+      const [fxX, fxY, radius, life, color] = row;
+      if (!inRange(fxX, 0, 1) || !inRange(fxY, 0, 1) || !inRange(radius, 0, 300) || !inRange(life, 0.1, 1)
+          || typeof color !== 'string' || !/^#[\da-f]{6}$/i.test(color)) return false;
+      const pts: number[] = [];
+      for (let j = 5; j < row.length; j++) {
+        const value = row[j];
+        if (!inRange(value, 0, 1)) return false;
+        pts.push(value * (j % 2 === 1 ? ctx.w : ctx.h));
+      }
+      effects.push({ kind: radius > 0 ? 'ring' : 'bolt', x: fxX * ctx.w, y: fxY * ctx.h,
+        radius, t: life, life, color, pts });
+    }
+
+    const info = RUNE_INFO[rune], combo = co === -1 ? null : COMBOS[co];
+    if (p === 1) coop.partnerRune = rune;
+    else {
+      const book = this.books[1];
+      book.lastCast = combo ? null : { rune, t: COMBO_WINDOW };
+      if (hl) book.history.length = 0;
+      else this.rememberRune(book, rune);
+    }
+    if (!playing) return true;
+    this.fx.push(...effects);
+    if (p === 2) {
+      this.ghostColor = info.color;
+      ctx.input.vibrate(combo ? 60 : 35);
+      this.say(info.name, info.color);
+    } else ctx.r.popup(px, py - 20, `СОЮЗНИК: ${info.name}`, info.color, 14);
+    const center = rune === 'shield' ? this.core(ctx) : { x: px, y: py };
+    ctx.r.burst(center.x, center.y, rune === 'fire' ? 30 : 14, 220, info.color, 0.55);
+    ctx.r.flash(combo?.color ?? info.color, 0.15);
+    ctx.audio.cast();
+    if (rune === 'fire') { ctx.r.addShake(10); ctx.audio.explode(); }
+    if (rune === 'chain' && effects.length) ctx.audio.shot();
+    if (combo) { this.say(`КОМБО · ${combo.name}`, combo.color, 1.8); ctx.audio.win(); }
+    if (hl) { this.say('ИСЦЕЛЕНИЕ +35', '#7dffb0', 2); ctx.audio.win(); }
+    return true;
+  }
+
+  private showWave(wave: number) {
+    if (wave <= 1) return;
+    if (wave % 5 === 1) this.say(HALLS[this.hall(wave)].name, '#ffffff', 2.4);
+    else this.say(wave % 5 === 0 ? 'АРХИДЕМОН' : `ВОЛНА ${wave}`, '#ffffff', 1.6);
   }
 
   /** Урон по площади с линейным спадом; each — добавка для каждого задетого. */
@@ -396,14 +742,14 @@ export class InkRunes implements Scene {
     return true;
   }
 
-  private combo(ctx: SceneContext, c: Combo, x: number, y: number) {
+  private combo(ctx: SceneContext, c: Combo, x: number, y: number, player: Player) {
     const { r } = ctx;
     const core = this.core(ctx);
     this.say(`КОМБО · ${c.name}`, c.color, 1.8);
     this.score += 50;
     r.flash(c.color, 0.22);
     ctx.audio.win();
-    ctx.input.vibrate(60);
+    if (player === 1) ctx.input.vibrate(60);
     switch (c.id) {
       case 'steam':
         // Огонь по льду — взрыв пара втрое шире огненного шара.
@@ -538,24 +884,22 @@ export class InkRunes implements Scene {
 
   update(ctx: SceneContext, dt: number) {
     this.ctxRef = ctx;
-    if (!this.shell.update(ctx, dt)) {
+    const playing = this.shell.update(ctx, dt);
+    const role = this.coop?.role;
+    if (!playing) {
       // Пауза посреди росчерка: бросаем его, иначе по возвращении
       // «дорисуется» мусор.
       if (this.drawing) { this.drawing = false; this.stroke.length = 0; }
+      if (role === 2 && this.over && this.shell.phase !== 'over') this.finishRound(ctx, dt);
+      if (role && this.shell.phase !== 'over') this.sendCoopState(ctx);
       return;
     }
-    const { pen, r, audio } = ctx;
+    const { pen, r } = ctx;
     this.t += dt;
 
     if (this.over) {
-      this.overTimer += dt;
-      if (this.overTimer > 1.2) {
-        this.shell.finish(ctx, {
-          title: 'ЯДРО ПАЛО',
-          score: this.score,
-          note: `волна ${this.wave} · повержено ${this.kills}`,
-        });
-      }
+      this.finishRound(ctx, dt);
+      if (role) this.sendCoopState(ctx);
       return;
     }
 
@@ -590,76 +934,48 @@ export class InkRunes implements Scene {
     }
     if (this.ghostT > 0) this.ghostT -= dt;
 
-    for (const k of RUNES) this.cooldowns[k] = Math.max(0, this.cooldowns[k] - dt);
-    this.mana = Math.min(100, this.mana + dt * (owns(ctx.save, 'perk_mana') ? 12 : 9));
+    if (role === 2) this.tickBook(this.books[1], dt, null);
+    else {
+      this.tickBook(this.books[0], dt, owns(ctx.save, 'perk_mana') ? 12 : 9);
+      if (role === 1) this.tickBook(this.books[1], dt, 9);
+    }
 
     if (this.message) { this.message.t -= dt; if (this.message.t <= 0) this.message = null; }
-    if (this.lastCast) { this.lastCast.t -= dt; if (this.lastCast.t <= 0) this.lastCast = null; }
     this.unlockFlash = Math.max(0, this.unlockFlash - dt);
     for (const f of this.fx) f.t -= dt;
     compact(this.fx, (f) => f.t > 0);
 
-    // --- волны ----------------------------------------------------------------
-    this.waveDelay -= dt;
-    this.healCd = Math.max(0, this.healCd - dt);
     if (this.coopFusionT > 0) this.coopFusionT -= dt;
 
-    // --- второй маг (кооператив только в дуэли) -----------------------------
-    if (duel.connected) {
-      this.partnerCastT -= dt;
-      const targetFoe = this.foes.find(f => f.alive && f.y > 60);
-      if (targetFoe) {
-        this.partnerPos.x = damp(this.partnerPos.x, targetFoe.x, 0.06, dt);
-        this.partnerPos.y = damp(this.partnerPos.y, targetFoe.y, 0.06, dt);
-      }
-      if (this.partnerCastT <= 0 && this.foes.length > 0) {
-        this.partnerCastT = 3.6 + this.rng() * 1.4;
-        const runesList: Rune[] = ['fire', 'ice', 'chain', 'vortex', 'shield'];
-        const pRune = runesList[Math.floor(this.rng() * runesList.length)];
-        this.partnerLastRune = pRune;
-        const px = this.partnerPos.x, py = this.partnerPos.y;
-        r.burst(px, py, 14, 200, RUNE_INFO[pRune].color, 0.45);
-        r.popup(px, py - 20, `СОЮЗНИК: ${RUNE_INFO[pRune].name}`, RUNE_INFO[pRune].color, 14);
+    if (role !== 2) this.updateWorld(ctx, dt);
+    if (role) this.sendCoopState(ctx);
+    r.camX = ctx.w / 2; r.camY = ctx.h / 2;
+  }
 
-        // Проверка на синергию / комбо с последней руной игрока!
-        if (this.lastCast && (this.t - this.lastCast.t) < 4.0) {
-          const r1 = this.lastCast.rune, r2 = pRune;
-          let fusionName = '';
-          if ((r1 === 'fire' && r2 === 'ice') || (r1 === 'ice' && r2 === 'fire')) {
-            fusionName = '⚡ КООП: ПАРОВОЙ СВЕРХВЗРЫВ!';
-            r.burst(px, py, 34, 380, '#e8f4ff', 0.8, 450);
-            r.addShake(12);
-            audio.explode();
-            for (const f of this.foes) {
-              if (!f.alive) continue;
-              this.hurt(f, 65, 'steam', true);
-              f.stun = 3.0;
-            }
-          } else if ((r1 === 'vortex' && r2 === 'chain') || (r1 === 'chain' && r2 === 'vortex')) {
-            fusionName = '⚡ КООП: ГРОЗОВОЙ ВИХРЬ!';
-            r.burst(px, py, 30, 350, '#d8c8ff', 0.7);
-            r.addShake(10);
-            audio.bounce(1.8);
-            for (const f of this.foes) {
-              if (!f.alive) continue;
-              this.hurt(f, 55, 'elec', true);
-            }
-          } else {
-            fusionName = '⚡ КООП: РЕЗОНАНС СТИХИЙ!';
-            r.burst(px, py, 20, 240, '#ffd166', 0.5);
-            for (const f of this.foes) {
-              if (!f.alive || Math.hypot(f.x - px, f.y - py) > 160) continue;
-              this.hurt(f, 35, 'fire', true);
-            }
-          }
-          this.coopFusionT = 2.0;
-          this.coopFusionName = fusionName;
-          this.score += 400;
-          ctx.save.coins += 2;
-          r.popup(ctx.w / 2, ctx.h * 0.4, fusionName, '#ffd166', 22);
-        }
-      }
+  private tickBook(book: Spellbook, dt: number, manaRate: number | null) {
+    if (manaRate !== null) {
+      for (const k of RUNES) book.cooldowns[k] = Math.max(0, book.cooldowns[k] - dt);
+      book.mana = Math.min(100, book.mana + dt * manaRate);
     }
+    if (book.lastCast) { book.lastCast.t -= dt; if (book.lastCast.t <= 0) book.lastCast = null; }
+  }
+
+  private finishRound(ctx: SceneContext, dt: number) {
+    this.overTimer += dt;
+    if (this.overTimer > 1.2) {
+      this.shell.finish(ctx, {
+        title: 'ЯДРО ПАЛО',
+        score: this.score,
+        note: `волна ${this.wave} · повержено ${this.kills}`,
+      });
+    }
+  }
+
+  /** В коопе бой тикает лишь у ведущего; гость управляет пером и рисует снимки. */
+  private updateWorld(ctx: SceneContext, dt: number) {
+    const { r, audio } = ctx;
+    this.waveDelay -= dt;
+    this.healCd = Math.max(0, this.healCd - dt);
     // группы волны выходят по расписанию
     this.waveClock += dt;
     while (this.queue.length && this.queue[0].at <= this.waveClock) {
@@ -670,9 +986,11 @@ export class InkRunes implements Scene {
       this.wave++;
       this.spawnWave(ctx);
       this.waveDelay = 2.0;
-      this.mana = Math.min(100, this.mana + 25);
-      if (this.wave > 1 && this.wave % 5 === 1) this.say(HALLS[this.hall()].name, '#ffffff', 2.4);
-      else if (this.wave > 1) { this.score += 100; this.say(this.wave % 5 === 0 ? 'АРХИДЕМОН' : `ВОЛНА ${this.wave}`, '#ffffff', 1.6); }
+      this.books[0].mana = Math.min(100, this.books[0].mana + 25);
+      if (this.coop) this.books[1].mana = Math.min(100, this.books[1].mana + 25);
+      if (this.wave > 1 && this.wave % 5 !== 1) this.score += 100;
+      this.showWave(this.wave);
+      if (this.coop) this.sendCoopEvent({ k: 'wave', wv: this.wave });
       // Новое комбо открывается вместе с волной.
       for (const c of COMBOS) {
         // «Знаток рун» из магазина открывает каждое комбо на две волны раньше.
@@ -779,8 +1097,10 @@ export class InkRunes implements Scene {
         f.t1 -= dt * rage * slow; f.t2 -= dt * rage * slow;
         if (f.t1 <= 0) {
           f.t1 = 4.2;
-          for (const s of [-1, 1]) this.addFoe(ctx, 'imp', f.x + s * 50, f.y + 10);
-          r.burst(f.x, f.y, 16, 200, '#ff5a6b', 0.5);
+          if (!this.coop || this.foes.length + 2 <= COOP_FOE_LIMIT) {
+            for (const s of [-1, 1]) this.addFoe(ctx, 'imp', f.x + s * 50, f.y + 10);
+            r.burst(f.x, f.y, 16, 200, '#ff5a6b', 0.5);
+          }
         }
         if (f.t2 <= 0) {
           f.t2 = 5;
@@ -816,10 +1136,13 @@ export class InkRunes implements Scene {
         const gain = FOE[f.type].pts;
         this.score += gain;
         r.popup(f.x, f.y - f.r - 6, `+${gain}`, boss ? '#ffd166' : '#ffb86b', boss ? 22 : 15);
-        ctx.save.coins += boss ? 8 : 1;
+        this.awardCoins(ctx, boss ? 8 : 1);
         r.burst(f.x, f.y, boss ? 70 : 18, boss ? 460 : 260, '#ffb86b', boss ? 1.1 : 0.6);
-        if (boss) { r.addShake(22); r.flash('#ffd166', 0.3); audio.explode(); this.mana = 100; }
-        else audio.hit();
+        if (boss) {
+          r.addShake(22); r.flash('#ffd166', 0.3); audio.explode();
+          this.books[0].mana = 100;
+          if (this.coop) this.books[1].mana = 100;
+        } else audio.hit();
         continue;
       }
 
@@ -829,8 +1152,6 @@ export class InkRunes implements Scene {
       }
     }
     compact(this.foes, (f) => f.alive);
-
-    r.camX = ctx.w / 2; r.camY = ctx.h / 2;
   }
 
   private hitCore(ctx: SceneContext, dmg: number, x: number, y: number) {
@@ -855,10 +1176,10 @@ export class InkRunes implements Scene {
   /** Возрождение: ядро с половиной здоровья, враги у самого ядра отброшены. */
   private revive() {
     const ctx = this.ctxRef;
-    if (!ctx) return;
+    if (!ctx || duel.connected) return;
     this.over = false; this.overTimer = 0;
     this.hp = Math.round(this.maxHp * 0.5);
-    this.shield = 60; this.mana = 100;
+    this.shield = 60; this.books[0].mana = 100;
     const core = this.core(ctx);
     for (const f of this.foes) {
       const dx = f.x - core.x, dy = f.y - core.y;
@@ -898,7 +1219,7 @@ export class InkRunes implements Scene {
   }
 
   /** Номер локации: каждые пять волн — следующая. */
-  private hall() { return Math.floor(Math.max(0, this.wave - 1) / 5) % HALLS.length; }
+  private hall(wave = this.wave) { return Math.floor(Math.max(0, wave - 1) / 5) % HALLS.length; }
 
   /** Зеркалим лабиринт в нечётных локациях — вход с другой стороны. */
   private mirror() { return this.hall() % 2 === 1; }
@@ -967,7 +1288,7 @@ export class InkRunes implements Scene {
   private ensureBg(ctx: SceneContext, hallIdx: number) {
     const w = ctx.w, h = ctx.h, dpr = ctx.r.dpr;
     const mir = this.mirror() ? 1 : 0;
-    const key = `${w}x${h}x${dpr.toFixed(2)}x${hallIdx}x${mir}`;
+    const key = `${w}x${h}x${dpr.toFixed(2)}x${hallIdx}x${mir}x${this.coop ? 1 : 0}`;
     if (this.bgCanvas && this.bgKey === key) return;
     if (!this.bgCanvas) this.bgCanvas = document.createElement('canvas');
     this.bgCanvas.width = Math.max(1, Math.round(w * dpr));
@@ -1096,6 +1417,7 @@ export class InkRunes implements Scene {
     const { r } = ctx;
     const g = r.ctx;
     const w = ctx.w, h = ctx.h;
+    const coop = this.coop, guest = coop?.role === 2;
     const hallIdx = this.hall();
     const hall = HALLS[hallIdx];
     this.ensureBg(ctx, hallIdx);
@@ -1173,7 +1495,9 @@ export class InkRunes implements Scene {
     if (this.vortexTimer > 0) {
       const k = clamp(this.vortexTimer / 2.6, 0, 1);
       const vc = this.vortexFire ? '#ff7a3c' : '#b388ff';
-      r.glow(this.vortexX, this.vortexY, 160, vc, 0.35 * k);
+      const vx = guest ? this.vortexX * w : this.vortexX;
+      const vy = guest ? this.vortexY * h : this.vortexY;
+      r.glow(vx, vy, 160, vc, 0.35 * k);
       g.strokeStyle = vc;
       g.globalAlpha = 0.6 * k;
       g.lineWidth = 2.5;
@@ -1184,7 +1508,7 @@ export class InkRunes implements Scene {
           const tt = s / 24;
           const rad = 300 * tt * k + 8;
           const a = a0 + tt * 3.2;
-          const px = this.vortexX + Math.cos(a) * rad, py = this.vortexY + Math.sin(a) * rad;
+          const px = vx + Math.cos(a) * rad, py = vy + Math.sin(a) * rad;
           s === 0 ? g.moveTo(px, py) : g.lineTo(px, py);
         }
         g.stroke();
@@ -1198,12 +1522,14 @@ export class InkRunes implements Scene {
     }
 
     // враги: дальние раньше, ближние поверх
-    this.foes.sort((a, b) => a.y - b.y);
-    for (const f of this.foes) this.drawFoe(ctx, f);
+    const foes = guest ? coop.foes : this.foes;
+    foes.sort((a, b) => a.y - b.y);
+    for (const f of foes) this.drawFoe(ctx, f, guest ? f.x * w : f.x, guest ? f.y * h : f.y);
 
-    for (const b of this.bolts) {
-      r.glow(b.x, b.y, 34, '#ff7a3c', 0.9);
-      r.circle(b.x, b.y, 8, '#ffe08a');
+    for (const b of guest ? coop.bolts : this.bolts) {
+      const x = guest ? b.x * w : b.x, y = guest ? b.y * h : b.y;
+      r.glow(x, y, 34, '#ff7a3c', 0.9);
+      r.circle(x, y, 8, '#ffe08a');
     }
 
     // эффекты заклинаний
@@ -1247,14 +1573,17 @@ export class InkRunes implements Scene {
     if (this.stroke.length > 1) this.drawStroke(g, this.stroke, '#8fd6ff', 1, true);
 
     // курсор союзного мага (только в дуэли)
-    if (duel.connected) {
-      const px = this.partnerPos.x, py = this.partnerPos.y;
-      r.glow(px, py, 26, '#c8b6ff', 0.6);
-      r.ring(px, py, 7, '#d8c8ff', 2);
+    const partner = coop?.cursor;
+    if (partner) {
+      const px = partner.x * w, py = partner.y * h;
+      r.glow(px, py, partner.drawing ? 34 : 26, '#c8b6ff', partner.drawing ? 0.85 : 0.6);
+      r.ring(px, py, partner.drawing ? 10 : 7, '#d8c8ff', 2);
       r.circle(px, py, 2.5, '#ffffff');
       r.label('СОЮЗНИК', px, py - 18, 9, '#c8b6ff', 'center', 800);
-      if (this.partnerLastRune) {
-        r.label(RUNE_INFO[this.partnerLastRune].name, px, py - 29, 9, RUNE_INFO[this.partnerLastRune].color, 'center', 800);
+      const rune = coop?.partnerRune;
+      if (rune) {
+        const info = RUNE_INFO[rune];
+        r.label(info.name, px, py - 29, 9, info.color, 'center', 800);
       }
     }
 
@@ -1309,7 +1638,7 @@ export class InkRunes implements Scene {
     g.lineCap = 'butt';
   }
 
-  private drawFoe(ctx: SceneContext, f: Foe) {
+  private drawFoe(ctx: SceneContext, f: FoeView, x: number, y: number) {
     const { r } = ctx;
     const g = r.ctx;
     const frozen = f.frozen > 0;
@@ -1320,11 +1649,11 @@ export class InkRunes implements Scene {
 
     // тень на полу
     g.fillStyle = 'rgba(0,0,0,0.35)';
-    g.beginPath(); g.ellipse(f.x, f.y + R * (flying ? 1.5 : 1.05), R * 0.9, R * 0.3, 0, 0, TAU); g.fill();
-    if (f.burn > 0) r.glow(f.x, f.y, R * 2.4, '#ff7a3c', 0.35);
+    g.beginPath(); g.ellipse(x, y + R * (flying ? 1.5 : 1.05), R * 0.9, R * 0.3, 0, 0, TAU); g.fill();
+    if (f.burn > 0) r.glow(x, y, R * 2.4, '#ff7a3c', 0.35);
 
     g.save();
-    g.translate(f.x, f.y + bob);
+    g.translate(x, y + bob);
     switch (f.type) {
       case 'imp': {
         const flap = frozen ? 0.2 : Math.sin(this.t * 18 + f.wob);
@@ -1596,13 +1925,13 @@ export class InkRunes implements Scene {
     const hint = f.ward && f.stun <= 0 ? f.ward : FOE[f.type].weak;
     if (hint) {
       const e = ELEM[hint];
-      const hy = f.y - R * (f.type === 'boss' ? 2.5 : f.type === 'knight' || f.type === 'shaman' ? 2.25 : 1.95) - 6;
-      r.circle(f.x, hy, f.ward ? 9 : 6.5, 'rgba(8,10,26,0.8)');
-      r.ring(f.x, hy, f.ward ? 9 : 6.5, e.color, 1.5);
-      r.text(e.symbol, f.x, hy + 0.5, f.ward ? 11 : 8, e.color, 'center', 800);
+      const hy = y - R * (f.type === 'boss' ? 2.5 : f.type === 'knight' || f.type === 'shaman' ? 2.25 : 1.95) - 6;
+      r.circle(x, hy, f.ward ? 9 : 6.5, 'rgba(8,10,26,0.8)');
+      r.ring(x, hy, f.ward ? 9 : 6.5, e.color, 1.5);
+      r.text(e.symbol, x, hy + 0.5, f.ward ? 11 : 8, e.color, 'center', 800);
     }
     if (f.type !== 'boss' && f.hp < f.maxHp) {
-      r.bar(f.x - R, f.y - R * (f.type === 'knight' ? 1.9 : 1.6) - 6, R * 2, 3.5, f.hp / f.maxHp, '#7dffb0', 'rgba(0,0,0,0.55)');
+      r.bar(x - R, y - R * (f.type === 'knight' ? 1.9 : 1.6) - 6, R * 2, 3.5, f.hp / f.maxHp, '#7dffb0', 'rgba(0,0,0,0.55)');
     }
   }
 
@@ -1630,13 +1959,15 @@ export class InkRunes implements Scene {
     const { r } = ctx;
     const g = r.ctx;
     const w = ctx.w, h = ctx.h;
+    const coop = this.coop;
+    const book = this.books[coop?.role === 2 ? 1 : 0];
     r.ui();
     r.vignette(0.45);
 
     r.panel(12, 12, 176, this.shield > 0 ? 54 : 42, 10, 0.5);
     r.bar(40, 20, 140, 9, this.hp / this.maxHp, this.hp < 30 ? '#ff5050' : '#ff7676');
     r.text('♥', 20, 25, 13, '#ff7676');
-    r.bar(40, 35, 140, 8, this.mana / 100, '#6b9cff');
+    r.bar(40, 35, 140, 8, book.mana / 100, '#6b9cff');
     r.text('✦', 20, 39.5, 12, '#6b9cff');
     if (this.shield > 0) {
       r.bar(40, 49, 140, 6, this.shield / 100, '#7dd6ff');
@@ -1646,7 +1977,7 @@ export class InkRunes implements Scene {
     r.label(`волна ${Math.max(1, this.wave)}`, w - 70, 50, 12, '#c0b4e6', 'right');
 
     // полоса здоровья босса
-    const boss = this.foes.find(f => f.type === 'boss');
+    const boss = (coop?.role === 2 ? coop.foes : this.foes).find(f => f.type === 'boss');
     if (boss) {
       const bw = Math.min(320, w * 0.38);
       const need = boss.ward && boss.stun <= 0 ? ` · бей комбо: ${ELEM[boss.ward].name}` : boss.stun > 0 ? ' · оглушён!' : '';
@@ -1661,9 +1992,9 @@ export class InkRunes implements Scene {
       const info = RUNE_INFO[rn];
       const x = 12;
       const y0 = top + i * (cell + 5);
-      const cd = this.cooldowns[rn];
-      const ready = cd <= 0 && this.mana >= info.cost;
-      const first = this.lastCast?.rune === rn;
+      const cd = book.cooldowns[rn];
+      const ready = cd <= 0 && book.mana >= info.cost;
+      const first = book.lastCast?.rune === rn;
 
       // Основа таблички: тёмный сланец с фаской
       r.roundRect(x, y0, cell, cell, 9, '#0b1626');
@@ -1713,7 +2044,7 @@ export class InkRunes implements Scene {
       const open = this.unlocked.includes(c.id);
       if (!open && c.wave > this.wave + 2) continue;
       if (cy + rowH > h - 8) break;
-      const armed = open && !!this.lastCast && (this.lastCast.rune === c.a || this.lastCast.rune === c.b);
+      const armed = open && !!book.lastCast && (book.lastCast.rune === c.a || book.lastCast.rune === c.b);
       const fresh = open && this.unlockFlash > 0 && this.unlocked[this.unlocked.length - 1] === c.id;
       r.roundRect(cx0, cy, colW, rowH - 3, 7, armed ? 'rgba(18, 36, 56, 0.9)' : 'rgba(11, 22, 38, 0.72)');
       r.roundRect(cx0, cy, colW, rowH - 3, 7, (armed || fresh) ? c.color : 'rgba(160, 242, 219, 0.14)', true);
@@ -1741,7 +2072,7 @@ export class InkRunes implements Scene {
       r.roundRect(cx0, cy, colW, rowH - 3, 7, ready ? 'rgba(125, 255, 176, 0.32)' : 'rgba(160, 242, 219, 0.14)', true);
       if (open) {
         HEAL_RUNES.forEach((rn, i) => {
-          const done = this.history.some(x => x.rune === rn && this.t - x.t < HEAL_WINDOW);
+          const done = book.history.some(x => x.rune === rn && this.t - x.t < HEAL_WINDOW);
           g.globalAlpha = ready ? 1 : 0.35;
           this.glyph(g, rn, cx0 + 12 + i * 17, cy + 11, 5.8, done ? '#7dffb0' : RUNE_INFO[rn].color, 1.6, true);
         });
@@ -1753,17 +2084,17 @@ export class InkRunes implements Scene {
     }
 
     // окно комбо: первая руна уже есть, ждём вторую
-    if (this.lastCast && this.unlocked.length > 0) {
-      const info = RUNE_INFO[this.lastCast.rune];
-      const k = this.lastCast.t / COMBO_WINDOW;
+    if (book.lastCast && this.unlocked.length > 0) {
+      const info = RUNE_INFO[book.lastCast.rune];
+      const k = book.lastCast.t / COMBO_WINDOW;
       const bx = w / 2, by = boss ? 58 : 34;
       r.circle(bx, by, 15, 'rgba(8,12,26,0.7)');
-      this.glyph(g, this.lastCast.rune, bx, by, 8, info.color, 1.8);
+      this.glyph(g, book.lastCast.rune, bx, by, 8, info.color, 1.8);
       g.strokeStyle = info.color; g.lineWidth = 2.5;
       g.beginPath(); g.arc(bx, by, 15, -Math.PI / 2, -Math.PI / 2 + TAU * k); g.stroke();
     }
 
-    if (duel.connected && this.coopFusionT > 0 && this.coopFusionName) {
+    if (coop && this.coopFusionT > 0 && this.coopFusionName) {
       r.label(this.coopFusionName, w / 2, boss ? 130 : 110, 16, '#ffd166', 'center', 800);
     }
 

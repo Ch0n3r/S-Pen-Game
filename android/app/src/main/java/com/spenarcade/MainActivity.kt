@@ -16,6 +16,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var hoverTracker: HoverTiltTracker
     private lateinit var nearby: NearbyBridge
     private lateinit var ruStore: RuStoreBridge
+    private lateinit var ads: AdsBridge
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -61,7 +62,7 @@ class MainActivity : ComponentActivity() {
         webView.addJavascriptInterface(nearby, "NearbyNative")
 
         // Реклама за возрождение.
-        val ads = AdsBridge(this, webView)
+        ads = AdsBridge(this, webView)
         webView.addJavascriptInterface(ads, "AdsNative")
         ads.start()
 
@@ -101,10 +102,12 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         goFullscreen()
         webView.onResume()
+        ads.onResume()
         bridge.reconnectIfNeeded()
     }
 
     override fun onPause() {
+        ads.onPause()
         hoverTracker.reset()
         webView.onPause()
         super.onPause()
@@ -118,6 +121,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        ads.onDestroy()
         ruStore.onDestroy()
         nearby.disconnect()
         bridge.disconnect()

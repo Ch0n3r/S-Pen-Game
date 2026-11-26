@@ -1,7 +1,7 @@
 import type { SaveData } from './Engine';
 
 /** Слот экипировки: в каждом надето что-то одно (или ничего — стандарт). */
-export type Slot = 'plane' | 'car' | 'ball' | 'weapon';
+export type Slot = 'plane' | 'car' | 'ball' | 'weapon' | 'lure' | 'boat';
 
 export interface Item {
   id: string;
@@ -58,6 +58,24 @@ export const ITEMS: Item[] = [
   { id: 'lander_life', game: 'lander', title: '+1 модуль', note: 'четыре попытки', price: 200, color: '#c9d6ff', symbol: 'heart' },
   { id: 'lander_tank', game: 'lander', title: 'Большой бак', note: 'топливо уходит медленнее', price: 200, color: '#ffb347', symbol: 'tank' },
   { id: 'lander_legs', game: 'lander', title: 'Мягкие опоры', note: 'прощают жёсткую посадку', price: 250, color: '#7dffb0', symbol: 'legs' },
+  // --- Shoal ---
+  { id: 'shoal_beam', game: 'shoal', title: 'Яркий маяк', note: 'шире и дальше луч', price: 150, color: '#FFE293', symbol: 'lure' },
+  { id: 'shoal_calm', game: 'shoal', title: 'Тихая вода', note: 'слабее сносит течением', price: 200, color: '#A0F2DB', symbol: 'current' },
+  { id: 'shoal_time', game: 'shoal', title: '+10 секунд', note: 'к старту прилива', price: 150, color: '#7dffb0', symbol: 'time' },
+  { id: 'lure_amber', game: 'shoal', title: 'Янтарный маяк', note: 'окраска', price: 80, slot: 'lure', color: '#FFAE73', symbol: '' },
+  // --- Echo ---
+  { id: 'echo_lens', game: 'echo', title: 'Широкий сонар', note: 'больше радиус линзы', price: 160, color: '#8FD6FF', symbol: 'lens' },
+  { id: 'echo_focus', game: 'echo', title: 'Быстрый анализ', note: 'быстрее распознаёт вид', price: 220, color: '#B388FF', symbol: 'sonar' },
+  { id: 'echo_time', game: 'echo', title: '+12 секунд', note: 'к экспедиции', price: 150, color: '#7dffb0', symbol: 'time' },
+  // --- Inlay ---
+  { id: 'inlay_tip', game: 'inlay', title: 'Толстая кисть', note: 'шире допуск на трещине', price: 180, color: '#FFAE73', symbol: 'brush' },
+  { id: 'inlay_gold', game: 'inlay', title: 'Сусальное золото', note: 'больше очков и длины шва', price: 220, color: '#FFD166', symbol: 'gold' },
+  { id: 'inlay_time', game: 'inlay', title: '+15 секунд', note: 'на реставрацию', price: 150, color: '#7dffb0', symbol: 'time' },
+  // --- Regatta ---
+  { id: 'regatta_catch', game: 'regatta', title: 'Широкий парус', note: 'больше захват ветра', price: 160, color: '#EBF2EA', symbol: 'sail' },
+  { id: 'regatta_keel', game: 'regatta', title: 'Острый киль', note: 'меньше сносит и крепче борт', price: 200, color: '#8FD6FF', symbol: 'rudder' },
+  { id: 'regatta_time', game: 'regatta', title: '+10 секунд', note: 'к регате', price: 150, color: '#7dffb0', symbol: 'time' },
+  { id: 'boat_crimson', game: 'regatta', title: 'Алый оригами', note: 'окраска', price: 80, slot: 'boat', color: '#FF6B6B', symbol: '' },
 ];
 
 export const itemsOf = (game: string) => ITEMS.filter(i => i.game === game);

@@ -80,7 +80,7 @@ declare global {
       requestProgress(): void;
     };
     /** Реклама за награду. Есть только в APK. */
-    AdsNative?: { showRewarded(): void; status?(): string };
+    AdsNative?: { showRewarded(requestId: number): void; status?(): string };
     /** RuStore SDK: обновления и отзывы. */
     RuStoreNative?: {
       isAvailable(): boolean;
@@ -95,7 +95,7 @@ declare global {
       onNativeReady(ok: boolean): void;
       onBack(): string;
       /** Реклама за награду закончилась: true — награду выдать. */
-      onAdResult?(rewarded: boolean): void;
+      onAdResult?(rewarded: boolean, requestId: number): void;
       /** Пришло сохранение из облака Play Игр. */
       onCloudSave?(json: string): void;
       /** Событие от RuStore SDK (update_available, review_success, etc.) */
@@ -118,6 +118,8 @@ declare global {
  * подменяется источник.
  */
 export class PenInput {
+  private static nextAdRequestId = 0;
+
   readonly state: PenState = {
     tiltX: 0, tiltY: 0, magnitude: 0, angle: 0,
     button: false, hover: false, hoverX: 0.5, hoverY: 0.5,
@@ -307,16 +309,36 @@ export class PenInput {
   get hasRuStore() { return !!window.RuStoreNative; }
 
   /**
-   * Показать рекламу за награду и сообщить итог. Если рекламы нет вовсе
-   * (браузер, не загрузилась) — награда выдаётся сразу.
+   * Без нативного моста награда выдаётся сразу. В APK итог определяет мост,
+   * а таймер лишь позволяет выйти с экрана при затянувшемся ожидании.
    */
-  showRewarded(done: (rewarded: boolean) => void) {
-    const ads = window.AdsNative;
-    if (!ads || !window.__spen) { done(true); return; }
-    let finished = false;
-    const finish = (ok: boolean) => { if (!finished) { finished = true; done(ok); } };
-    window.__spen.onAdResult = finish;
-    try { ads.showRewarded(); } catch { finish(true); }
+  showRewarded(done: (rewarded: boolean) => void, onTimeout?: () => void) {
+    const win = typeof window === 'undefined' ? undefined : window;
+    const ads = win?.AdsNative;
+    const bridge = win?.__spen;
+    if (!ads || !bridge) { done(true); return; }
+    const requestId = ++PenInput.nextAdRequestId;
+    let visibleMs = 0;
+    const intervalMs = 400;
+    const finish = (ok: boolean, resultId: number) => {
+      if (bridge.onAdResult !== finish || resultId !== requestId) return;
+      clearInterval(timer);
+      delete bridge.onAdResult;
+      done(ok);
+    };
+    // Не списываем время, пока WebView скрыт полноэкранным роликом.
+    const timer = setInterval(() => {
+      if (bridge.onAdResult !== finish) { clearInterval(timer); return; }
+      if (typeof document !== 'undefined' && document.hidden) return;
+      visibleMs += intervalMs;
+      if (visibleMs >= 6000) {
+        clearInterval(timer);
+        // Только нативный мост знает, был ли ролик показан и заработана ли награда.
+        onTimeout?.();
+      }
+    }, intervalMs);
+    bridge.onAdResult = finish;
+    try { ads.showRewarded(requestId); } catch { finish(false, requestId); }
   }
 
   /** Открыть ссылку вне игры (в APK — системным браузером). */

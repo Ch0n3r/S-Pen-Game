@@ -1,6 +1,8 @@
-import { Scene, SceneContext } from '../core/Engine';
+import { duel } from '../core/Duel';
+import { owns, Scene, SceneContext } from '../core/Engine';
 import { Shell } from '../core/Shell';
 import { clamp, lerp, makeRng, TAU } from '../core/math';
+import type { StrokeKind } from '../input/SurfaceInput';
 
 interface NormPt {
   x: number;
@@ -8,18 +10,56 @@ interface NormPt {
   s: number;
 }
 
+type Player = 0 | 1;
+type RivetMark = 0 | 1 | 2 | 3; // open, gold, silver, missed
+type InkPoint = [x: number, y: number, pressure: number, ms: number];
+type BrushTip = [id: number, seam: number, x: number, y: number, pressure: number];
+type StrokeEnd = 0 | 1 | 2; // still down, lifted, cancelled
+
+interface PlayerStats {
+  score: number;
+  length: number;
+  rivets: number;
+  streak: number;
+  mistakes: number;
+  coins: number;
+}
+
+interface Trace {
+  id: number;
+  seam: number;
+  radius: number;
+  tip: InkPoint;
+  joined: boolean;
+  offTrack: number;
+  next: number;
+  heardAt: number;
+}
+
+interface Contact {
+  id: number;
+  w: number;
+  h: number;
+  startedAt: number;
+  tip: InkPoint;
+  // Only the guest queues samples; never substitute a chord between packets.
+  queue: InkPoint[] | null;
+  sentAt: number;
+  next: number;
+}
+
 interface Seam {
   pts: NormPt[];
   totalS: number;
   sealedS: number;
-  done: boolean;
-  /** Давление пера на запечатанных отрезках — влияет только на толщину и блеск золота. */
-  pressures: number[];
+  ink: Uint8Array;
+  rivets: { s: number; mark: RivetMark }[];
+  stress: { from: number; to: number }[];
+  chips: number[];
 }
 
 interface PlateSpec {
   motif: number;
-  rimColor: string;
   cobaltDark: string;
   cobaltMid: string;
   cobaltLight: string;
@@ -35,24 +75,50 @@ interface Layout {
 }
 
 const ROUND_TIME = 90;
-const SUBSTEP_PX = 6;
+const TIME_PERK_SECONDS = 15;
+const REVIVE_SECONDS = 20;
+const RIVET_SECONDS = 1.2;
+const CHIP_SECONDS = 2.5;
+const BOWL_SECONDS = 14;
+const TEAM_SECONDS = 20;
+const BOWL_CLEAR_T = 1.15;
+const COOL_AFTER_SECONDS = 32;
+const SUBSTEP_PX = 5;
 const TRACK_TOLERANCE_PX = 24;
 const REACQUIRE_RADIUS_PX = 30;
 const OFF_TRACK_LIMIT_PX = 36;
-const TINY_STROKE_PX = 4;
+const MAX_CONTACT_STEP_PX = 56;
 const MAX_FORWARD_STEP_PX = 28;
 const MAX_BACK_STEP_PX = 16;
+const STRESS_SPEED_PX_S = 260;
+const TIP_PERK = 1;
+const GOLD_PERK = 2;
+const TIME_PERK = 4;
+
+const POS_SCALE = 1000;
+const ARC_SCALE = 10000;
+const FRACTION_SCALE = 65535;
+const STATE_INTERVAL_MS = 55;
+const PATH_INTERVAL_MS = 35;
+const CONTACT_HEARTBEAT_MS = 220;
+const CONTACT_TIMEOUT_MS = 1200;
+const MAX_SAMPLES = 16;
+const INK_CODES = '.0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_';
+const GOLD = '#F2C278';
+const SILVER = '#A0F2DB';
 
 const PALETTE = {
   bgTop: '#0E2231',
   bgBot: '#143245',
   tableMat: '#112A3B',
   tableRim: '#245568',
-  seaGlass: '#A0F2DB',
+  seaGlass: SILVER,
   paper: '#EBF2EA',
-  gold: '#F2C278',
+  gold: GOLD,
   goldBright: '#FFE7AE',
   goldCore: '#FFF8DF',
+  silverBright: '#E4FFF6',
+  crimson: '#A92549',
   lacquer: '#472914',
   apricot: '#FFAE73',
   coral: '#FF7D7D',
@@ -69,40 +135,44 @@ const PALETTE = {
  * Правила:
  * - Взаимодействие только через контактное перо/стилус/мышь (`onStroke`),
  *   наведение (hover) ничего не чинит и не нажимает.
- * - Трещины проходятся последовательно от золотой стартовой точки;
- *   перепрыгнуть разрыв или срезать путь редкими точками нельзя.
- * - Отрыв пера и возврат на линию сохраняют прогресс; выход за линию
- *   мягко прерывает штрих без обнуления шва.
+ * - Каждый контакт привязан к одному шву. Без непрерывного прохода
+ *   от края заливки его нельзя продвинуть или переключить на ответвление.
+ * - Вдвоём ведущий проверяет точки пера обоих игроков и ведёт общую чашу.
  */
 export class Inlay implements Scene {
   name = 'inlay';
 
-  private shell = new Shell('inlay', () => {
+  private readonly shell = new Shell('inlay', () => {
     if (this.ctxRef) this.resetRun(this.ctxRef);
-  });
+  }, () => this.revive());
 
   private ctxRef: SceneContext | null = null;
   private unsubStroke: (() => void) | null = null;
-
-  private score = 0;
   private timeLeft = ROUND_TIME;
+  private clockStarted = false;
   private stage = 1;
-  private activeSeamIdx = 0;
   private plateClearT = 0;
-  private combo = 0;
-  private mistakes = 0;
+  private cooling = 0;
   private totalPlates = 0;
   private totalSeams = 0;
-
   private plate!: PlateSpec;
+  private players: [PlayerStats, PlayerStats] = [newStats(), newStats()];
+  private perks: [number, number] = [0, 0];
+  private traces: [Trace | null, Trace | null] = [null, null];
+  private readonly projection = { s: 0, dist: 0 };
+  private contact: Contact | null = null;
 
-  // Состояние активного штриха
-  private strokeActive = false;
-  private lastX = 0;
-  private lastY = 0;
-  private strokeDist = 0;
-  private offTrackDist = 0;
-  private currentPressure = 0.55;
+  private shared = false;
+  private localPlayer: Player = 0;
+  private roundSeed = 1337;
+  private localGesture = 0;
+  private guestGesture = 0;
+  private guestRegistered = false;
+  private boardSeq = 0;
+  private nextBoardAt = 0;
+  private hostOpen = false;
+  private inputEpoch = 0;
+  private hostTips: [BrushTip | null, BrushTip | null] = [null, null];
 
   // Визуальная обратная связь
   private hintText = 'Ведите перо от золотой точки по трещине';
@@ -111,7 +181,6 @@ export class Inlay implements Scene {
   private slipFxT = 0;
   private slipFxX = 0;
   private slipFxY = 0;
-  private frontierPulseT = 0;
   private seamFlashT = 0;
 
   // Кэш статичного стола и фарфоровой тарелки (перерисовывается только при смене стадии или размера)
@@ -119,52 +188,92 @@ export class Inlay implements Scene {
   private cacheKey = '';
 
   constructor() {
-    this.shell.score = () => Math.floor(this.score);
+    this.shell.score = () => Math.floor(this.players[this.localPlayer].score);
+  }
+
+  private get guest(): boolean {
+    return this.shared && this.localPlayer === 1;
+  }
+
+  private get canTrace(): boolean {
+    return this.shell.phase === 'playing' && this.timeLeft > 0 && this.plateClearT === 0 &&
+      (!this.guest || this.hostOpen);
   }
 
   enter(ctx: SceneContext): void {
     this.ctxRef = ctx;
+    this.shared = duel.connected;
+    this.localPlayer = this.shared && !duel.isHost ? 1 : 0;
     this.unsubStroke?.();
     this.unsubStroke = ctx.input.onStroke((kind, x, y, pressure) => {
       this.handleStroke(ctx, kind, x, y, pressure);
     });
+    duel.on(this.onDuelMessage);
     this.resetRun(ctx);
   }
 
   exit(_ctx: SceneContext): void {
     this.unsubStroke?.();
     this.unsubStroke = null;
-    this.clearActiveStroke();
+    duel.off(this.onDuelMessage);
+    if (this.shared) duel.sendEvent({ inlay: 'leave', seed: this.roundSeed });
+    this.stopSharing();
     this.ctxRef = null;
   }
 
   suspend(ctx: SceneContext): void {
-    this.clearActiveStroke();
     this.shell.pause(ctx);
+    this.endContact(2);
+    this.traces[0] = this.traces[1] = null;
+    this.broadcastBoard(true);
   }
 
   private resetRun(ctx: SceneContext): void {
-    this.score = 0;
-    this.timeLeft = ROUND_TIME;
-    this.stage = 1;
-    this.combo = 0;
-    this.mistakes = 0;
-    this.totalPlates = 0;
-    this.totalSeams = 0;
-    this.plateClearT = 0;
-    this.slipFxT = 0;
-    this.frontierPulseT = 0;
-    this.seamFlashT = 0;
-    this.clearActiveStroke();
-    this.loadStage(1);
-    this.setHint('Ведите перо от золотой точки по трещине', PALETTE.paper, 0);
+    this.shared = this.shared && duel.connected;
+    if (!this.shared) this.localPlayer = 0;
+    this.roundSeed = this.shared ? duel.seed : 1337;
+    this.perks = [0, 0];
+    this.perks[this.localPlayer] = (owns(ctx.save, 'inlay_tip') ? TIP_PERK : 0) |
+      (owns(ctx.save, 'inlay_gold') ? GOLD_PERK : 0) | (owns(ctx.save, 'inlay_time') ? TIME_PERK : 0);
+    this.timeLeft = ROUND_TIME + (this.perks[this.localPlayer] & TIME_PERK ? TIME_PERK_SECONDS : 0);
+    this.clockStarted = false;
+    this.players = [newStats(), newStats()];
+    this.totalPlates = this.totalSeams = 0;
+    this.slipFxT = this.seamFlashT = 0;
+    this.localGesture = this.guestGesture = this.boardSeq = this.nextBoardAt = 0;
+    this.inputEpoch = 0;
+    this.guestRegistered = this.hostOpen = false;
+    this.setPlate(1, buildPlate(1, this.roundSeed));
     this.shell.begin(ctx, 3);
+    if (this.guest) this.sendGuestPerks();
   }
 
-  private clearActiveStroke(): void {
-    this.strokeActive = false;
-    this.strokeDist = 0;
-    this.offTrackDist = 0;
+  private revive(): void {
+    this.timeLeft += REVIVE_SECONDS;
+    this.cooling = this.slipFxT = 0;
+    this.endContact(2);
+    for (const seam of this.plate.seams) seam.chips.length = 0;
+    this.setHint('Сколы укреплены · +20 с', PALETTE.seaGlass, 3);
+  }
+
+  private stopSharing(): void {
+    this.shared = this.hostOpen = false;
+    this.contact = null;
+    this.cacheKey = '';
+    this.slipFxT = 0;
+    this.traces[0] = this.traces[1] = this.hostTips[0] = this.hostTips[1] = null;
+  }
+
+  private defaultHint(): void {
+    const text = this.stage === 1 ? 'От точки вдоль трещины · ромбы: +1,2 с' :
+      'Красные участки: медленнее · ромбы: +1,2 с';
+    this.setHint(text, PALETTE.paper, 0);
+  }
+
+  private endContact(end: 1 | 2): void {
+    if (this.contact && this.guest) this.flushPath(performance.now(), end);
+    this.contact = null;
+    this.traces[this.localPlayer] = null;
   }
 
   private setHint(text: string, color = PALETTE.paper, duration = 2.2): void {
@@ -174,8 +283,7 @@ export class Inlay implements Scene {
   }
 
   private layout(w: number, h: number): Layout {
-    // Верхний левый край: счёт/время, верхний правый: кнопка паузы Shell (76x76), низ: подсказка.
-    const topPad = h < 420 ? 58 : 72;
+    const topPad = this.shared ? 110 : h < 420 ? 60 : 72;
     const botPad = h < 420 ? 36 : 46;
     const sidePad = w < 420 ? 16 : 24;
     const safeW = Math.max(120, w - sidePad * 2);
@@ -186,231 +294,514 @@ export class Inlay implements Scene {
     return { w, h, cx, cy, r };
   }
 
-  private loadStage(stageNum: number): void {
-    this.stage = stageNum;
-    this.activeSeamIdx = 0;
-    this.plate = buildPlate(stageNum);
+  private setPlate(stage: number, plate: PlateSpec): void {
+    this.stage = stage;
+    this.plate = plate;
+    this.cooling = this.plateClearT = 0;
     this.cacheKey = '';
+    this.contact = null;
+    this.traces[0] = this.traces[1] = this.hostTips[0] = this.hostTips[1] = null;
+    this.defaultHint();
   }
 
   update(ctx: SceneContext, dt: number): void {
+    if (this.shared && !duel.connected) this.stopSharing();
     const playing = this.shell.update(ctx, dt);
-    if (!playing) {
-      this.clearActiveStroke();
-      return;
+    const now = performance.now();
+    if (!playing || !this.canTrace || (this.contact && (ctx.w !== this.contact.w || ctx.h !== this.contact.h))) {
+      this.endContact(2);
     }
-    if (this.slipFxT > 0) this.slipFxT = Math.max(0, this.slipFxT - dt);
-    if (this.frontierPulseT > 0) this.frontierPulseT = Math.max(0, this.frontierPulseT - dt);
-    if (this.seamFlashT > 0) this.seamFlashT = Math.max(0, this.seamFlashT - dt);
-    if (this.hintTimer > 0) {
-      this.hintTimer -= dt;
-      if (this.hintTimer <= 0) {
-        this.setHint('Ведите перо от золотой точки по трещине', PALETTE.paper, 0);
-      }
+    if (!this.canTrace || (this.traces[1] && this.shared && now - this.traces[1].heardAt > CONTACT_TIMEOUT_MS)) {
+      this.traces[1] = null;
     }
 
-    if (this.plateClearT > 0) {
-      this.plateClearT -= dt;
-      if (this.plateClearT <= 0) {
-        this.loadStage(this.stage + 1);
-        this.setHint(`Чаша ${this.stage}: соедините разломы`, PALETTE.seaGlass, 2.2);
+    if (playing) {
+      this.slipFxT = Math.max(0, this.slipFxT - dt);
+      this.seamFlashT = Math.max(0, this.seamFlashT - dt);
+      if (this.hintTimer > 0) {
+        this.hintTimer -= dt;
+        if (this.hintTimer <= 0) this.defaultHint();
+      }
+
+      if (this.guest) {
+        if (this.contact) this.flushPath(now);
+      } else if (this.plateClearT > 0) {
+        this.plateClearT = Math.max(0, this.plateClearT - dt);
+        if (this.plateClearT === 0) {
+          const stage = this.stage + 1;
+          this.setPlate(stage, buildPlate(stage, this.roundSeed));
+        }
+      } else if (this.clockStarted) {
+        if (this.stage > 1) this.cooling = Math.min(1, this.cooling + dt / COOL_AFTER_SECONDS);
+        this.timeLeft = Math.max(0, this.timeLeft - dt);
+        if (this.timeLeft === 0) this.finishRound(ctx);
+      }
+    }
+    this.broadcastBoard();
+  }
+
+  private finishRound(ctx: SceneContext): void {
+    if (this.shell.phase === 'over') return;
+    this.endContact(2);
+    this.traces[0] = this.traces[1] = null;
+    const player = this.players[this.localPlayer];
+    ctx.audio.fail();
+    this.shell.finish(ctx, {
+      title: this.totalPlates > 0 ? 'РЕСТАВРАЦИЯ ЗАВЕРШЕНА' : 'ВРЕМЯ ВЫШЛО',
+      score: Math.floor(player.score),
+      note: `Чаш: ${this.totalPlates} · Швы: ${Math.round(player.length * 10)} см · Заклёпки: ${player.rivets}`,
+      win: this.totalPlates >= 3,
+    });
+    this.broadcastBoard(true);
+  }
+
+  private handleStroke(ctx: SceneContext, kind: StrokeKind, nx: number, ny: number, pressure: number): void {
+    if (kind === 'cancel' || kind === 'up') {
+      this.endContact(kind === 'up' && this.canTrace ? 1 : 2);
+      return;
+    }
+    if (this.shared && !duel.connected) this.stopSharing();
+    if (!this.canTrace || (this.guest && !this.guestRegistered) || !Number.isFinite(nx) || !Number.isFinite(ny)) return;
+    if (kind === 'move' && !this.contact) return;
+
+    const lay = this.layout(ctx.w, ctx.h);
+    const now = performance.now();
+    const point: InkPoint = [
+      Math.round(clamp((nx * lay.w - lay.cx) / lay.r, -4, 4) * POS_SCALE),
+      Math.round(clamp((ny * lay.h - lay.cy) / lay.r, -4, 4) * POS_SCALE),
+      Math.round(clamp(Number.isFinite(pressure) && pressure > 0 ? pressure : 0.55, 0.2, 1) * 100),
+      0,
+    ];
+    if (kind === 'down') {
+      this.endContact(2);
+      const id = ++this.localGesture;
+      if (!this.guest && !this.beginTrace(ctx, this.localPlayer, id, lay.r, point, now)) return;
+      this.contact = { id, w: lay.w, h: lay.h, startedAt: now, tip: point, queue: this.guest ? [] : null, sentAt: now, next: 0 };
+      if (this.guest) {
+        duel.sendEvent({ inlay: 'down', seed: this.roundSeed, stage: this.stage, epoch: this.inputEpoch, id, radius: Math.round(lay.r), point });
       }
       return;
     }
 
-    this.timeLeft = Math.max(0, this.timeLeft - dt);
-    if (this.timeLeft <= 0) {
-      this.clearActiveStroke();
-      ctx.audio.fail();
-      const note = `чаш: ${this.totalPlates} · швов: ${this.totalSeams} · срывов: ${this.mistakes}`;
-      this.shell.finish(ctx, {
-        title: this.totalPlates > 0 ? 'РЕСТАВРАЦИЯ ЗАВЕРШЕНА' : 'ВРЕМЯ ВЫШЛО',
-        score: Math.floor(this.score),
-        note,
-        win: this.totalPlates >= 3,
-      });
+    const contact = this.contact;
+    if (!contact) return;
+    if (lay.w !== contact.w || lay.h !== contact.h) {
+      this.endContact(2);
+      return;
+    }
+    point[3] = Math.round(now - contact.startedAt);
+    contact.tip = point;
+    if (contact.queue) {
+      contact.queue.push(point);
+      this.flushPath(now);
+    } else {
+      this.advanceTrace(ctx, this.localPlayer, point);
+      if (!this.traces[this.localPlayer]) this.contact = null;
     }
   }
 
-  private handleStroke(
-    ctx: SceneContext,
-    kind: 'down' | 'move' | 'up' | 'cancel',
-    nx: number,
-    ny: number,
-    pressure: number
-  ): void {
-    if (this.shell.phase !== 'playing' || this.plateClearT > 0) {
-      if (kind === 'cancel' || kind === 'up') this.clearActiveStroke();
+  private beginTrace(ctx: SceneContext, player: Player, id: number, radius: number, tip: InkPoint, now: number): boolean {
+    const toolScale = this.perks[player] & TIP_PERK ? 1.35 : 1;
+    let bestDist = Math.min(REACQUIRE_RADIUS_PX / radius, 0.20) * toolScale;
+    let best = -1;
+    for (let i = 0; i < this.plate.seams.length; i++) {
+      const seam = this.plate.seams[i];
+      if (seam.sealedS >= seam.totalS || this.traces.some(trace => trace?.seam === i)) continue;
+      const pt = seamPointAt(seam, seam.sealedS);
+      const d = Math.hypot(pt.x - tip[0] / POS_SCALE, pt.y - tip[1] / POS_SCALE);
+      if (d > bestDist) continue;
+      bestDist = d;
+      best = i;
+    }
+    if (best < 0) {
+      if (player === this.localPlayer) this.setHint('Коснитесь точки свободного шва', PALETTE.apricot, 1.8);
+      return false;
+    }
+    this.traces[player] = { id, seam: best, radius, tip, joined: false, offTrack: 0, next: 0, heardAt: now };
+    this.clockStarted = true;
+    if (player === this.localPlayer) ctx.audio.tick();
+    return true;
+  }
+
+  private advanceTrace(ctx: SceneContext, player: Player, point: InkPoint): void {
+    const trace = this.traces[player];
+    if (!trace || !this.canTrace || point[3] < trace.tip[3]) return;
+    const seam = this.plate.seams[trace.seam];
+    const [x0, y0, , t0] = trace.tip;
+    trace.tip = point;
+    const u0 = x0 / POS_SCALE;
+    const v0 = y0 / POS_SCALE;
+    const du = (point[0] - x0) / POS_SCALE;
+    const dv = (point[1] - y0) / POS_SCALE;
+    const r = trace.radius;
+    const travel = Math.hypot(du, dv) * r;
+    if (travel === 0) return;
+    // Bound sampling gaps even when the same bowl is rendered on a small screen.
+    if (travel > Math.min(MAX_CONTACT_STEP_PX, r * 0.32)) {
+      this.slip(ctx, player, seam, seam.sealedS, false);
       return;
     }
 
-    const px = nx * ctx.w;
-    const py = ny * ctx.h;
-    const lay = this.layout(ctx.w, ctx.h);
-    const seam = this.plate.seams[this.activeSeamIdx];
-    if (!seam || seam.done) {
-      this.clearActiveStroke();
-      return;
-    }
-
-    this.currentPressure = clamp(pressure > 0 ? pressure : 0.55, 0.2, 1.0);
-
-    if (kind === 'cancel') {
-      this.clearActiveStroke();
-      return;
-    }
-
-    if (kind === 'up') {
-      if (this.strokeActive && this.strokeDist < TINY_STROKE_PX) {
-        this.frontierPulseT = 0.55;
-      }
-      this.clearActiveStroke();
-      return;
-    }
-
-    if (kind === 'down') {
-      const fPt = seamPointAt(seam, seam.sealedS);
-      const fx = lay.cx + fPt.x * lay.r;
-      const fy = lay.cy + fPt.y * lay.r;
-      const dist = Math.hypot(px - fx, py - fy);
-      if (dist <= REACQUIRE_RADIUS_PX) {
-        this.strokeActive = true;
-        this.lastX = px;
-        this.lastY = py;
-        this.strokeDist = 0;
-        this.offTrackDist = 0;
-        ctx.audio.tick();
-      } else {
-        this.clearActiveStroke();
-        this.frontierPulseT = 0.75;
-        this.slipFxX = px;
-        this.slipFxY = py;
-        this.slipFxT = 0.35;
-        this.setHint('Начните от пульсирующей золотой точки', PALETTE.apricot, 1.6);
-      }
-      return;
-    }
-
-    // kind === 'move'
-    if (!this.strokeActive) return;
-
-    const dx = px - this.lastX;
-    const dy = py - this.lastY;
-    const stepLen = Math.hypot(dx, dy);
-    if (stepLen < 0.5) return;
-
-    const steps = Math.max(1, Math.ceil(stepLen / SUBSTEP_PX));
-    const subLen = stepLen / steps;
-    const tolNorm = TRACK_TOLERANCE_PX / lay.r;
-    const maxForwardNorm = MAX_FORWARD_STEP_PX / lay.r;
-    const maxBackNorm = MAX_BACK_STEP_PX / lay.r;
-
+    const tool = this.perks[player];
+    const tol = Math.min(TRACK_TOLERANCE_PX / r, 0.14) * (tool & TIP_PERK ? 1.35 : 1) * (1 - this.cooling * 0.16);
+    const limit = Math.max(190, STRESS_SPEED_PX_S - (this.stage - 2) * 22) *
+      (tool & GOLD_PERK ? 1.25 : 1) * (1 - this.cooling * 0.14);
+    // Use contact sample time, not time between network deliveries or after a long hold.
+    const speed = travel * 1000 / clamp(point[3] - t0, 3, 70);
+    const steps = Math.ceil(travel / SUBSTEP_PX);
+    const stepPx = travel / steps;
+    const pressure = point[2] / 100;
+    const projection = this.projection;
+    const stats = this.players[player];
+    const goldScale = tool & GOLD_PERK ? 1.35 : 1;
     for (let i = 1; i <= steps; i++) {
-      const t = i / steps;
-      const sx = this.lastX + dx * t;
-      const sy = this.lastY + dy * t;
-      const u = (sx - lay.cx) / lay.r;
-      const v = (sy - lay.cy) / lay.r;
+      const u = u0 + du * i / steps;
+      const v = v0 + dv * i / steps;
+      const prevU = u - du / steps;
+      const prevV = v - dv / steps;
+      const from = seam.sealedS;
+      const sMin = Math.max(0, from - MAX_BACK_STEP_PX / r);
+      const sMax = Math.min(seam.totalS, from + MAX_FORWARD_STEP_PX / r);
+      closestOnSeamWindow(seam, u, v, sMin, sMax, projection);
+      const { s: matchedS, dist } = projection;
+      if (dist > tol) {
+        trace.joined = false;
+        trace.offTrack += stepPx;
+        if (trace.offTrack > OFF_TRACK_LIMIT_PX || dist * r > OFF_TRACK_LIMIT_PX) {
+          this.slip(ctx, player, seam, from, false);
+          return;
+        }
+        continue;
+      }
 
-      const sMin = Math.max(0, seam.sealedS - maxBackNorm);
-      const sMax = Math.min(seam.totalS, seam.sealedS + maxForwardNorm);
-      const match = closestOnSeamWindow(seam, u, v, sMin, sMax);
-
-      if (match.dist <= tolNorm) {
-        this.offTrackDist = 0;
-        this.strokeDist += subLen;
-        if (match.s > seam.sealedS) {
-          const prevS = seam.sealedS;
-          seam.sealedS = match.s;
-          markPressure(seam, prevS, match.s, this.currentPressure);
-
-          const gainedS = match.s - prevS;
-          this.score += gainedS * 120;
-
-          if (Math.random() < 0.35) {
-            const gpt = seamPointAt(seam, seam.sealedS);
-            ctx.r.spawn(
-              lay.cx + gpt.x * lay.r,
-              lay.cy + gpt.y * lay.r,
-              (Math.random() - 0.5) * 45,
-              (Math.random() - 0.5) * 45 - 15,
-              0.35,
-              1.6 + this.currentPressure * 1.4,
-              PALETTE.goldBright
-            );
+      trace.offTrack = 0;
+      closestOnSeamWindow(seam, prevU, prevV, sMin, sMax, projection);
+      const prevS = projection.s;
+      if (!trace.joined) {
+        // A wider grip helps approach the frontier, but touching farther ahead cannot advance it.
+        trace.joined = (projection.dist <= tol && Math.abs(prevS - from) * r <= 5) || Math.abs(matchedS - from) * r <= 5;
+        if (!trace.joined) continue;
+      }
+      if (speed > limit && seam.stress.length > 0) {
+        const arcStart = Math.max(from, Math.min(prevS, matchedS));
+        const arcEnd = Math.max(prevS, matchedS);
+        for (const zone of seam.stress) {
+          if (arcStart <= arcEnd && arcStart <= zone.to && arcEnd >= zone.from) {
+            this.slip(ctx, player, seam, clamp(matchedS, zone.from, zone.to), true);
+            return;
           }
         }
+      }
+      // Only forward motion near the frontier can seal; actual ink travel bounds arclength gain.
+      let to = Math.min(matchedS, from + stepPx * 1.2 / r);
+      if (matchedS <= prevS || to <= from) continue;
+      const frontier = seamPointAt(seam, from);
+      if (Math.hypot(u - frontier.x, v - frontier.y) > tol) continue;
+      const end = seam.pts[seam.pts.length - 1];
+      if (seam.totalS - to <= 1.5 / r && Math.hypot(u - end.x, v - end.y) <= 4 / r) to = seam.totalS;
+      seam.sealedS = to;
+      paintInk(seam, from, to, player, pressure);
+      stats.length += to - from;
+      stats.score += (to - from) * 120 * goldScale * multiplier(stats.streak);
 
-        if (seam.sealedS >= seam.totalS - 0.035) {
-          this.completeSeam(ctx, lay, seam);
-          break;
+      for (const rivet of seam.rivets) {
+        if (rivet.mark !== 0 || rivet.s > to) continue;
+        const joint = seamPointAt(seam, rivet.s);
+        if (pointSegmentDistance(joint.x, joint.y, prevU, prevV, u, v) > Math.min(tol * 0.52, 10 / r)) {
+          rivet.mark = 3;
+          stats.streak = 0;
+          continue;
         }
-      } else {
-        this.offTrackDist += subLen;
-        if (this.offTrackDist > OFF_TRACK_LIMIT_PX) {
-          this.mistakes++;
-          this.combo = 0;
-          this.clearActiveStroke();
-          this.slipFxX = sx;
-          this.slipFxY = sy;
-          this.slipFxT = 0.45;
-          this.frontierPulseT = 0.8;
-          ctx.audio.bounce(0.65);
-          this.setHint('Соскользнули! Вернитесь к золотой точке', PALETTE.coral, 1.8);
-          break;
-        }
+        rivet.mark = player === 0 ? 1 : 2;
+        stats.rivets++;
+        stats.streak++;
+        this.timeLeft += RIVET_SECONDS;
+        stats.score += 25 * goldScale * multiplier(stats.streak);
+        if (player === this.localPlayer) this.rivetFeedback(ctx, 1, joint);
+      }
+      if (to >= seam.totalS) {
+        this.completeSeam(ctx, player, seam);
+        return;
       }
     }
-
-    this.lastX = px;
-    this.lastY = py;
   }
 
-  private completeSeam(ctx: SceneContext, lay: Layout, seam: Seam): void {
-    seam.sealedS = seam.totalS;
-    seam.done = true;
-    markPressure(seam, Math.max(0, seam.totalS - 0.08), seam.totalS, this.currentPressure);
-    this.clearActiveStroke();
-
-    this.totalSeams++;
-    this.combo++;
-    const endPt = seamPointAt(seam, seam.totalS);
-    const ex = lay.cx + endPt.x * lay.r;
-    const ey = lay.cy + endPt.y * lay.r;
-
-    const seamBonus = 150 + this.stage * 40 + Math.min(this.combo, 5) * 25;
-    this.score += seamBonus;
-    ctx.save.coins += 1;
-    this.seamFlashT = 0.45;
-
-    ctx.r.burst(ex, ey, 18, 170, PALETTE.goldBright, 0.55);
-    ctx.r.popup(ex, ey - 16, `+${seamBonus}`, PALETTE.goldBright, 16);
-    ctx.input.vibrate(18);
-
-    const nextIdx = this.plate.seams.findIndex((s) => !s.done);
-    if (nextIdx >= 0) {
-      this.activeSeamIdx = nextIdx;
-      ctx.audio.pickup();
-      this.frontierPulseT = 0.9;
-      this.setHint(`Шов скреплён! Переходите к шву ${nextIdx + 1}`, PALETTE.seaGlass, 2.0);
-    } else {
-      // Вся чаша восстановлена!
-      this.totalPlates++;
-      const plateBonus = 300 + this.stage * 80;
-      const coinGain = 2 + Math.min(3, Math.floor(this.stage / 2));
-      this.score += plateBonus;
-      ctx.save.coins += coinGain;
-      this.timeLeft = Math.min(ROUND_TIME + 15, this.timeLeft + 14);
-      this.plateClearT = 1.15;
-
-      ctx.audio.cast();
-      ctx.input.vibrate(32);
-      ctx.r.flash(PALETTE.goldBright, 0.18);
-      ctx.r.burst(lay.cx, lay.cy, 36, 260, PALETTE.gold, 0.8);
-      ctx.r.popup(lay.cx, lay.cy - lay.r * 0.25, `ЧАША СПАСЕНА +${plateBonus}`, PALETTE.goldBright, 19);
-      ctx.r.popup(lay.cx, lay.cy + 14, `+14 сек · +${coinGain} монет`, PALETTE.seaGlass, 13);
-      this.setHint('Идеальный кинцуги! Готовим следующую чашу…', PALETTE.goldBright, 1.3);
+  private slip(ctx: SceneContext, player: Player, seam: Seam, s: number, fast: boolean): void {
+    this.traces[player] = null;
+    const stats = this.players[player];
+    stats.streak = 0;
+    stats.mistakes++;
+    if (this.stage > 1) {
+      this.timeLeft = Math.max(0, this.timeLeft - CHIP_SECONDS);
+      if (seam.chips.length >= 3) seam.chips.shift();
+      seam.chips.push(s);
     }
+    if (player === this.localPlayer) this.slipFeedback(ctx, seamPointAt(seam, s), fast);
+    if (this.timeLeft === 0) this.finishRound(ctx);
+  }
+
+  private slipFeedback(ctx: SceneContext, point: { x: number; y: number }, fast = false): void {
+    const lay = this.layout(ctx.w, ctx.h);
+    this.slipFxX = lay.cx + point.x * lay.r;
+    this.slipFxY = lay.cy + point.y * lay.r;
+    this.slipFxT = 0.45;
+    ctx.audio.bounce(0.65);
+    this.setHint(this.stage === 1 ? 'Вернитесь к точке шва' :
+      fast ? 'Скол: замедлитесь на красном · −2,5 с' : 'Скол: вернитесь к точке шва · −2,5 с', PALETTE.coral);
+  }
+
+  private rivetFeedback(ctx: SceneContext, count: number, point?: { x: number; y: number }): void {
+    const color = this.localPlayer === 0 ? GOLD : SILVER;
+    const lay = this.layout(ctx.w, ctx.h);
+    const x = point ? lay.cx + point.x * lay.r : lay.cx;
+    const y = point ? lay.cy + point.y * lay.r : lay.cy - lay.r * 0.35;
+    const seconds = (count * RIVET_SECONDS).toFixed(1).replace('.', ',');
+    const mult = multiplier(this.players[this.localPlayer].streak);
+    ctx.audio.pickup();
+    ctx.r.burst(x, y, 7, 72, color, 0.32);
+    ctx.r.popup(x, y - 12, `+${seconds} с`, color, 13);
+    this.setHint(`Заклёпка скреплена · Мастерство ×${mult}`, color, 1.45);
+  }
+
+  private completeSeam(ctx: SceneContext, player: Player, seam: Seam): void {
+    this.traces[player] = null;
+    const stats = this.players[player];
+    const seamBonus = (150 + this.stage * 40) * multiplier(stats.streak) * (this.perks[player] & GOLD_PERK ? 1.35 : 1);
+    stats.score += seamBonus;
+    stats.coins++;
+    this.totalSeams++;
+    if (player === this.localPlayer) {
+      ctx.save.coins++;
+      const lay = this.layout(ctx.w, ctx.h);
+      const end = seam.pts[seam.pts.length - 1];
+      const color = player === 0 ? GOLD : SILVER;
+      ctx.r.burst(lay.cx + end.x * lay.r, lay.cy + end.y * lay.r, 18, 170, color, 0.55);
+      ctx.r.popup(lay.cx + end.x * lay.r, lay.cy + end.y * lay.r - 16, `+${Math.round(seamBonus)}`, color, 16);
+      ctx.input.vibrate(18);
+      ctx.audio.pickup();
+      this.setHint('Шов скреплён · выберите следующий', color, 1.8);
+    }
+    this.seamFlashT = 0.45;
+    if (!this.plate.seams.every(s => s.sealedS >= s.totalS)) return;
+
+    this.totalPlates++;
+    const bonus = 300 + this.stage * 80;
+    const coins = 2 + Math.min(3, Math.floor(this.stage / 2));
+    stats.score += bonus;
+    stats.coins += coins;
+    if (this.shared) {
+      const partner = this.players[1 - player];
+      partner.score += bonus;
+      partner.coins += coins;
+    }
+    if (this.shared || player === this.localPlayer) ctx.save.coins += coins;
+    this.timeLeft += this.shared ? TEAM_SECONDS : BOWL_SECONDS;
+    this.plateClearT = BOWL_CLEAR_T;
+    this.bowlFeedback(ctx);
+    this.broadcastBoard(true);
+  }
+
+  private bowlFeedback(ctx: SceneContext): void {
+    const lay = this.layout(ctx.w, ctx.h);
+    const seconds = this.shared ? TEAM_SECONDS : BOWL_SECONDS;
+    const title = this.shared ? 'Командный шедевр' : 'Чаша восстановлена';
+    ctx.audio.cast();
+    ctx.input.vibrate(32);
+    ctx.r.flash(PALETTE.goldBright, 0.18);
+    ctx.r.burst(lay.cx, lay.cy, 36, 260, PALETTE.gold, 0.8);
+    ctx.r.popup(lay.cx, lay.cy - lay.r * 0.25, `${title} +${seconds} с`, PALETTE.goldBright, 17);
+    this.setHint(`${title} · +${seconds} с`, PALETTE.goldBright, 2.1);
+  }
+
+  private sendGuestPerks(): void {
+    if (!this.guestRegistered) duel.sendEvent({ inlay: 'join', seed: this.roundSeed, perks: this.perks[1] });
+  }
+
+  private flushPath(now: number, end: StrokeEnd = 0): void {
+    const contact = this.contact;
+    const points = contact?.queue;
+    if (!contact || !points) return;
+    const interval = points.length > 0 ? PATH_INTERVAL_MS : CONTACT_HEARTBEAT_MS;
+    if (!end && points.length < MAX_SAMPLES && now - contact.sentAt < interval) return;
+    duel.sendEvent({
+      inlay: 'path', seed: this.roundSeed, stage: this.stage, id: contact.id,
+      from: contact.next, points: end === 2 ? [] : points, end,
+    });
+    contact.next += points.length;
+    contact.sentAt = now;
+    points.length = 0;
+  }
+
+  private readonly onDuelMessage = (m: Record<string, unknown>): void => {
+    const ctx = this.ctxRef;
+    if (!ctx || !this.shared || !duel.connected || m.game !== this.name || m.seed !== this.roundSeed || m.seed !== duel.seed) return;
+    if (m.t === 'evt' && m.inlay === 'leave') {
+      this.stopSharing();
+      this.setHint('Партнёр ушёл · продолжайте реставрацию', PALETTE.paper);
+      return;
+    }
+    if (this.guest) {
+      if (m.inlay === 'board' && (m.t === 'state' || m.t === 'evt')) this.applyBoard(ctx, m);
+      return;
+    }
+
+    if (m.t !== 'evt') return;
+    if (m.inlay === 'join' && !this.guestRegistered && isInt(m.perks, 0, TIP_PERK | GOLD_PERK | TIME_PERK)) {
+      this.perks[1] = m.perks;
+      this.guestRegistered = true;
+      // The table has one clock: either owner's time perk can extend the opening budget, once.
+      if (this.timeLeft > 0 && (m.perks & TIME_PERK) && !(this.perks[0] & TIME_PERK)) this.timeLeft += TIME_PERK_SECONDS;
+      return;
+    }
+    if (!this.guestRegistered || m.stage !== this.stage || !isInt(m.id, 1)) return;
+    if (m.inlay === 'down') {
+      if (m.id <= this.guestGesture || m.epoch !== this.inputEpoch || !isInt(m.radius, 72, 210)) return;
+      const point = m.point;
+      if (!isInkPoint(point) || point[3] !== 0) return;
+      this.guestGesture = m.id;
+      this.traces[1] = null;
+      if (this.canTrace) this.beginTrace(ctx, 1, m.id, m.radius, point, performance.now());
+    } else if (m.inlay === 'path') {
+      this.receivePath(ctx, m.id, m);
+    }
+  };
+
+  private receivePath(ctx: SceneContext, id: number, m: Record<string, unknown>): void {
+    if (!isInt(m.end, 0, 2) || !isInt(m.from, 0) || !Array.isArray(m.points) || m.points.length > MAX_SAMPLES) return;
+    if (id !== this.guestGesture) {
+      // A release that arrives before its down must not leave a stale contact locked.
+      if (m.end && id > this.guestGesture) {
+        this.guestGesture = id;
+        this.traces[1] = null;
+      }
+      return;
+    }
+    const trace = this.traces[1];
+    if (!trace) return;
+    const now = performance.now();
+    if (!this.canTrace || m.end === 2 || m.from > trace.next || now - trace.heardAt > CONTACT_TIMEOUT_MS) {
+      this.traces[1] = null;
+      return;
+    }
+    if (m.from < trace.next) {
+      if (m.end === 1) this.traces[1] = null;
+      return;
+    }
+
+    const points: unknown[] = m.points;
+    let last = trace.tip[3];
+    if (!points.every(isInkPoint)) return;
+    for (const point of points) {
+      if (point[3] < last) {
+        this.traces[1] = null;
+        return;
+      }
+      last = point[3];
+    }
+    trace.heardAt = now;
+    trace.next += points.length;
+    for (const point of points) {
+      this.advanceTrace(ctx, 1, point);
+      if (!this.traces[1]) break;
+    }
+    if (m.end === 1) this.traces[1] = null;
+  }
+
+  private broadcastBoard(force = false): void {
+    if (!this.shared || this.guest || !duel.connected) return;
+    const open = this.canTrace;
+    if (open !== this.hostOpen) {
+      this.hostOpen = open;
+      this.inputEpoch++;
+      force = true;
+    }
+    const now = performance.now();
+    if (!force && now < this.nextBoardAt) return;
+    this.nextBoardAt = now + STATE_INTERVAL_MS;
+    const packet = {
+      inlay: 'board', seed: this.roundSeed, seq: ++this.boardSeq, stage: this.stage, open,
+      epoch: this.inputEpoch, registered: this.guestRegistered, ack: this.guestGesture,
+      clock: Math.ceil(this.timeLeft * 1000), clear: Math.ceil(this.plateClearT * 1000), cool: Math.round(this.cooling * 1000),
+      started: this.clockStarted,
+      plates: this.totalPlates, seams: this.totalSeams,
+      players: this.players.map(p => [Math.floor(p.score * 100), Math.round(p.length * ARC_SCALE), p.rivets, p.streak, p.mistakes, p.coins]),
+      paths: this.plate.seams.map(seam => {
+        let ink = '';
+        for (const code of seam.ink) ink += INK_CODES[code];
+        const fraction = seam.sealedS >= seam.totalS ? FRACTION_SCALE :
+          Math.min(FRACTION_SCALE - 1, Math.round(FRACTION_SCALE * seam.sealedS / seam.totalS));
+        return [fraction, ink, seam.rivets.map(joint => joint.mark).join(''), seam.chips.map(s => Math.round(s * ARC_SCALE))];
+      }),
+      tips: this.traces.map(trace => trace ? [trace.id, trace.seam, trace.tip[0], trace.tip[1], trace.tip[2]] : null),
+    };
+    if (force) duel.sendEvent(packet);
+    else duel.sendState(packet, STATE_INTERVAL_MS);
+  }
+
+  private applyBoard(ctx: SceneContext, m: Record<string, unknown>): void {
+    if (!isInt(m.seq, this.boardSeq + 1) || !isInt(m.stage, this.stage) || !isInt(m.epoch, this.inputEpoch) ||
+      !isInt(m.clock, 0) || !isInt(m.clear, 0, Math.ceil(BOWL_CLEAR_T * 1000)) || !isInt(m.cool, 0, 1000) ||
+      !isInt(m.plates, this.totalPlates, m.stage) || !isInt(m.seams, this.totalSeams) || !isInt(m.ack, 0) ||
+      typeof m.open !== 'boolean' || typeof m.registered !== 'boolean' || typeof m.started !== 'boolean' ||
+      !Array.isArray(m.players) || m.players.length !== 2 || !Array.isArray(m.tips) || m.tips.length !== 2 || !Array.isArray(m.paths)) return;
+    const p1 = readStats(m.players[0]);
+    const p2 = readStats(m.players[1]);
+    if (!p1 || !p2 || p2.coins < this.players[1].coins) return;
+
+    const newPlate = m.stage !== this.stage;
+    const plate = newPlate ? buildPlate(m.stage, this.roundSeed) : this.plate;
+    const rawPaths = m.paths;
+    if (rawPaths.length !== plate.seams.length) return;
+    const goldTip = readBrushTip(m.tips[0], plate.seams.length);
+    const silverTip = readBrushTip(m.tips[1], plate.seams.length);
+    if (goldTip === undefined || silverTip === undefined || (goldTip && silverTip && goldTip[1] === silverTip[1])) return;
+    const paths = plate.seams.map((seam, i) => readPathView(rawPaths[i], seam));
+    if (paths.some(path => path === null)) return;
+
+    const before = this.players[1];
+    const finishedBowl = m.plates > this.totalPlates;
+    const finishedSeam = m.seams > this.totalSeams;
+    const oldSeam = this.hostTips[1]?.[1];
+    if (newPlate) this.setPlate(m.stage, plate);
+    for (let i = 0; i < paths.length; i++) {
+      const path = paths[i];
+      if (!path) continue;
+      const seam = plate.seams[i];
+      seam.sealedS = path.fraction === FRACTION_SCALE ? seam.totalS : path.fraction * seam.totalS / FRACTION_SCALE;
+      for (let j = 0; j < seam.ink.length; j++) seam.ink[j] = INK_CODES.indexOf(path.ink[j]);
+      for (let j = 0; j < seam.rivets.length; j++) seam.rivets[j].mark = path.marks[j];
+      seam.chips = path.chips;
+    }
+
+    const lostContact = this.contact && m.ack >= this.contact.id && silverTip?.[0] !== this.contact.id;
+    if (!m.open || m.epoch !== this.inputEpoch || lostContact) this.contact = null;
+    this.inputEpoch = m.epoch;
+    this.boardSeq = m.seq;
+    this.hostOpen = m.open;
+    this.hostTips = [goldTip, silverTip];
+    this.guestRegistered = m.registered;
+    this.players = [p1, p2];
+    this.timeLeft = m.clock / 1000;
+    this.clockStarted = m.started;
+    this.cooling = m.cool / 1000;
+    this.plateClearT = m.clear / 1000;
+    this.totalPlates = m.plates;
+    this.totalSeams = m.seams;
+    ctx.save.coins += p2.coins - before.coins;
+
+    if (p2.mistakes > before.mistakes) {
+      const seam = oldSeam === undefined || newPlate ? undefined : plate.seams[oldSeam];
+      const point = seam ? seamPointAt(seam, seam.chips[seam.chips.length - 1] ?? seam.sealedS) : { x: 0, y: 0 };
+      this.slipFeedback(ctx, point);
+    } else if (p2.rivets > before.rivets) {
+      this.rivetFeedback(ctx, p2.rivets - before.rivets);
+    } else if (lostContact && p2.length === before.length && m.open) {
+      this.setHint('Коснитесь точки свободного шва', PALETTE.apricot, 1.8);
+    }
+    if (finishedSeam) this.seamFlashT = 0.45;
+    if (finishedBowl) this.bowlFeedback(ctx);
+    if (this.timeLeft === 0) this.finishRound(ctx);
+    else if (!this.guestRegistered) this.sendGuestPerks();
   }
 
   render(ctx: SceneContext, _alpha: number): void {
@@ -427,14 +818,11 @@ export class Inlay implements Scene {
       r.clear(PALETTE.bgTop);
     }
 
-    // Рисуем все швы (сначала неактивные/выполненные, затем активный поверх)
+    for (const seam of this.plate.seams) this.drawSeam(ctx, lay, seam);
+    const goldSeam = this.guest ? this.hostTips[0]?.[1] : this.traces[0]?.seam;
+    const silverSeam = this.guest ? this.hostTips[1]?.[1] : this.traces[1]?.seam;
     for (let i = 0; i < this.plate.seams.length; i++) {
-      if (i === this.activeSeamIdx) continue;
-      this.drawSeam(ctx, lay, this.plate.seams[i], i, false);
-    }
-    const active = this.plate.seams[this.activeSeamIdx];
-    if (active) {
-      this.drawSeam(ctx, lay, active, this.activeSeamIdx, true);
+      this.drawSeamMarks(ctx, lay, this.plate.seams[i], i === goldSeam ? GOLD : i === silverSeam ? SILVER : null);
     }
 
     // Эффект завершения шва или чаши — мягкое золотое сияние поверх
@@ -442,7 +830,7 @@ export class Inlay implements Scene {
       r.glow(lay.cx, lay.cy, lay.r * 0.95, PALETTE.gold, 0.16 * (this.seamFlashT / 0.45));
     }
     if (this.plateClearT > 0) {
-      const k = Math.sin((1 - this.plateClearT / 1.15) * Math.PI);
+      const k = Math.sin((1 - this.plateClearT / BOWL_CLEAR_T) * Math.PI);
       r.glow(lay.cx, lay.cy, lay.r * 1.15, PALETTE.goldBright, 0.24 * k);
     }
 
@@ -459,18 +847,18 @@ export class Inlay implements Scene {
       g.restore();
     }
 
-    // Неинтерактивный маркер наведения стилуса (показывается только при hover, ничего не чинит)
-    if (this.shell.phase === 'playing' && ctx.input.surface.phase === 'hover') {
-      const hx = ctx.input.surface.x * ctx.w;
-      const hy = ctx.input.surface.y * ctx.h;
-      g.save();
-      g.strokeStyle = PALETTE.seaGlass;
-      g.globalAlpha = 0.5;
-      g.lineWidth = 1.5;
-      g.beginPath();
-      g.arc(hx, hy, 7, 0, TAU);
-      g.stroke();
-      g.restore();
+    if (this.canTrace) {
+      if (this.guest) {
+        const partner = this.hostTips[0];
+        if (partner) this.drawBrush(ctx, lay, GOLD, partner[2], partner[3], partner[4]);
+        const own = this.contact?.tip;
+        if (own) this.drawBrush(ctx, lay, SILVER, own[0], own[1], own[2]);
+      } else {
+        for (let i = 0; i < this.traces.length; i++) {
+          const tip = this.traces[i]?.tip;
+          if (tip) this.drawBrush(ctx, lay, i === 0 ? GOLD : SILVER, tip[0], tip[1], tip[2]);
+        }
+      }
     }
 
     // Частицы и всплывающие очки
@@ -489,192 +877,201 @@ export class Inlay implements Scene {
     this.shell.render(ctx);
   }
 
-  private drawSeam(ctx: SceneContext, lay: Layout, seam: Seam, idx: number, isActive: boolean): void {
+  private drawSeam(ctx: SceneContext, lay: Layout, seam: Seam): void {
     const g = ctx.r.ctx;
     const { cx, cy, r } = lay;
-    const pts = seam.pts;
-    if (pts.length < 2) return;
-
-    // 1. Незапечатанная трещина (темная щель + скол эмали)
-    if (seam.sealedS < seam.totalS) {
-      g.save();
-      g.lineCap = 'round';
-      g.lineJoin = 'round';
-
-      // Светлый скол по краям трещины
+    const { pts, sealedS, totalS } = seam;
+    g.save();
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    if (sealedS < totalS) {
+      // The unsealed porcelain opens slightly as it cools; the track itself stays fixed.
+      tracePolyline(g, pts, cx, cy, r, sealedS, totalS);
       g.strokeStyle = PALETTE.crackChip;
-      g.globalAlpha = isActive ? 0.9 : 0.45;
-      g.lineWidth = isActive ? 7.5 : 5.5;
-      tracePolyline(g, pts, cx, cy, r, seam.sealedS, seam.totalS);
+      g.lineWidth = 5.5 + 1.8 * this.cooling;
       g.stroke();
-
-      // Глубокий разлом
       g.strokeStyle = PALETTE.crackCore;
-      g.globalAlpha = isActive ? 0.95 : 0.65;
-      g.lineWidth = isActive ? 3.8 : 2.6;
-      tracePolyline(g, pts, cx, cy, r, seam.sealedS, seam.totalS);
+      g.lineWidth = 2.4 + 0.9 * this.cooling;
       g.stroke();
-
-      // Анимация направления: бегущие золотистые штрихи по активной трещине
-      if (isActive && !seam.done) {
-        const dashPhase = (ctx.r.time * 42) % 24;
-        g.strokeStyle = PALETTE.goldBright;
-        g.globalAlpha = 0.55;
-        g.lineWidth = 2;
-        g.setLineDash([4, 20]);
-        g.lineDashOffset = -dashPhase;
-        tracePolyline(g, pts, cx, cy, r, seam.sealedS, seam.totalS);
+      for (const zone of seam.stress) {
+        if (zone.to <= sealedS) continue;
+        tracePolyline(g, pts, cx, cy, r, Math.max(sealedS, zone.from), zone.to);
+        g.strokeStyle = PALETTE.crimson;
+        g.lineWidth = 5 + 1.3 * this.cooling;
+        g.stroke();
+        g.strokeStyle = '#FFB0BC';
+        g.lineWidth = 1.5;
+        g.setLineDash([2, 4]);
         g.stroke();
         g.setLineDash([]);
       }
-      g.restore();
     }
 
-    // 2. Запечатанная часть: тёмный уруси-грунт + золото с толщиной от давления пера
-    if (seam.sealedS > 0.001) {
-      g.save();
-      g.lineCap = 'round';
-      g.lineJoin = 'round';
-
-      // Подложка лака уруси
+    if (sealedS > 0) {
       g.strokeStyle = PALETTE.lacquer;
-      g.lineWidth = 8.2;
-      tracePolyline(g, pts, cx, cy, r, 0, seam.sealedS);
+      g.lineWidth = 7.8;
+      tracePolyline(g, pts, cx, cy, r, 0, sealedS);
       g.stroke();
-
-      // Золото по сегментам (толщина модулируется сохранённым давлением пера)
-      for (let i = 0; i < pts.length - 1; i++) {
-        const a = pts[i];
-        const b = pts[i + 1];
-        if (a.s >= seam.sealedS) break;
-        const p = seam.pressures[i] ?? 0.55;
-        const segEndS = Math.min(b.s, seam.sealedS);
-        const frac = b.s > a.s ? clamp((segEndS - a.s) / (b.s - a.s), 0, 1) : 1;
-        const bx = lerp(a.x, b.x, frac);
-        const by = lerp(a.y, b.y, frac);
-
-        const wGold = 3.2 + p * 3.8;
-        g.strokeStyle = PALETTE.gold;
-        g.lineWidth = wGold;
-        g.beginPath();
-        g.moveTo(cx + a.x * r, cy + a.y * r);
-        g.lineTo(cx + bx * r, cy + by * r);
+      for (let i = 0; i < seam.ink.length && pts[i].s < sealedS;) {
+        const code = seam.ink[i];
+        let j = i + 1;
+        while (j < seam.ink.length && pts[j].s < sealedS && seam.ink[j] === code) j++;
+        const silver = code > 32;
+        const pressure = code ? 0.2 + 0.8 * ((code - 1) & 31) / 31 : 0.55;
+        const width = 2.9 + pressure * 4.2;
+        tracePolyline(g, pts, cx, cy, r, pts[i].s, Math.min(sealedS, pts[j].s), i);
+        g.strokeStyle = silver ? SILVER : GOLD;
+        g.lineWidth = width;
         g.stroke();
-
-        g.strokeStyle = PALETTE.goldBright;
-        g.lineWidth = wGold * 0.45;
-        g.beginPath();
-        g.moveTo(cx + a.x * r, cy + a.y * r);
-        g.lineTo(cx + bx * r, cy + by * r);
+        g.strokeStyle = silver ? PALETTE.silverBright : PALETTE.goldBright;
+        g.lineWidth = width * 0.38;
         g.stroke();
+        i = j;
       }
+    }
+    g.restore();
+  }
+
+  private drawSeamMarks(ctx: SceneContext, lay: Layout, seam: Seam, held: string | null): void {
+    const { cx, cy, r } = lay;
+    const g = ctx.r.ctx;
+    const scale = clamp(r / 120, 0.73, 1);
+    g.save();
+    g.lineJoin = 'round';
+    for (const at of seam.chips) {
+      const pt = seamPointAt(seam, at);
+      const before = seamPointAt(seam, at - 0.025);
+      const after = seamPointAt(seam, at + 0.025);
+      g.save();
+      g.translate(cx + pt.x * r, cy + pt.y * r);
+      g.rotate(Math.atan2(after.y - before.y, after.x - before.x));
+      g.scale(scale, scale);
+      g.beginPath();
+      g.moveTo(-5, 1);
+      g.lineTo(-8, -9);
+      g.lineTo(1, -5);
+      g.lineTo(5, -1);
+      g.lineTo(7, 8);
+      g.lineTo(1, 4);
+      g.closePath();
+      g.fillStyle = PALETTE.crimson;
+      g.strokeStyle = PALETTE.ivoryLight;
+      g.lineWidth = 1.1;
+      g.fill();
+      g.stroke();
       g.restore();
     }
-
-    // 3. Маркер старта / текущей точки шва
-    if (!seam.done && this.plateClearT <= 0) {
-      const fPt = seamPointAt(seam, seam.sealedS);
-      const fx = cx + fPt.x * r;
-      const fy = cy + fPt.y * r;
-
-      if (isActive) {
-        const pulse = 0.5 + 0.5 * Math.sin(ctx.r.time * 5.2);
-        const extra = this.frontierPulseT > 0 ? Math.sin(this.frontierPulseT * Math.PI * 3) * 6 : 0;
-        const ringR = (this.strokeActive ? 11 : 13 + pulse * 3) + Math.abs(extra);
-
-        ctx.r.glow(fx, fy, ringR * 2.1, this.strokeActive ? PALETTE.goldBright : PALETTE.gold, 0.35);
-
-        g.save();
-        g.strokeStyle = this.strokeActive ? PALETTE.goldCore : PALETTE.goldBright;
-        g.lineWidth = 2.4;
-        g.beginPath();
-        g.arc(fx, fy, ringR, 0, TAU);
-        g.stroke();
-
-        g.fillStyle = this.strokeActive ? PALETTE.goldCore : PALETTE.gold;
-        g.beginPath();
-        g.arc(fx, fy, 5, 0, TAU);
-        g.fill();
-
-        // Стрелка направления вдоль трещины
-        const nextPt = seamPointAt(seam, Math.min(seam.totalS, seam.sealedS + 0.08));
-        const ang = Math.atan2(nextPt.y - fPt.y, nextPt.x - fPt.x);
-        const ax = fx + Math.cos(ang) * (ringR + 9);
-        const ay = fy + Math.sin(ang) * (ringR + 9);
-        g.translate(ax, ay);
-        g.rotate(ang);
-        g.fillStyle = PALETTE.goldBright;
-        g.beginPath();
-        g.moveTo(5, 0);
-        g.lineTo(-4, -4.5);
-        g.lineTo(-4, 4.5);
-        g.closePath();
-        g.fill();
-        g.restore();
-      } else {
-        // Неактивный будущий шов: компактная метка номера очереди
-        g.save();
-        g.fillStyle = PALETTE.bgTop;
-        g.strokeStyle = PALETTE.tableRim;
-        g.lineWidth = 1.6;
-        g.beginPath();
-        g.arc(fx, fy, 10, 0, TAU);
-        g.fill();
-        g.stroke();
-        ctx.r.text(String(idx + 1), fx, fy + 0.5, 11, PALETTE.paper, 'center', 700);
-        g.restore();
+    for (const joint of seam.rivets) {
+      const pt = seamPointAt(seam, joint.s);
+      const x = cx + pt.x * r;
+      const y = cy + pt.y * r;
+      const size = (joint.mark === 0 ? 5.8 : 4.4) * scale;
+      g.beginPath();
+      g.moveTo(x, y - size);
+      g.lineTo(x + size, y);
+      g.lineTo(x, y + size);
+      g.lineTo(x - size, y);
+      g.closePath();
+      g.fillStyle = joint.mark === 2 ? SILVER : joint.mark === 3 ? PALETTE.crackChip : GOLD;
+      if (joint.mark === 0) {
+        g.shadowColor = GOLD;
+        g.shadowBlur = 6 + 2 * Math.sin(ctx.r.time * 3.1 + joint.s * 6);
       }
+      g.fill();
+      g.shadowBlur = 0;
+      g.strokeStyle = joint.mark === 0 ? PALETTE.goldCore : PALETTE.lacquer;
+      g.lineWidth = 1.5;
+      g.stroke();
     }
+
+    if (seam.sealedS < seam.totalS) {
+      const front = seamPointAt(seam, seam.sealedS);
+      const next = seamPointAt(seam, seam.sealedS + 0.065);
+      const x = cx + front.x * r;
+      const y = cy + front.y * r;
+      const ring = (held ? 6.8 : 8.5 + Math.sin(ctx.r.time * 4.1) * 1.45) * scale;
+      g.fillStyle = PALETTE.crackCore;
+      g.strokeStyle = held ?? GOLD;
+      g.lineWidth = 2;
+      g.beginPath();
+      g.arc(x, y, ring, 0, TAU);
+      g.fill();
+      g.stroke();
+      g.translate(x, y);
+      g.rotate(Math.atan2(next.y - front.y, next.x - front.x));
+      g.fillStyle = held ?? PALETTE.goldBright;
+      g.beginPath();
+      g.moveTo(3.8 * scale, 0);
+      g.lineTo(-2.4 * scale, -3.5 * scale);
+      g.lineTo(-2.4 * scale, 3.5 * scale);
+      g.closePath();
+      g.fill();
+    }
+    g.restore();
+  }
+
+  private drawBrush(ctx: SceneContext, lay: Layout, color: string, u: number, v: number, pressure: number): void {
+    const x = lay.cx + u * lay.r / POS_SCALE;
+    const y = lay.cy + v * lay.r / POS_SCALE;
+    const radius = 2.3 + 4.6 * pressure / 100;
+    ctx.r.glow(x, y, radius * 2.8, color, 0.38);
+    ctx.r.circle(x, y, radius + 1.3, PALETTE.crackCore);
+    ctx.r.circle(x, y, radius, color);
+    ctx.r.circle(x - radius * 0.22, y - radius * 0.22, radius * 0.36, PALETTE.goldCore);
   }
 
   private drawHud(ctx: SceneContext, lay: Layout): void {
     const { r } = ctx;
-    const w = lay.w;
-    const h = lay.h;
+    const { w, h } = lay;
     const compact = w < 440 || h < 360;
-
-    // Левая верхняя плашка: Счёт + Монеты + Чаша/Шов
-    const scoreStr = String(Math.floor(this.score));
-    const seamInfo = `ЧАША ${this.stage} · ШОВ ${Math.min(this.activeSeamIdx + 1, this.plate.seams.length)}/${this.plate.seams.length}`;
-    const leftW = compact ? 152 : 186;
-    const leftH = compact ? 42 : 48;
-    r.panel(12, 12, leftW, leftH, 13, 0.72);
-    r.text(scoreStr, 24, compact ? 27 : 29, compact ? 17 : 20, PALETTE.goldBright, 'left', 800);
-    r.text(seamInfo, 24, compact ? 44 : 48, compact ? 9.5 : 10.5, PALETTE.seaGlass, 'left', 700);
-
-    // Монеты справа в левой плашке
-    const coinStr = String(ctx.save.coins);
-    r.circle(12 + leftW - 14 - r.textWidth(coinStr, 12, 700) - 8, compact ? 26 : 28, 4.5, PALETTE.gold);
-    r.text(coinStr, 12 + leftW - 12, compact ? 27 : 29, 12, PALETTE.paper, 'right', 700);
-
-    // Таймер (держится левее правого края с паузой: w - 76)
+    const y = this.shared ? 60 : 12;
+    const height = compact ? 42 : 46;
+    const timerW = this.shared ? (w < 360 ? 88 : 110) : (compact ? 64 : 76);
+    const tx = this.shared ? (w - timerW) / 2 : w - 65 - timerW;
+    const repaired = this.plate.seams.reduce((count, seam) => count + Number(seam.sealedS >= seam.totalS), 0);
+    const stageText = `Чаша ${this.stage} · ${repaired}/${this.plate.seams.length}`;
+    r.panel(tx, y, timerW, height, 11, 0.78);
     const sec = Math.ceil(this.timeLeft);
-    const mm = Math.floor(sec / 60);
-    const ss = String(sec % 60).padStart(2, '0');
-    const timeStr = `${mm}:${ss}`;
-    const low = this.timeLeft <= 15;
-    const tw = compact ? 66 : 78;
-    const th = compact ? 34 : 38;
-    const tx = Math.min(w - 76 - tw, Math.max(12 + leftW + 10, w * 0.5 - tw * 0.5));
-    r.panel(tx, 12, tw, th, 12, 0.72);
-    r.text(
-      timeStr,
-      tx + tw * 0.5,
-      12 + th * 0.5 + 1,
-      compact ? 15 : 17,
-      low ? PALETTE.coral : PALETTE.paper,
-      'center',
-      800
-    );
+    const time = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+    const timeY = this.shared || this.stage > 1 ? y + 14 : y + height / 2;
+    r.text(time, tx + timerW / 2, timeY, compact ? 16 : 18, this.timeLeft <= 15 ? PALETTE.coral : PALETTE.paper, 'center', 800);
 
-    // Нижняя строка цели/подсказки
-    const hintSize = compact ? 11.5 : 13;
-    const hw = Math.min(w - 24, Math.max(220, r.textWidth(this.hintText, hintSize, 600) + 30));
-    const hh = compact ? 26 : 30;
-    const hx = (w - hw) * 0.5;
-    const hy = h - hh - 8;
-    r.panel(hx, hy, hw, hh, 13, 0.68);
-    r.text(this.hintText, w * 0.5, hy + hh * 0.5 + 0.5, hintSize, this.hintColor, 'center', 600);
+    if (this.shared) {
+      r.text(stageText, w / 2, y + 29, 10, PALETTE.paper, 'center', 650);
+      const sideW = Math.min(164, tx - 20);
+      for (let i = 0; i < this.players.length; i++) {
+        const p = this.players[i];
+        const x = i === 0 ? tx - 8 - sideW : tx + timerW + 8;
+        const color = i === 0 ? GOLD : SILVER;
+        r.panel(x, y, sideW, height, 11, i === this.localPlayer ? 0.85 : 0.64);
+        r.circle(x + 10, y + 14, 3, color);
+        r.text(`${i === this.localPlayer ? 'Вы' : 'Партнёр'} ${Math.floor(p.score)}`, x + 18, y + 14, compact ? 10.5 : 13, color, 'left', 800);
+        r.text(`${Math.round(p.length * 10)} см  ◆${p.rivets}  ×${multiplier(p.streak)}`, x + 8, y + 31, compact ? 10 : 12, PALETTE.paper, 'left', 650);
+      }
+    } else {
+      const p = this.players[this.localPlayer];
+      const width = Math.min(compact ? 168 : 188, tx - 20);
+      r.panel(12, y, width, height, 11, 0.76);
+      r.text(`${Math.floor(p.score)}  ×${multiplier(p.streak)}`, 23, y + 15, compact ? 15 : 17, PALETTE.goldBright, 'left', 800);
+      r.text(stageText, 23, y + 32, compact ? 10 : 11, PALETTE.paper, 'left', 650);
+      r.text(`• ${ctx.save.coins}`, width + 2, y + 15, 11, PALETTE.gold, 'right', 700);
+      if (this.stage > 1) r.text('Остывание', tx + timerW / 2, y + 28, 9, PALETTE.paper, 'center', 600);
+    }
+    if (this.stage > 1) {
+      const span = timerW - 16;
+      r.roundRect(tx + 8, y + height - 7, span, 2.5, 1, PALETTE.tableRim);
+      if (this.cooling > 0.01) r.roundRect(tx + 8, y + height - 7, span * this.cooling, 2.5, 1, PALETTE.coral);
+    }
+
+    const waiting = this.guest && !this.hostOpen && this.plateClearT === 0 && this.shell.phase === 'playing';
+    const hint = waiting ? 'Ждём ведущего' : this.hintText;
+    const baseSize = compact ? 11.5 : 13;
+    const measured = r.textWidth(hint, baseSize, 600);
+    const size = baseSize * Math.min(1, (w - 42) / Math.max(1, measured));
+    const width = Math.min(w - 24, measured + 30);
+    const bottom = h - 35;
+    r.panel((w - width) / 2, bottom, width, 27, 10, 0.73);
+    r.text(hint, w / 2, bottom + 14, size, waiting ? PALETTE.paper : this.hintColor, 'center', 600);
   }
 
   private ensurePlateCache(lay: Layout, dpr: number): void {
@@ -696,39 +1093,41 @@ export class Inlay implements Scene {
 
 // ---------------- генерация чаши и трещин ----------------
 
-function buildPlate(stage: number): PlateSpec {
-  const rng = makeRng(1337 + stage * 7919);
-  const motif = (stage - 1) % 4;
-  const seamCount = stage === 1 ? 1 : stage <= 3 ? 2 : 3;
-
+function buildPlate(stage: number, seed: number): PlateSpec {
+  const rng = makeRng(seed + stage * 7919);
+  const seamCount = Math.min(5, stage + 1);
+  const angle = rng() * TAU;
+  const handedness = rng() < 0.5 ? 1 : -1;
+  const branchAngles = [1.15, -1.95, 1.99, -1.08];
+  const branchJoins = [0.33, 0.62, 0.72, 0.25];
   const seams: Seam[] = [];
-  const baseAngles = seamCount === 1
-    ? [-0.35]
-    : seamCount === 2
-      ? [-0.55, 1.35]
-      : [-0.65, 1.15, 2.75];
-
   for (let i = 0; i < seamCount; i++) {
-    const a0 = baseAngles[i] + (rng() - 0.5) * 0.35;
-    const pts = generateCrackPath(rng, a0, stage, i, seamCount);
-    let totalS = 0;
-    pts[0].s = 0;
+    const startAngle = i === 0 ? angle : angle + handedness * (branchAngles[i - 1] + (rng() - 0.5) * 0.23);
+    const start = { x: Math.cos(startAngle) * 0.78, y: Math.sin(startAngle) * 0.78 };
+    const endAngle = angle + Math.PI + (rng() - 0.5) * 0.43;
+    const trunk = seams[0];
+    const end = trunk ? seamPointAt(trunk, trunk.totalS * (branchJoins[i - 1] + (rng() - 0.5) * 0.045)) :
+      { x: Math.cos(endAngle) * 0.76, y: Math.sin(endAngle) * 0.76 };
+    const pts = generateCrackPath(rng, start, end, stage);
     for (let k = 1; k < pts.length; k++) {
-      totalS += Math.hypot(pts[k].x - pts[k - 1].x, pts[k].y - pts[k - 1].y);
-      pts[k].s = totalS;
+      pts[k].s = pts[k - 1].s + Math.hypot(pts[k].x - pts[k - 1].x, pts[k].y - pts[k - 1].y);
+    }
+    const totalS = pts[pts.length - 1].s;
+    const rivetSites = stage >= 3 ? [0.20, 0.49, 0.78] : [0.24, 0.70];
+    const stress: Seam['stress'] = [];
+    if (stage > 1) {
+      const center = 0.43 + (rng() - 0.5) * 0.12;
+      stress.push({ from: totalS * (center - 0.10), to: totalS * (center + 0.10) });
+      if (stage >= 4) stress.push({ from: totalS * 0.73, to: totalS * 0.89 });
     }
     seams.push({
-      pts,
-      totalS,
-      sealedS: 0,
-      done: false,
-      pressures: new Array(Math.max(1, pts.length - 1)).fill(0.55),
+      pts, totalS, sealedS: 0, ink: new Uint8Array(pts.length - 1), stress, chips: [],
+      rivets: rivetSites.map(s => ({ s: totalS * (s + (rng() - 0.5) * 0.05), mark: 0 })),
     });
   }
 
   return {
-    motif,
-    rimColor: '#1E4C80',
+    motif: (stage - 1) % 4,
     cobaltDark: '#173E6B',
     cobaltMid: '#2D67A8',
     cobaltLight: '#639CD9',
@@ -738,47 +1137,25 @@ function buildPlate(stage: number): PlateSpec {
 
 function generateCrackPath(
   rng: () => number,
-  angle: number,
+  start: { x: number; y: number },
+  end: { x: number; y: number },
   stage: number,
-  idx: number,
-  total: number
 ): NormPt[] {
-  // Строим 5–6 опорных узлов от края чаши (r ≈ 0.76) к противоположной стороне или центру
-  const anchors: { x: number; y: number }[] = [];
-  const rStart = 0.74;
-  const x0 = Math.cos(angle) * rStart;
-  const y0 = Math.sin(angle) * rStart;
-
-  const spanAngle = angle + Math.PI + (rng() - 0.5) * (total === 1 ? 0.5 : 0.7);
-  const rEnd = total === 1 ? 0.72 : idx === 0 ? 0.68 : 0.62;
-  const x1 = Math.cos(spanAngle) * rEnd;
-  const y1 = Math.sin(spanAngle) * rEnd;
-
-  const nodes = 5 + Math.min(2, Math.floor(stage / 3));
-  const nx = -(y1 - y0);
-  const ny = x1 - x0;
-  const nLen = Math.hypot(nx, ny) || 1;
-  const ux = nx / nLen;
-  const uy = ny / nLen;
-
-  const waveAmp = 0.12 + Math.min(0.14, stage * 0.018);
-  const sideBias = (idx % 2 === 0 ? 1 : -1) * (total > 1 ? 0.14 : 0);
-
-  for (let i = 0; i <= nodes; i++) {
+  const anchors = [start];
+  const nodes = Math.min(9, stage + 4);
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const len = Math.hypot(dx, dy);
+  const amplitude = (0.079 + Math.min(0.13, stage * 0.022)) * Math.min(1, len);
+  const phase = rng() * TAU;
+  const frequency = 1.12 + Math.min(0.85, stage * 0.13);
+  for (let i = 1; i < nodes; i++) {
     const t = i / nodes;
-    const bx = lerp(x0, x1, t);
-    const by = lerp(y0, y1, t);
-    const env = Math.sin(t * Math.PI);
-    const jag = (rng() - 0.5) * 2 * waveAmp * env + sideBias * env;
-    let px = bx + ux * jag;
-    let py = by + uy * jag;
-    const rad = Math.hypot(px, py);
-    if (rad > 0.77) {
-      px = (px / rad) * 0.77;
-      py = (py / rad) * 0.77;
-    }
-    anchors.push({ x: px, y: py });
+    const bend = amplitude * Math.sin(t * Math.PI) *
+      (0.78 * Math.sin(t * TAU * frequency + phase) + (rng() - 0.5) * 0.43);
+    anchors.push({ x: start.x + dx * t - dy / len * bend, y: start.y + dy * t + dx / len * bend });
   }
+  anchors.push(end);
 
   // Сглаженная дискретизация (Catmull-Rom) для ровной линии трещины
   const out: NormPt[] = [];
@@ -833,8 +1210,9 @@ function closestOnSeamWindow(
   u: number,
   v: number,
   sMin: number,
-  sMax: number
-): { s: number; dist: number } {
+  sMax: number,
+  out: { s: number; dist: number },
+): void {
   const pts = seam.pts;
   let bestDist = Infinity;
   let bestS = sMin;
@@ -842,7 +1220,8 @@ function closestOnSeamWindow(
   for (let i = 0; i < pts.length - 1; i++) {
     const a = pts[i];
     const b = pts[i + 1];
-    if (b.s < sMin || a.s > sMax) continue;
+    if (a.s > sMax) break;
+    if (b.s < sMin) continue;
 
     const abx = b.x - a.x;
     const aby = b.y - a.y;
@@ -866,16 +1245,84 @@ function closestOnSeamWindow(
     }
   }
 
-  return { s: bestS, dist: bestDist };
+  out.s = bestS;
+  out.dist = bestDist;
 }
 
-function markPressure(seam: Seam, s0: number, s1: number, pressure: number): void {
-  const pts = seam.pts;
-  for (let i = 0; i < pts.length - 1; i++) {
-    if (pts[i + 1].s >= s0 && pts[i].s <= s1) {
-      seam.pressures[i] = lerp(seam.pressures[i], pressure, 0.7);
-    }
+function paintInk(seam: Seam, from: number, to: number, player: Player, pressure: number): void {
+  const code = 1 + player * 32 + Math.round((pressure - 0.2) * 31 / 0.8);
+  for (let i = 0; i < seam.ink.length && seam.pts[i].s < to; i++) {
+    if (seam.pts[i + 1].s <= from) continue;
+    const old = seam.ink[i];
+    // A new brush cannot recolor a cell that the other player already deposited.
+    if (old === 0 || ((old - 1) >> 5) === player) seam.ink[i] = code;
   }
+}
+
+function pointSegmentDistance(x: number, y: number, ax: number, ay: number, bx: number, by: number): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const t = clamp(((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy), 0, 1);
+  return Math.hypot(x - (ax + dx * t), y - (ay + dy * t));
+}
+
+function newStats(): PlayerStats {
+  return { score: 0, length: 0, rivets: 0, streak: 0, mistakes: 0, coins: 0 };
+}
+
+function multiplier(streak: number): number {
+  return streak >= 3 ? 3 : streak >= 2 ? 2 : 1;
+}
+
+function isInt(value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
+}
+
+function isInkPoint(value: unknown): value is InkPoint {
+  if (!Array.isArray(value) || value.length !== 4) return false;
+  const [x, y, pressure, ms]: unknown[] = value;
+  return isInt(x, -4000, 4000) && isInt(y, -4000, 4000) && isInt(pressure, 20, 100) && isInt(ms, 0);
+}
+
+function readBrushTip(value: unknown, seamCount: number): BrushTip | null | undefined {
+  if (value === null) return null;
+  if (!Array.isArray(value) || value.length !== 5) return undefined;
+  const [id, seam, x, y, pressure]: unknown[] = value;
+  if (!isInt(id, 1) || !isInt(seam, 0, seamCount - 1) || !isInt(x, -4000, 4000) || !isInt(y, -4000, 4000) ||
+    !isInt(pressure, 20, 100)) return undefined;
+  return [id, seam, x, y, pressure];
+}
+
+function readStats(value: unknown): PlayerStats | null {
+  if (!Array.isArray(value) || value.length !== 6) return null;
+  const [score, length, rivets, streak, mistakes, coins]: unknown[] = value;
+  if (!isInt(score, 0) || !isInt(length, 0) || !isInt(rivets, 0) || !isInt(streak, 0, rivets) ||
+    !isInt(mistakes, 0) || !isInt(coins, 0)) return null;
+  return { score: score / 100, length: length / ARC_SCALE, rivets, streak, mistakes, coins };
+}
+
+function readPathView(value: unknown, seam: Seam): {
+  fraction: number; ink: string; marks: RivetMark[]; chips: number[];
+} | null {
+  if (!Array.isArray(value) || value.length !== 4) return null;
+  const [fraction, ink, rivets, chipList]: unknown[] = value;
+  if (!isInt(fraction, 0, FRACTION_SCALE) || typeof ink !== 'string' || ink.length !== seam.ink.length ||
+    /[^.0-9A-Za-z_-]/.test(ink) || typeof rivets !== 'string' || rivets.length !== seam.rivets.length ||
+    !Array.isArray(chipList) || chipList.length > 3) return null;
+  const marks: RivetMark[] = [];
+  for (const mark of rivets) {
+    if (mark === '0') marks.push(0);
+    else if (mark === '1') marks.push(1);
+    else if (mark === '2') marks.push(2);
+    else if (mark === '3') marks.push(3);
+    else return null;
+  }
+  const chips: number[] = [];
+  for (const chip of chipList) {
+    if (!isInt(chip, 0, Math.round(seam.totalS * ARC_SCALE))) return null;
+    chips.push(Math.min(seam.totalS, chip / ARC_SCALE));
+  }
+  return { fraction, ink, marks, chips };
 }
 
 function tracePolyline(
@@ -885,15 +1332,17 @@ function tracePolyline(
   cy: number,
   r: number,
   sStart: number,
-  sEnd: number
+  sEnd: number,
+  first = 0,
 ): void {
   if (sEnd <= sStart) return;
   g.beginPath();
   let started = false;
-  for (let i = 0; i < pts.length - 1; i++) {
+  for (let i = first; i < pts.length - 1; i++) {
     const a = pts[i];
     const b = pts[i + 1];
-    if (b.s < sStart || a.s > sEnd) continue;
+    if (a.s >= sEnd) break;
+    if (b.s <= sStart) continue;
     const segLen = b.s - a.s;
     const t0 = segLen > 1e-6 ? clamp((sStart - a.s) / segLen, 0, 1) : 0;
     const t1 = segLen > 1e-6 ? clamp((sEnd - a.s) / segLen, 0, 1) : 1;

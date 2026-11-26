@@ -6,6 +6,10 @@ import { clamp, damp, fbm, lerp, makeNoise1D, makeRng, mixHex, TAU } from '../co
 
 interface Pad { x: number; w: number; y: number; }
 
+const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n);
+const natural = (n: unknown): n is number => finite(n) && Number.isSafeInteger(n) && n >= 0;
+const milli = (n: number) => Math.round(n * 1e3) / 1e3;
+
 /** Локация: цвета, тяготение, ветер. Сменяется каждые три доставки. */
 interface World {
   name: string;
@@ -86,7 +90,6 @@ export class MoonCourier implements Scene {
   private boulders: { x: number; y: number; r: number; tilt: number }[] = [];
   private observatories: { u: number; kind: number; scale: number }[] = [];
   private engineHeat = 0;
-  private rcsDir = 0;
 
   private x = 0; private y = 0;
   private px = 0; private py = 0;
@@ -120,6 +123,17 @@ export class MoonCourier implements Scene {
   /** Туманные банки локации: мировые координаты, медленно дрейфуют по ветру. */
   private fog: { x: number; w: number; h: number }[] = [];
   private note: { text: string; color: string; t: number } | null = null;
+  private duelSeed: number | null = null;
+  private txSeq = 0;
+  private rxStateSeq = 0;
+  private rxEventSeq = 0;
+  private localLever = 0;
+  private guestLever = 0;
+  private guestThrust = false;
+  private peerStateAt = -Infinity;
+  private sentThrust = false;
+  private hostLegs = false;
+  private fogPath = 0;
 
   private static readonly WORLD = 3200;
   private static readonly STEP = 20;
@@ -131,6 +145,7 @@ export class MoonCourier implements Scene {
   private static readonly LEVER_GAIN = 3.2;
   private static readonly MAX_ANGLE = 1.1;
   private static readonly PER_STAGE = 3;
+  private static readonly PEER_STALE_MS = 350;
 
   private shell = new Shell('lander', () => this.restart(), () => {
     this.over = false; this.overT = 0; this.lives = 1; this.dead = 0;
@@ -146,13 +161,28 @@ export class MoonCourier implements Scene {
   enter(ctx: SceneContext) {
     this.ctxRef = ctx;
     this.restart();
+    if (duel.connected) duel.on(this.onDuelMessage);
   }
 
-  suspend(ctx: SceneContext) { this.shell.pause(ctx); }
+  exit() {
+    this.sendThrustEdge(false);
+    duel.off(this.onDuelMessage);
+    this.ctxRef = null;
+  }
+
+  suspend(ctx: SceneContext) {
+    this.sendThrustEdge(false);
+    this.shell.pause(ctx);
+  }
 
   private restart() {
     const ctx = this.ctxRef!;
-    this.rng = makeRng((Date.now() & 0xffff) | 11);
+    this.duelSeed = duel.connected ? duel.seed : null;
+    this.rng = makeRng(this.duelSeed ?? ((Date.now() & 0xffff) | 11));
+    this.txSeq = this.rxStateSeq = this.rxEventSeq = 0;
+    this.sentThrust = this.guestThrust = this.hostLegs = false;
+    this.peerStateAt = -Infinity;
+    if (this.duelSeed !== null) this.windPath = 0;
     this.deliveries = 0; this.stage = 0; this.score = 0;
     this.lives = owns(ctx.save, 'lander_life') ? 4 : 3;
     this.over = false; this.overT = 0; this.note = null; this.dead = 0; this.warp = 0;
@@ -166,7 +196,9 @@ export class MoonCourier implements Scene {
 
   /** Рельеф и площадки текущей локации. */
   private buildWorld() {
-    const seed = Math.floor(this.rng() * 65535) | 1;
+    // В дуэте рельеф не зависит от числа кадров, выхлопов или порывов ветра.
+    const rng = this.duelSeed === null ? this.rng : makeRng(this.duelSeed ^ Math.imul(this.stage, 0x9e3779b9));
+    const seed = Math.floor(rng() * 65535) | 1;
     const noise = makeNoise1D(seed);
     const n = Math.floor(MoonCourier.WORLD / MoonCourier.STEP) + 1;
     const rough = 1 + (this.stage % WORLDS.length) * 0.1;
@@ -180,7 +212,7 @@ export class MoonCourier implements Scene {
     const count = 6;
     const base = 104 * (0.72 + this.ship.scale * 0.38);
     for (let k = 0; k < count; k++) {
-      const cx = ((k + 0.5) / count) * MoonCourier.WORLD + (this.rng() - 0.5) * 160;
+      const cx = ((k + 0.5) / count) * MoonCourier.WORLD + (rng() - 0.5) * 160;
       const w = base - (k % 3) * 10;
       const i0 = Math.floor((cx - w / 2) / MoonCourier.STEP) - 1;
       const i1 = Math.ceil((cx + w / 2) / MoonCourier.STEP) + 1;
@@ -189,13 +221,14 @@ export class MoonCourier implements Scene {
       this.pads.push({ x: cx, w, y });
     }
     this.stars = [];
-    for (let i = 0; i < 110; i++) this.stars.push({ x: this.rng(), y: this.rng(), s: 0.6 + this.rng() * 1.6 });
+    for (let i = 0; i < 110; i++) this.stars.push({ x: rng(), y: rng(), s: 0.6 + rng() * 1.6 });
     this.homePad = 2;
     this.target = 3;
     this.wind = 0; this.gust = 0; this.gustT = 3;
     this.fog = [];
+    this.fogPath = 0;
     for (let k = 0; k < this.world.fog; k++) {
-      this.fog.push({ x: this.rng() * MoonCourier.WORLD, w: 360 + this.rng() * 320, h: 300 + this.rng() * 160 });
+      this.fog.push({ x: rng() * MoonCourier.WORLD, w: 360 + rng() * 320, h: 300 + rng() * 160 });
     }
     this.putOnPad();
     // Кэшированные детали рельефа и далёких обсерваторий (без мерцания в кадре).
@@ -235,7 +268,6 @@ export class MoonCourier implements Scene {
       });
     }
     this.engineHeat = 0;
-    this.rcsDir = 0;
   }
 
   private putOnPad() {
@@ -243,6 +275,7 @@ export class MoonCourier implements Scene {
     this.x = this.px = p.x;
     this.y = this.py = p.y - this.foot;
     this.vx = 0; this.vy = 0; this.angle = 0; this.angVel = 0; this.lever = 0;
+    this.localLever = this.guestLever = 0;
     this.landed = true;
     this.thrusting = false;
     this.thrustL = false; this.thrustR = false;
@@ -255,8 +288,11 @@ export class MoonCourier implements Scene {
   }
 
   /** Мягкие опоры из магазина расширяют допуск по скорости касания. */
-  private safeVy(ctx: SceneContext) { return MoonCourier.SAFE_VY * (owns(ctx.save, 'lander_legs') ? 1.3 : 1); }
-  private safeVx(ctx: SceneContext) { return MoonCourier.SAFE_VX * (owns(ctx.save, 'lander_legs') ? 1.3 : 1); }
+  private hasLandingLegs(ctx: SceneContext) {
+    return duel.connected && !duel.isHost ? this.hostLegs : owns(ctx.save, 'lander_legs');
+  }
+  private safeVy(ctx: SceneContext) { return MoonCourier.SAFE_VY * (this.hasLandingLegs(ctx) ? 1.3 : 1); }
+  private safeVx(ctx: SceneContext) { return MoonCourier.SAFE_VX * (this.hasLandingLegs(ctx) ? 1.3 : 1); }
 
   private gravity() { return this.world.gravity + Math.min(this.deliveries, 12) * 1.5; }
 
@@ -274,21 +310,141 @@ export class MoonCourier implements Scene {
     this.target = next;
   }
 
+  private sendThrustEdge(on: boolean) {
+    if (!duel.connected || duel.isHost || this.duelSeed !== duel.seed || on === this.sentThrust) return;
+    this.sentThrust = on;
+    duel.sendEvent({ k: 'thr', on, seed: this.duelSeed, q: ++this.txSeq });
+  }
+
+  private sendFlightState(ctx: SceneContext) {
+    if (this.duelSeed !== duel.seed) return;
+    duel.sendState({
+      seed: this.duelSeed, q: ++this.txSeq,
+      x: Math.round(this.x), y: Math.round(this.y), vx: milli(this.vx), vy: milli(this.vy),
+      a: milli(this.angle), lv: milli(this.lever), fu: milli(this.fuel), tl: this.thrustL, tr: this.thrustR,
+      dl: this.deliveries, st: this.stage, li: this.lives, tg: this.target, sc: this.score,
+      dd: Math.ceil(Math.max(0, this.dead) * 1e3) / 1e3,
+      wr: Math.ceil(Math.max(0, this.warp) * 1e3) / 1e3,
+      // Посадку и площадку нельзя надёжно вывести из округлённых координат.
+      ld: this.landed, hp: this.homePad, lg: this.hasLandingLegs(ctx),
+      wi: milli(this.wind), wp: Math.round(this.windPath), fp: Math.round(this.fogPath),
+    }, 50);
+  }
+
+  private sendFlightEvent(event: Record<string, unknown>) {
+    if (this.duelSeed === duel.seed) duel.sendEvent({ ...event, seed: this.duelSeed, q: ++this.txSeq });
+  }
+
+  private onDuelMessage = (m: Record<string, unknown>) => {
+    const ctx = this.ctxRef;
+    const q = m.q;
+    if (!ctx || !duel.connected || m.game !== this.name || this.duelSeed !== duel.seed
+        || m.seed !== this.duelSeed || !natural(q)) return;
+
+    if (duel.isHost) {
+      if (q <= this.rxStateSeq) return;
+      if (m.t === 'in' && typeof m.th === 'boolean' && finite(m.lv)) {
+        this.guestThrust = m.th;
+        this.guestLever = clamp(m.lv, -1, 1);
+      } else if (m.t === 'evt' && m.k === 'thr' && typeof m.on === 'boolean') {
+        this.guestThrust = m.on;
+      } else return;
+      this.rxStateSeq = q;
+      this.peerStateAt = performance.now();
+    } else if (m.t === 'state' && q > this.rxStateSeq) {
+      this.receiveFlightState(ctx, m, q);
+    } else if (m.t === 'evt' && q > this.rxEventSeq) {
+      this.receiveFlightEvent(ctx, m, q);
+    }
+  };
+
+  private receiveFlightState(ctx: SceneContext, m: Record<string, unknown>, q: number) {
+    const { x, y, vx, vy, a, lv, fu, tl, tr, dl, st, li, tg, sc, dd, wr, ld, hp, lg, wi, wp, fp } = m;
+    if (!finite(x) || !finite(y) || !finite(vx) || !finite(vy) || !finite(a)
+        || !finite(lv) || Math.abs(lv) > 1 || !finite(fu) || fu < 0 || fu > 100
+        || typeof tl !== 'boolean' || typeof tr !== 'boolean' || typeof ld !== 'boolean' || typeof lg !== 'boolean'
+        || !natural(dl) || !natural(st) || !natural(li) || li > 4 || !natural(sc)
+        || !natural(tg) || tg >= this.pads.length || !natural(hp) || hp >= this.pads.length
+        || !finite(dd) || dd < 0 || !finite(wr) || wr < 0 || !finite(wi) || !finite(wp) || !finite(fp)) return;
+
+    this.rxStateSeq = q;
+    this.peerStateAt = performance.now();
+    const changedWorld = st !== this.stage;
+    if (changedWorld) {
+      this.stage = st;
+      this.buildWorld();
+      ctx.r.camX = x; ctx.r.camY = y - 60;
+    }
+    if (this.fuel > 0 && fu === 0) { this.say('ТОПЛИВО КОНЧИЛОСЬ', '#ff8080'); ctx.audio.fail(); }
+    this.x = this.px = x; this.y = this.py = y;
+    this.vx = vx; this.vy = vy; this.angle = a; this.lever = lv; this.fuel = fu;
+    this.thrustL = tl; this.thrustR = tr; this.thrusting = tl || tr;
+    this.deliveries = dl; this.lives = li; this.target = tg; this.score = sc;
+    this.dead = dd; this.warp = wr; this.over = li === 0 && dd === 0;
+    this.landed = ld; this.homePad = hp; this.hostLegs = lg;
+    if (ld || dd > 0 || wr > 0) this.localLever = 0;
+    this.wind = wi; this.windPath = wp; this.fogPath = fp;
+  }
+
+  private receiveFlightEvent(ctx: SceneContext, m: Record<string, unknown>, q: number) {
+    if (m.k === 'delivery' && finite(m.x) && finite(m.y) && natural(m.gain) && natural(m.st)
+        && typeof m.soft === 'boolean' && typeof m.jump === 'boolean') {
+      ctx.save.coins += 3 + m.st;
+      ctx.audio.thud();
+      ctx.input.vibrate(20);
+      this.deliveryFx(ctx, m.x, m.y, m.gain, m.soft);
+      if (m.jump) ctx.r.flash('#ffffff', 0.9);
+    } else if (m.k === 'crash' && finite(m.x) && finite(m.y) && typeof m.why === 'string' && m.why.length < 80) {
+      this.crashFx(ctx, m.x, m.y, m.why);
+    } else if (m.k === 'warp' && natural(m.st)) {
+      this.announceWorld(ctx, m.st);
+    } else return;
+    this.rxEventSeq = q;
+  }
+
+  private updateGuest(ctx: SceneContext, dt: number, dx: number) {
+    if (this.duelSeed !== duel.seed) return;
+    this.localLever = this.landed || this.dead > 0 || this.warp > 0
+      ? 0 : clamp(this.localLever + dx * MoonCourier.LEVER_GAIN, -1, 1);
+    const th = ctx.pen.button;
+    this.sendThrustEdge(th);
+    duel.sendState({ t: 'in', th, lv: milli(this.localLever), seed: this.duelSeed, q: ++this.txSeq }, 45);
+    if (this.dead <= 0 && this.warp <= 0) {
+      if (this.thrusting && performance.now() - this.peerStateAt < MoonCourier.PEER_STALE_MS) this.twinExhaust(ctx, dt);
+      this.trackCamera(ctx, dt);
+    }
+  }
+
   update(ctx: SceneContext, dt: number) {
     this.ctxRef = ctx;
-    if (!this.shell.update(ctx, dt)) return;
-    const { pen, r, audio } = ctx;
+    const playing = this.shell.update(ctx, dt);
+    const twin = duel.connected;
+    const guest = twin && !duel.isHost;
+    if (!playing) {
+      if (guest) this.sendThrustEdge(false);
+      else if (twin && this.shell.phase === 'countdown') this.sendFlightState(ctx);
+      return;
+    }
     this.t += dt;
     if (this.note) { this.note.t -= dt; if (this.note.t <= 0) this.note = null; }
-    const d = ctx.input.consumeDelta();
+    const { dx } = ctx.input.consumeDelta();
 
     if (this.over) {
+      if (guest) this.sendThrustEdge(false);
       this.overT += dt;
       if (this.overT > 1.1) {
         this.shell.finish(ctx, { title: 'МОДУЛИ КОНЧИЛИСЬ', score: this.score, note: `доставок: ${this.deliveries} · ${this.world.name}` });
       }
-      return;
+    } else if (guest) {
+      this.updateGuest(ctx, dt, dx);
+    } else {
+      this.fly(ctx, dt, dx, twin);
     }
+    if (twin && !guest) this.sendFlightState(ctx);
+  }
+
+  private fly(ctx: SceneContext, dt: number, dx: number, twin: boolean) {
+    const { pen, r, audio } = ctx;
 
     if (this.warp > 0) {
       // перелёт на следующую локацию: экран белеет, мир строится заново
@@ -299,8 +455,8 @@ export class MoonCourier implements Scene {
         this.buildWorld();
         this.fuel = 100;
         r.camX = this.x; r.camY = this.y - 60;
-        this.say(`${this.world.name} · ${this.ship.name}`, this.world.rim, 3);
-        audio.win();
+        this.announceWorld(ctx, this.stage);
+        if (twin) this.sendFlightEvent({ k: 'warp', st: this.stage });
       }
       return;
     }
@@ -320,17 +476,12 @@ export class MoonCourier implements Scene {
 
     // Тяга: одиночный режим (классический) vs дуэль (сдвоенный катамаран)
     let wantThrust = false;
-    if (duel.connected) {
-      // Сдвоенное управление (кооператив):
-      // Игрок 1 (стилус) = Левый двигатель (тяга + правый крен)
-      // Игрок 2 (дуэль) = Правый двигатель (тяга + левый крен)
-      const wantThrustL = pen.button && this.fuel > 0;
-      const wantThrustR = !!duel.opp?.thrustR && this.fuel > 0;
-      this.thrustL = wantThrustL;
-      this.thrustR = wantThrustR;
-      this.thrusting = (wantThrustL || wantThrustR) && this.fuel > 0;
+    const hasGuestInput = twin && performance.now() - this.peerStateAt < MoonCourier.PEER_STALE_MS;
+    if (twin) {
+      this.thrustL = pen.button && this.fuel > 0;
+      this.thrustR = hasGuestInput && this.guestThrust && this.fuel > 0;
+      this.thrusting = this.thrustL || this.thrustR;
       wantThrust = this.thrusting;
-      duel.reportPos(this.x, this.y, this.angle, { thrustR: wantThrustL });
     } else {
       // Одиночный режим: классический маршевый двигатель
       this.thrusting = pen.button && this.fuel > 0;
@@ -339,7 +490,6 @@ export class MoonCourier implements Scene {
       wantThrust = this.thrusting;
     }
     this.engineHeat = damp(this.engineHeat, wantThrust ? 1 : 0, wantThrust ? 0.12 : 0.45, dt);
-    this.rcsDir = 0;
 
     // --- ветер и буря ------------------------------------------------------------
     if (world.wind > 0) {
@@ -352,28 +502,38 @@ export class MoonCourier implements Scene {
     }
 
     // туман ползёт по ветру и заворачивается через край мира
-    for (const f of this.fog) {
-      f.x += (this.wind * 0.25 + 6) * dt;
-      if (f.x > MoonCourier.WORLD + f.w) f.x = -f.w;
-      if (f.x < -f.w) f.x = MoonCourier.WORLD + f.w;
+    if (this.duelSeed !== null) {
+      this.fogPath += (this.wind * 0.25 + 6) * dt;
+    } else {
+      for (const f of this.fog) {
+        f.x += (this.wind * 0.25 + 6) * dt;
+        if (f.x > MoonCourier.WORLD + f.w) f.x = -f.w;
+        if (f.x < -f.w) f.x = MoonCourier.WORLD + f.w;
+      }
     }
 
     if (this.landed) {
       this.angle = damp(this.angle, 0, 0.05, dt);
       this.angVel = 0; this.lever = 0;
+      if (twin) this.localLever = 0;
       if (wantThrust) { this.landed = false; this.vy = -25; }
     }
 
     if (!this.landed) {
       // --- крен: перо двигает рычаг, маневровые доворачивают корпус -------------
-      this.lever = clamp(this.lever + d.dx * MoonCourier.LEVER_GAIN, -1, 1);
+      if (twin) {
+        this.localLever = clamp(this.localLever + dx * MoonCourier.LEVER_GAIN, -1, 1);
+        this.lever = clamp(this.localLever + (hasGuestInput ? this.guestLever * 0.5 : 0), -1, 1);
+      } else {
+        this.lever = clamp(this.lever + dx * MoonCourier.LEVER_GAIN, -1, 1);
+      }
       const want = this.lever * MoonCourier.MAX_ANGLE;
       const hasRcs = this.fuel > 0;
       const targetVel = hasRcs ? clamp((want - this.angle) * 3.2, -ship.turn, ship.turn) : 0;
       const prevVel = this.angVel;
       this.angVel = damp(this.angVel, targetVel, ship.lag, dt);
 
-      if (duel.connected) {
+      if (twin) {
         // Сдвоенное управление (Twin Fuselage Physics):
         // Левый двигатель толкает слева -> крен вправо (+к угловой скорости)
         // Правый двигатель толкает справа -> крен влево (-к угловой скорости)
@@ -389,7 +549,6 @@ export class MoonCourier implements Scene {
       // Маневровые работают, когда меняют вращение, — за это и платим топливом.
       const push = Math.abs(this.angVel - prevVel) / dt;
       if (push > 0.25 && hasRcs) {
-        this.rcsDir = Math.sign(this.angVel - prevVel);
         this.fuel = Math.max(0, this.fuel - push * ship.rcs * 0.35 * dt);
         if (this.rng() < Math.min(1, push * 0.5)) {
           // струйка бьёт из носа в сторону, противоположную развороту
@@ -405,7 +564,7 @@ export class MoonCourier implements Scene {
       this.vy += this.gravity() * dt;
       this.vx += this.wind * 0.55 * dt;
 
-      if (duel.connected) {
+      if (twin) {
         // Линейная тяга сдвоенных двигателей (кооператив)
         let thrustMult = 0;
         if (this.thrustL && this.thrustR) thrustMult = 1.0;
@@ -415,32 +574,7 @@ export class MoonCourier implements Scene {
           this.vx += Math.sin(this.angle) * ship.thrust * thrustMult * dt;
           this.vy -= Math.cos(this.angle) * ship.thrust * thrustMult * dt;
           this.fuel = Math.max(0, this.fuel - ship.burn * thrustMult * (owns(ctx.save, 'lander_tank') ? 0.75 : 1) * dt);
-          this.thrustSnd -= dt;
-          if (this.thrustSnd <= 0) { this.thrustSnd = 0.07; audio.thrust(); }
-
-          const ca = Math.cos(this.angle), sa = Math.sin(this.angle);
-          // Выхлоп левого двигателя (под левым корпусом, x = -10, y = 14)
-          if (this.thrustL) {
-            const lx = this.x - sa * 14 * ship.scale - ca * 10 * ship.scale;
-            const ly = this.y + ca * 14 * ship.scale - sa * 10 * ship.scale;
-            for (let i = 0; i < 2; i++) {
-              r.spawn(lx, ly,
-                -sa * 190 + (this.rng() - 0.5) * 50 + this.vx,
-                ca * 190 + (this.rng() - 0.5) * 50 + this.vy,
-                0.35, 3.5 * ship.scale, this.rng() < 0.5 ? '#00e5ff' : '#ffe9a8', { drag: 2 });
-            }
-          }
-          // Выхлоп правого двигателя (под правым корпусом, x = +10, y = 14)
-          if (this.thrustR) {
-            const rx = this.x - sa * 14 * ship.scale + ca * 10 * ship.scale;
-            const ry = this.y + ca * 14 * ship.scale + sa * 10 * ship.scale;
-            for (let i = 0; i < 2; i++) {
-              r.spawn(rx, ry,
-                -sa * 190 + (this.rng() - 0.5) * 50 + this.vx,
-                ca * 190 + (this.rng() - 0.5) * 50 + this.vy,
-                0.35, 3.5 * ship.scale, this.rng() < 0.5 ? '#ffb347' : '#ffd54f', { drag: 2 });
-            }
-          }
+          this.twinExhaust(ctx, dt);
           if (this.fuel <= 0) { this.say('ТОПЛИВО КОНЧИЛОСЬ', '#ff8080'); audio.fail(); }
         }
       } else {
@@ -488,6 +622,11 @@ export class MoonCourier implements Scene {
       }
     }
 
+    this.trackCamera(ctx, dt);
+  }
+
+  private trackCamera(ctx: SceneContext, dt: number) {
+    const { r } = ctx, ship = this.ship;
     // --- камера -----------------------------------------------------------------
     const alt = this.ground(this.x) - this.y;
     const tp = this.pads[this.target];
@@ -498,6 +637,39 @@ export class MoonCourier implements Scene {
     // а масштаб подбирается под высоту.
     r.camY = damp(r.camY, this.y + alt * 0.42 - 18, 0.22, dt);
     r.camZoom = damp(r.camZoom, clamp((ctx.h * 0.6) / (alt + 70 * ship.scale), 0.48, 1.15 / Math.sqrt(ship.scale)), 0.35, dt);
+  }
+
+  private twinExhaust(ctx: SceneContext, dt: number) {
+    const { r, audio } = ctx, scale = this.ship.scale;
+    this.thrustSnd -= dt;
+    if (this.thrustSnd <= 0) { this.thrustSnd = 0.07; audio.thrust(); }
+
+    const ca = Math.cos(this.angle), sa = Math.sin(this.angle);
+    for (let side = -1; side <= 1; side += 2) {
+      const left = side < 0;
+      if (!(left ? this.thrustL : this.thrustR)) continue;
+      const x = this.x - sa * 14 * scale + side * ca * 10 * scale;
+      const y = this.y + ca * 14 * scale + side * sa * 10 * scale;
+      for (let i = 0; i < 2; i++) {
+        r.spawn(x, y,
+          -sa * 190 + (this.rng() - 0.5) * 50 + this.vx,
+          ca * 190 + (this.rng() - 0.5) * 50 + this.vy,
+          0.35, 3.5 * scale, this.rng() < 0.5 ? (left ? '#00e5ff' : '#ffb347') : (left ? '#ffe9a8' : '#ffd54f'), { drag: 2 });
+      }
+    }
+  }
+
+  private announceWorld(ctx: SceneContext, stage: number) {
+    const world = WORLDS[stage % WORLDS.length], ship = SHIPS[Math.min(stage, SHIPS.length - 1)];
+    this.say(`${world.name} · ${ship.name}`, world.rim, 3);
+    ctx.audio.win();
+  }
+
+  private deliveryFx(ctx: SceneContext, x: number, y: number, gain: number, soft: boolean) {
+    ctx.audio.win();
+    ctx.r.popup(x, y - 40, `+${gain}`, '#7dffb0', 20);
+    ctx.r.burst(x, y, 30, 240, '#7dffb0', 0.8);
+    if (soft) this.say('МЯГКАЯ ПОСАДКА', '#7dffb0');
   }
 
   private touchdown(ctx: SceneContext, pad: number) {
@@ -521,10 +693,7 @@ export class MoonCourier implements Scene {
       this.fuel = Math.min(100, this.fuel + 45);
       ctx.save.coins += 3 + this.stage;
       this.homePad = pad;
-      audio.win();
-      r.popup(this.x, this.y - 40, `+${gain}`, '#7dffb0', 20);
-      r.burst(this.x, this.y, 30, 240, '#7dffb0', 0.8);
-      if (softBonus > 140) this.say('МЯГКАЯ ПОСАДКА', '#7dffb0');
+      this.deliveryFx(ctx, this.x, this.y, gain, softBonus > 140);
       if (this.deliveries % MoonCourier.PER_STAGE === 0) {
         // три доставки — летим на следующую локацию
         this.warp = 1.4;
@@ -533,6 +702,10 @@ export class MoonCourier implements Scene {
       } else {
         this.pickTarget();
       }
+      if (duel.connected) {
+        this.sendFlightEvent({ k: 'delivery', x: Math.round(this.x), y: Math.round(this.y),
+          gain, st: this.stage, soft: softBonus > 140, jump: this.warp > 0 });
+      }
     } else if (pad !== this.homePad) {
       this.homePad = pad;
       ctx.audio.tick();
@@ -540,11 +713,18 @@ export class MoonCourier implements Scene {
   }
 
   private crash(ctx: SceneContext, why: string) {
-    const { r, audio } = ctx;
     this.lives--;
     this.dead = 1.3;
-    r.burst(this.x, this.y, 60, 380, '#ff8a4a', 1.0, 80);
-    r.burst(this.x, this.y, 20, 180, '#d0d6e8', 1.2, 60);
+    this.crashFx(ctx, this.x, this.y, why);
+    if (duel.connected) {
+      this.sendFlightEvent({ k: 'crash', x: Math.round(this.x), y: Math.round(this.y), why });
+    }
+  }
+
+  private crashFx(ctx: SceneContext, x: number, y: number, why: string) {
+    const { r, audio } = ctx;
+    r.burst(x, y, 60, 380, '#ff8a4a', 1.0, 80);
+    r.burst(x, y, 20, 180, '#d0d6e8', 1.2, 60);
     r.addShake(22);
     r.flash('#ff8a5c', 0.4);
     audio.explode();
@@ -950,18 +1130,8 @@ export class MoonCourier implements Scene {
         r.roundRect(-10, 1, 20, 6, 3, 'rgba(60,70,110,0.35)');
         r.circle(0, top + 9, 4.5, '#1b2a55');
         r.circle(-1.2, top + 7.8, 1.5, '#7fb6ff');
-        // сопла маневровых — точки у «плеч» + визуальные струйки RCS
+        // сопла маневровых — точки у «плеч»
         r.circle(-10, top + 3, 1.3, '#56607f'); r.circle(10, top + 3, 1.3, '#56607f');
-        if (this.rcsDir !== 0) {
-          const sx = -this.rcsDir * 10;
-          g.fillStyle = 'rgba(191,232,255,0.85)';
-          g.beginPath();
-          g.moveTo(sx, top + 2);
-          g.lineTo(sx - this.rcsDir * 11, top + 1);
-          g.lineTo(sx - this.rcsDir * 11, top + 4.5);
-          g.closePath();
-          g.fill();
-        }
         // посылка: на крыше у скаута, на борту у ракет
         if (ship.tall > 1) r.roundRect(-3.5, -6, 7, 6, 1.5, '#ffb347');
         else r.roundRect(-4, top - 5, 8, 6, 1.5, '#ffb347');
@@ -972,10 +1142,17 @@ export class MoonCourier implements Scene {
 
     // туман — именно область локации: влетел в неё — площадки и рельеф не видно
     for (const f of this.fog) {
-      if (Math.abs(f.x - r.camX) > halfW + f.w) continue;
-      const base = this.ground(clamp(f.x, 0, MoonCourier.WORLD)) + 40;
+      let x = f.x;
+      if (this.duelSeed !== null) {
+        const span = MoonCourier.WORLD + 2 * f.w;
+        x = (x + f.w + this.fogPath) % span;
+        if (x < 0) x += span;
+        x -= f.w;
+      }
+      if (Math.abs(x - r.camX) > halfW + f.w) continue;
+      const base = this.ground(clamp(x, 0, MoonCourier.WORLD)) + 40;
       for (let k = 0; k < 5; k++) {
-        const cx = f.x + (k - 2) * f.w * 0.2 + Math.sin(this.t * 0.4 + k * 1.7) * 18;
+        const cx = x + (k - 2) * f.w * 0.2 + Math.sin(this.t * 0.4 + k * 1.7) * 18;
         const cy = base - f.h * (0.35 + (k % 2) * 0.22);
         const rad = f.w * (0.34 + (k % 3) * 0.05);
         const grad = g.createRadialGradient(cx, cy, rad * 0.15, cx, cy, rad);

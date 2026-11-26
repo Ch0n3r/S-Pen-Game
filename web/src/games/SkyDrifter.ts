@@ -19,6 +19,9 @@ const ZONES: Zone[] = [
   { name: 'РАССВЕТ', sky: ['#2a1c4a', '#7a3f70', '#e08a52'], far: ['#4a2c5e', '#5e3464'], rock: ['#3b2748', '#1c1226'], rim: '#ffb07a', stone: '#6a4a5e', sun: '#ffb070', mote: '#ffe2b0' },
 ];
 interface Orb { x: number; y: number; taken: boolean; }
+type Pickup = Ring | Orb;
+type PickupKind = 'ring' | 'orb';
+const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
 /**
  * SKY DRIFTER — самолёт в процедурном каньоне.
@@ -39,6 +42,7 @@ export class SkyDrifter implements Scene {
   private noiseTop = makeNoise1D(1);
   private noiseBot = makeNoise1D(2);
   private rng = makeRng(3);
+  private courseRng = this.rng;
 
   // самолёт
   private px = 0; private py = 0;
@@ -94,13 +98,19 @@ export class SkyDrifter implements Scene {
   private trailCount = 0;
   private shell = new Shell('sky', () => this.restart(), () => this.revive());
   private ctxRef: SceneContext | null = null;
-  private rival: { x: number; y: number; vy: number; heading: number } = { x: 0, y: 0, vy: 0, heading: 0 };
+  private rival = { x: 0, y: 0, tx: 0, ty: 0, heading: 0, alive: true, boost: false, shield: 0, at: -Infinity, seq: -1 };
+  private duelSeed = 0;
+  private flight = { b: false, sh: 0, seed: 0, seq: 0 };
+  private claimed = new Set<number>();
+  private pending = new Map<number, Pickup>();
   private drafting = false;
   private draftTimer = 0;
-  private rivalAheadDist = 0;
 
   /** Сколько мира впереди старта держим пустым, px. */
   private static readonly SAFE_ZONE = 900;
+  private static readonly COLUMN_ORIGIN = 200;
+  private static readonly COLUMN_STEP = 170;
+  private static readonly ORB_GAP = 2600;
 
   private static readonly BASE_SPEED = 250;
   private static readonly BOOST_SPEED = 480;
@@ -118,6 +128,12 @@ export class SkyDrifter implements Scene {
   enter(ctx: SceneContext) {
     this.ctxRef = ctx;
     this.restart();
+    if (duel.connected) duel.on(this.onDuelMessage);
+  }
+
+  exit() {
+    duel.off(this.onDuelMessage);
+    this.ctxRef = null;
   }
 
   suspend(ctx: SceneContext) { this.shell.pause(ctx); }
@@ -129,6 +145,14 @@ export class SkyDrifter implements Scene {
     this.noiseTop = makeNoise1D(seed);
     this.noiseBot = makeNoise1D(seed ^ 0x9e37);
     this.rng = makeRng(seed);
+    this.duelSeed = duel.connected ? seed : 0;
+    // Never let exhaust, drafting, or a pilot's shield change the shared spawn stream.
+    this.courseRng = duel.connected ? makeRng(seed ^ 0x3c6e) : this.rng;
+    if (duel.connected) this.t = 0;
+    this.flight.seed = this.duelSeed;
+    this.flight.seq = 0;
+    this.claimed.clear();
+    this.pending.clear();
 
     // Старт строго по центру коридора: раньше самолёт появлялся на y=0,
     // а коридор в этой точке мог быть смещён шумом — и раунд начинался
@@ -164,11 +188,14 @@ export class SkyDrifter implements Scene {
     this.trailHead = 0;
     this.trailCount = 0;
     this.distance = 0; this.score = 0; this.combo = 1; this.comboTimer = 0;
-    this.alive = true; this.deadTimer = 0; this.spawnCursor = 200; this.lastOrbAt = 0; this.lastSpinnerAt = 0;
-    this.rival = { x: -60, y: this.py, vy: 0, heading: 0 };
+    this.alive = true; this.deadTimer = 0; this.spawnCursor = SkyDrifter.COLUMN_ORIGIN; this.lastOrbAt = 0; this.lastSpinnerAt = 0;
+    this.rival.alive = true;
+    this.rival.boost = false;
+    this.rival.shield = 0;
+    this.rival.at = -Infinity;
+    this.rival.seq = -1;
     this.drafting = false;
     this.draftTimer = 0;
-    this.rivalAheadDist = 0;
 
     this.prevHeading = this.heading;
     this.camX = this.px + 180;
@@ -205,7 +232,14 @@ export class SkyDrifter implements Scene {
 
   update(ctx: SceneContext, dt: number) {
     this.ctxRef = ctx;
-    if (!this.shell.update(ctx, dt)) return;
+    const playing = this.shell.update(ctx, dt);
+    const liveRival = this.hasLiveRival();
+    if (liveRival) {
+      this.rival.x = damp(this.rival.x, this.rival.tx, 0.06, dt);
+      this.rival.y = damp(this.rival.y, this.rival.ty, 0.06, dt);
+    }
+    this.drafting = false;
+    if (!playing) return;
     const { pen, r, audio } = ctx;
     this.t += dt;
 
@@ -230,6 +264,9 @@ export class SkyDrifter implements Scene {
     // --- форсаж с перегревом ---------------------------------------------
     const wantBoost = pen.button && !this.overheated;
     if (wantBoost && !this.boosting) audio.boost();
+    if (duel.connected && wantBoost !== this.boosting) {
+      duel.sendEvent({ e: 'boost', b: wantBoost, seed: this.duelSeed, seq: ++this.flight.seq });
+    }
     this.boosting = wantBoost;
     if (wantBoost) {
       this.heat = clamp(this.heat + dt * (owns(ctx.save, 'sky_cool') ? 0.26 : 0.4), 0, 1);
@@ -372,90 +409,61 @@ export class SkyDrifter implements Scene {
       }
       // Магнит из магазина: кольцо засчитывается и при пролёте рядом.
       const reach = owns(ctx.save, 'sky_magnet') ? 60 : 4;
-      if (Math.abs(dx) < 18 && Math.abs(ring.y - this.py) < ring.r + reach) {
-        ring.taken = true;
-        this.combo = Math.min(this.combo + 1, 12);
-        this.comboTimer = 4;
-        const gain = 50 * this.combo;
-        this.score += gain;
-        ctx.save.coins += 1;
-        audio.pickup();
-        r.popup(ring.x, ring.y - ring.r - 8, `+${gain}`, '#ffd166');
-        r.burst(ring.x, ring.y, 16, 220, '#ffd166', 0.5);
-        ctx.input.vibrate(12);
-      }
+      if (Math.abs(dx) < 18 && Math.abs(ring.y - this.py) < ring.r + reach) this.collect(ctx, ring);
     }
 
     for (const orb of this.orbs) {
       if (orb.taken) continue;
       const dx = orb.x - this.px, dy = orb.y - this.py;
-      if (dx * dx + dy * dy < 30 * 30) {
-        orb.taken = true;
-        this.shield = Math.min(this.shield + 1, owns(ctx.save, 'perk_shield') ? 2 : 1);
-        this.shieldFlash = 0.5;
-        this.score += 100;
-        audio.pickup();
-        r.popup(orb.x, orb.y - 22, 'ЩИТ', '#8fd6ff');
-        r.burst(orb.x, orb.y, 18, 200, '#8fd6ff', 0.5);
-      }
+      if (dx * dx + dy * dy < 30 * 30) this.collect(ctx, orb);
     }
 
     this.comboTimer -= dt;
     if (this.comboTimer <= 0 && this.combo > 1) this.combo = 1;
 
     // --- второй пилот / соперник в каньоне (только в дуэли) -------------------
-    if (duel.connected) {
-      duel.reportPos(this.px, this.py, this.heading, { score: this.score });
-      const o = duel.opp;
-      if (o) {
-        this.rival.x = damp(this.rival.x, o.x, 0.1, dt);
-        this.rival.y = damp(this.rival.y, o.y, 0.1, dt);
-        this.rival.heading = Number(o.a) || 0;
-
-        // Физическая коллизия самолётов (толчок крыльями)
-        const cdx = this.px - this.rival.x;
-        const cdy = this.py - this.rival.y;
-        const cdist = Math.hypot(cdx, cdy);
-        const colRadius = 28;
-        if (cdist < colRadius && cdist > 0.001) {
-          const nx = cdx / cdist;
-          const ny = cdy / cdist;
-          const pen = colRadius - cdist;
-          this.px += nx * pen * 0.6;
-          this.py += ny * pen * 0.6;
-          this.vy += ny * 140;
-          this.speed = clamp(this.speed + nx * 40, SkyDrifter.MIN_SPEED, SkyDrifter.BOOST_SPEED);
-          audio.hit();
-          ctx.input.vibrate(28);
-          r.addShake(5);
-          r.burst((this.px + this.rival.x) / 2, (this.py + this.rival.y) / 2, 14, 220, '#aee4ff', 0.4);
-          r.popup(this.px, this.py - 24, 'ТОЛЧОК КРЫЛОМ!', '#aee4ff', 14);
-        }
-
-        // Спутная струя (драфтинг за хвостом соперника)
-        const inWakeX = this.rival.x - 220 < this.px && this.px < this.rival.x - 22;
-        const inWakeY = Math.abs(this.py - this.rival.y) < 34;
-        if (inWakeX && inWakeY) {
-          this.drafting = true;
-          this.speed = Math.min(this.speed + 220 * dt, SkyDrifter.BOOST_SPEED + 60);
-          this.score += 45 * dt;
-          this.draftTimer += dt;
-          if (this.rng() < 0.35) {
-            r.spawn(this.px, this.py, -180, (this.rng() - 0.5) * 40, 0.3, 3, '#7dffb0');
-          }
-          if (this.draftTimer > 1.4) {
-            this.draftTimer = 0;
-            r.popup(this.px, this.py - 24, '⚡ ДРАФТИНГ +СКОРОСТЬ!', '#7dffb0', 16);
-            audio.pickup();
-          }
-        } else {
-          this.drafting = false;
-        }
-
-        this.rivalAheadDist = (this.rival.x - this.px) / 10;
+    if (liveRival) {
+      // Физическая коллизия самолётов (толчок крыльями)
+      const cdx = this.px - this.rival.x, cdy = this.py - this.rival.y;
+      const cdist = Math.hypot(cdx, cdy);
+      const colRadius = 28;
+      if (cdist < colRadius && cdist > 0.001) {
+        const nx = cdx / cdist, ny = cdy / cdist;
+        const overlap = colRadius - cdist;
+        this.px += nx * overlap * 0.6;
+        this.py += ny * overlap * 0.6;
+        this.vy += ny * 140;
+        this.speed = clamp(this.speed + nx * 40, SkyDrifter.MIN_SPEED, SkyDrifter.BOOST_SPEED);
+        audio.hit();
+        ctx.input.vibrate(28);
+        r.addShake(5);
+        r.burst((this.px + this.rival.x) / 2, (this.py + this.rival.y) / 2, 14, 220, '#aee4ff', 0.4);
+        r.popup(this.px, this.py - 24, 'ТОЛЧОК КРЫЛОМ!', '#aee4ff', 14);
       }
-    } else {
-      this.drafting = false;
+
+      // Спутная струя (драфтинг за хвостом соперника)
+      const gap = this.rival.x - this.px;
+      if (gap > 22 && gap < 220 && Math.abs(this.py - this.rival.y) < 34) {
+        this.drafting = true;
+        this.speed = Math.min(this.speed + 220 * dt, SkyDrifter.BOOST_SPEED + 60);
+        this.score += 45 * dt;
+        this.draftTimer += dt;
+        if (this.rng() < 0.35) {
+          r.spawn(this.px, this.py, -180, (this.rng() - 0.5) * 40, 0.3, 3, '#7dffb0');
+        }
+        if (this.draftTimer > 1.4) {
+          this.draftTimer = 0;
+          r.popup(this.px, this.py - 24, '⚡ ДРАФТИНГ +СКОРОСТЬ!', '#7dffb0', 16);
+          audio.pickup();
+        }
+      }
+    }
+    if (duel.connected) {
+      const flight = this.flight;
+      flight.b = this.boosting;
+      flight.sh = this.shield;
+      flight.seq++;
+      duel.reportPos(this.px, this.py, this.heading, flight);
     }
     this.score += this.speed * dt * 0.08;
 
@@ -502,6 +510,10 @@ export class SkyDrifter implements Scene {
   private crash(ctx: SceneContext, reason: string) {
     this.alive = false;
     this.crashReason = reason;
+    if (duel.connected) {
+      this.boosting = this.drafting = false;
+      duel.sendEvent({ e: 'crash', x: Math.round(this.px), y: Math.round(this.py), seed: this.duelSeed, seq: ++this.flight.seq });
+    }
     ctx.r.burst(this.px, this.py, 70, 520, '#ff6b4a', 1.1, 220);
     ctx.r.burst(this.px, this.py, 24, 260, '#ffd166', 0.8, 120);
     ctx.r.addShake(26);
@@ -510,40 +522,138 @@ export class SkyDrifter implements Scene {
     ctx.input.vibrate(120);
   }
 
+  private hasLiveRival() {
+    return duel.connected && this.rival.alive && performance.now() - this.rival.at < 750;
+  }
+
+  private collect(ctx: SceneContext, pickup: Pickup) {
+    pickup.taken = true;
+    if (duel.connected) {
+      const e = 'r' in pickup ? 'ring' : 'orb';
+      if (!duel.isHost) {
+        // Hide on contact but wait for the host's verdict before awarding a score or shield.
+        this.pending.set(pickup.x, pickup);
+        duel.sendEvent({ e, x: pickup.x, seed: this.duelSeed });
+        return;
+      }
+      if (this.claimed.has(pickup.x)) return;
+      this.claimed.add(pickup.x);
+      duel.sendEvent({ e, x: pickup.x, seed: this.duelSeed, by: 1 });
+    }
+    this.reward(ctx, pickup);
+  }
+
+  private reward(ctx: SceneContext, pickup: Pickup) {
+    const { r, audio } = ctx;
+    if ('r' in pickup) {
+      this.combo = Math.min(this.combo + 1, 12);
+      this.comboTimer = 4;
+      const gain = 50 * this.combo;
+      this.score += gain;
+      ctx.save.coins++;
+      audio.pickup();
+      r.popup(pickup.x, pickup.y - pickup.r - 8, `+${gain}`, '#ffd166');
+      r.burst(pickup.x, pickup.y, 16, 220, '#ffd166', 0.5);
+      ctx.input.vibrate(12);
+    } else {
+      this.shield = Math.min(this.shield + 1, owns(ctx.save, 'perk_shield') ? 2 : 1);
+      this.shieldFlash = 0.5;
+      this.score += 100;
+      audio.pickup();
+      r.popup(pickup.x, pickup.y - 22, 'ЩИТ', '#8fd6ff');
+      r.burst(pickup.x, pickup.y, 18, 200, '#8fd6ff', 0.5);
+    }
+  }
+
+  private receiveClaim(ctx: SceneContext, e: PickupKind, x: number, by: unknown) {
+    // Each procedural column has at most one ring at x and one orb at x + 85.
+    const columnX = e === 'ring' ? x : x - SkyDrifter.COLUMN_STEP / 2;
+    const offset = columnX - SkyDrifter.COLUMN_ORIGIN;
+    if (!Number.isSafeInteger(x) || offset < SkyDrifter.COLUMN_STEP || offset % SkyDrifter.COLUMN_STEP !== 0
+      || (e === 'orb' && columnX <= SkyDrifter.ORB_GAP) || this.claimed.has(x)) return;
+    if (duel.isHost ? by !== undefined : by !== 1 && by !== 2) return;
+
+    // The host accepts the first claim. Keep the ID even if this pilot has not generated it yet.
+    this.claimed.add(x);
+    const items = e === 'ring' ? this.rings : this.orbs;
+    const pickup = items.find(o => o.x === x);
+    if (pickup) pickup.taken = true;
+    if (duel.isHost) {
+      duel.sendEvent({ e, x, seed: this.duelSeed, by: 2 });
+    } else {
+      const pending = this.pending.get(x);
+      this.pending.delete(x);
+      if (by === 2 && pending) this.reward(ctx, pending);
+    }
+  }
+
+  private onDuelMessage = (m: Record<string, unknown>) => {
+    const ctx = this.ctxRef;
+    if (!ctx || !duel.connected || m.game !== this.name || m.seed !== this.duelSeed || duel.seed !== this.duelSeed) return;
+    const { t, e, x, y, a, b, sh, seq } = m;
+    if (t === 'evt' && (e === 'ring' || e === 'orb')) {
+      if (finite(x)) this.receiveClaim(ctx, e, x, m.by);
+      return;
+    }
+
+    const rival = this.rival;
+    if (!rival.alive || !finite(seq) || !Number.isSafeInteger(seq) || seq <= rival.seq) return;
+    if (t === 'pos' && finite(x) && finite(y) && finite(a) && typeof b === 'boolean'
+      && finite(sh) && Number.isInteger(sh) && sh >= 0 && sh <= 2) {
+      const now = performance.now();
+      if (now - rival.at >= 750) { rival.x = x; rival.y = y; }
+      rival.tx = x; rival.ty = y;
+      rival.heading = a;
+      rival.boost = b;
+      rival.shield = sh;
+      rival.at = now;
+      rival.seq = seq;
+    } else if (t === 'evt' && e === 'boost' && typeof b === 'boolean') {
+      rival.boost = b;
+      rival.seq = seq;
+    } else if (t === 'evt' && e === 'crash' && finite(x) && finite(y)) {
+      rival.alive = this.drafting = rival.boost = false;
+      rival.seq = seq;
+      ctx.r.burst(x, y, 38, 320, '#ff8a5c', 0.8, 160);
+    }
+  };
+
   /** Генерируем контент только впереди камеры — мир бесконечный. */
   private generateAhead(ctx: SceneContext) {
     const horizon = this.px + ctx.w * 2;
+    const rng = this.courseRng;
+    const shared = duel.connected;
     while (this.spawnCursor < horizon) {
-      this.spawnCursor += 170;
+      this.spawnCursor += SkyDrifter.COLUMN_STEP;
       const x = this.spawnCursor;
       const m = this.mid(x), hw = this.halfWidth(x);
       const top = m - hw, bottom = m + hw, h = hw * 2;
 
       let ringY = NaN;
-      if (this.rng() < 0.55) {
+      if (rng() < 0.55) {
         const r = clamp(h * 0.15, 26, 46);
-        ringY = lerp(top + r + 16, bottom - r - 16, this.rng());
-        this.rings.push({ x, y: ringY, r, taken: false, missed: false });
+        ringY = lerp(top + r + 16, bottom - r - 16, rng());
+        this.rings.push({ x, y: ringY, r, taken: shared && this.claimed.has(x), missed: false });
       }
       // В стартовой зоне препятствий нет: игрок должен успеть взять перо
       // и понять, куда летит, прежде чем появится первый камень.
       if (x < SkyDrifter.SAFE_ZONE) continue;
 
       // Камень стоит между «столбами» колец, а не в одной точке с кольцом.
-      const rx = x + 85;
+      const rx = x + SkyDrifter.COLUMN_STEP / 2;
       const rm = this.mid(rx), rhw = this.halfWidth(rx);
       const rtop = rm - rhw, rbot = rm + rhw, rh = rhw * 2;
 
       // Плотность камней растёт с дистанцией — естественная кривая сложности.
       const rockChance = clamp(0.2 + x / 80000, 0.2, 0.62);
       // Вращающаяся перекладина — с третьего километра, не чаще раза в ~900 px.
-      if (x > 3000 && x - this.lastSpinnerAt > 900 && this.rng() < 0.22) {
+      if (x > 3000 && x - this.lastSpinnerAt > 900 && rng() < 0.22) {
         this.lastSpinnerAt = x;
-        this.spinners.push({ x: rx, y: rm, len: rhw * 0.62, rot: this.rng() * TAU,
-          spin: (this.rng() < 0.5 ? -1 : 1) * (0.9 + Math.min(x / 60000, 0.8)) });
-      } else if (this.rng() < rockChance) {
-        const rr = Math.min(14 + this.rng() * 26, rh * 0.2);
-        let y = lerp(rtop + rr, rbot - rr, this.rng());
+        this.spinners.push({ x: rx, y: rm, len: rhw * 0.62, rot: rng() * TAU,
+          spin: (rng() < 0.5 ? -1 : 1) * (0.9 + Math.min(x / 60000, 0.8)) });
+      } else if (rng() < rockChance) {
+        const rr = Math.min(14 + rng() * 26, rh * 0.2);
+        let y = lerp(rtop + rr, rbot - rr, rng());
         // Не ставим камень прямо за кольцом: взял кольцо — и сразу в скалу.
         if (!Number.isNaN(ringY) && Math.abs(y - ringY) < rr + 46) {
           y = ringY + (ringY > rm ? -1 : 1) * (rr + 60);
@@ -553,14 +663,15 @@ export class SkyDrifter implements Scene {
         const gapTop = y - rr - rtop, gapBot = rbot - (y + rr);
         if (Math.max(gapTop, gapBot) < 84) y = gapTop < gapBot ? rtop + rr * 0.3 : rbot - rr * 0.3;
         // Часть камней «плавает» вверх-вниз: мимо такого надо проскочить вовремя.
-        const moving = x > 2000 && this.rng() < 0.3;
+        const moving = x > 2000 && rng() < 0.3;
         const amp = moving ? Math.min(rh * 0.28, 90) : 0;
         if (moving) y = rm;
-        this.rocks.push({ x: rx, y: clamp(y, rtop, rbot), baseY: clamp(y, rtop, rbot), amp, phase: this.rng() * TAU, r: rr,
-          spin: (this.rng() - 0.5) * 0.8, rot: this.rng() * TAU, dead: false });
-      } else if (this.shield < 1 && x - this.lastOrbAt > 2600 && this.rng() < 0.35) {
+        this.rocks.push({ x: rx, y: clamp(y, rtop, rbot), baseY: clamp(y, rtop, rbot), amp, phase: rng() * TAU, r: rr,
+          spin: (rng() - 0.5) * 0.8, rot: rng() * TAU, dead: false });
+      } else if ((shared || this.shield < 1) && x - this.lastOrbAt > SkyDrifter.ORB_GAP && rng() < 0.35) {
         this.lastOrbAt = x;
-        this.orbs.push({ x: rx, y: lerp(rtop + 50, rbot - 50, this.rng()), taken: false });
+        const y = lerp(rtop + 50, rbot - 50, rng());
+        if (!shared || !this.claimed.has(rx)) this.orbs.push({ x: rx, y, taken: false });
       }
     }
   }
@@ -972,7 +1083,7 @@ export class SkyDrifter implements Scene {
     }
 
     // соперник (только в дуэли)
-    if (duel.connected) {
+    if (this.hasLiveRival()) {
       const rx = this.rival.x, ry = this.rival.y;
       if (this.drafting) {
         g.strokeStyle = 'rgba(125,255,176,0.5)';
@@ -990,9 +1101,10 @@ export class SkyDrifter implements Scene {
       g.translate(rx, ry);
       g.rotate(this.rival.heading);
       // пламя сопла соперника
-      r.glow(-16, 0, 18, '#ffd166', 0.7);
-      g.fillStyle = '#ffea9f';
-      g.beginPath(); g.moveTo(-12, -4); g.lineTo(-24, 0); g.lineTo(-12, 4); g.closePath(); g.fill();
+      const boost = this.rival.boost;
+      r.glow(-16, 0, boost ? 30 : 18, boost ? '#ff7a4a' : '#ffd166', 0.7);
+      g.fillStyle = boost ? '#ffb38a' : '#ffea9f';
+      g.beginPath(); g.moveTo(-12, -4); g.lineTo(boost ? -45 : -24, 0); g.lineTo(-12, 4); g.closePath(); g.fill();
 
       // силуэт самолёта соперника
       g.fillStyle = '#ffd166';
@@ -1009,6 +1121,7 @@ export class SkyDrifter implements Scene {
       g.beginPath(); g.ellipse(9, -2, 6, 3, -0.1, 0, TAU); g.fill();
       g.restore();
       r.glow(rx, ry, 36, '#ffd166', 0.35);
+      if (this.rival.shield > 0) r.ring(rx, ry, 27, '#aee4ff', 1.5);
     }
 
     r.drawPopups();
@@ -1024,9 +1137,12 @@ export class SkyDrifter implements Scene {
     r.label(`${(this.distance / 1000).toFixed(2)} км`, 18, 56, 13, '#a9bde8');
 
     // индикатор дуэли / дистанции соперника (только в дуэли)
-    if (duel.connected) {
-      const leading = this.px >= this.rival.x;
-      const gapMeters = Math.abs(this.rivalAheadDist).toFixed(0);
+    if (duel.connected && !this.rival.alive) {
+      r.label('СОПЕРНИК РАЗБИЛСЯ', ctx.w / 2, 30, 13, '#ffd166', 'center', 800);
+    } else if (this.hasLiveRival()) {
+      const gap = this.px - this.rival.x;
+      const leading = gap >= 0;
+      const gapMeters = (Math.abs(gap) / 10).toFixed(0);
       const duelText = leading ? `🥇 1-Е МЕСТО (+${gapMeters}м)` : `🥈 2-Е МЕСТО (−${gapMeters}м)`;
       r.label(duelText, ctx.w / 2, 30, 13, leading ? '#7dffb0' : '#ffd166', 'center', 800);
     }

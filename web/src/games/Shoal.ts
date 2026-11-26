@@ -1,4 +1,6 @@
-import { Scene, SceneContext } from '../core/Engine';
+import { duel } from '../core/Duel';
+import { owns, Scene, SceneContext } from '../core/Engine';
+import { skinColor } from '../core/Shop';
 import { Shell } from '../core/Shell';
 import { angleDiff, clamp, damp, lerp, makeRng, TAU } from '../core/math';
 
@@ -7,22 +9,101 @@ const MAX_FISH = 24;
 const MAX_MOTES = 36;
 const MAX_RIPPLES = 28;
 const MAX_KELP = 11;
+const REEF_W = 720;
+const REEF_H = 405;
+const START_TIME = 36;
+const KOI_TIME = 2.5;
+const SHELTER_TIME = 0.24;
+const MAX_BARRACUDAS = 2;
+const MAX_JELLIES = 5;
+const CONE_HALF = 0.64;
+const CONE_DOT = Math.cos(CONE_HALF);
+const SURGE_TIME = 1;
+const SURGE_RADIUS = 172;
+const HOVER_TTL_MS = 250;
+const NET_UNIT = 1000;
 
-interface Fish {
+const SEA_GLASS = '#A0F2DB';
+const APRICOT = '#FFAE73';
+const PAPER = '#EBF2EA';
+const SILVER = '#B8D6F8';
+const GOLD = '#FFD166';
+const REEF_RED = '#FF887F';
+const JELLY_LIGHT = '#C8A5FF';
+const SURGE_LIGHT = '#F8E7C5';
+const TEAM = [SEA_GLASS, APRICOT] as const;
+
+type Player = 0 | 1;
+type Claim = Player | -1;
+const enum Perk { Beam = 1, Calm = 2, Time = 4, Amber = 8 }
+const enum FishKind { Minnow, Silverling, Koi }
+const enum Mood { Patrol, Hunt, Retreat }
+
+const SPECIES = [
+  { size: 9, cruise: 31, sprint: 129, pull: 1, swim: 8.5 },    // Lantern minnow
+  { size: 8, cruise: 44, sprint: 185, pull: 1.12, swim: 12 },   // Silverling
+  { size: 12, cruise: 26, sprint: 113, pull: 0.87, swim: 6.5 }, // Pearl koi
+] as const;
+
+// Snapshots use thousandths of the arena, a byte for heading, and small ints for meters.
+const unit = (v: number) => Math.round(clamp(v, 0, 1) * NET_UNIT);
+const heading = (angle: number) => Math.round(((angle % TAU + TAU) % TAU) / TAU * 255);
+const integer = (v: unknown, lo: number, hi: number): v is number =>
+  typeof v === 'number' && Number.isSafeInteger(v) && v >= lo && v <= hi;
+type Columns = readonly (readonly [number, number])[];
+const COORD = [0, NET_UNIT] as const;
+const ANGLE = [0, 255] as const;
+const COUNT = [0, Number.MAX_SAFE_INTEGER] as const;
+const PERKS = [0, 15] as const;
+// Fish: id, x, y, heading, species, light, claim + 1, shelter centiseconds.
+const FISH_ROW = [COUNT, COORD, COORD, ANGLE, [0, 2], [0, 31], [0, 2], [0, SHELTER_TIME * 100]] as const;
+// Nursery: x, y, radius, quota, delivered, score, earned coins, streak.
+const NURSERY_ROW = [COORD, COORD, [1, 60], [1, 10], [0, 10], COUNT, COUNT, [0, 8]] as const;
+const HUNTER_ROW = [COORD, COORD, ANGLE, [0, 2]] as const;
+const JELLY_ROW = [COORD, COORD, [22, 38], ANGLE] as const;
+const LURE_ROW = [COORD, COORD, [0, 1], PERKS] as const;
+const CURRENT_ROW = [[0, 70], [-90, 90], ANGLE] as const;
+const SURGE_ROW = [COORD, COORD, [0, 100]] as const;
+
+function packed(value: unknown, columns: Columns): value is number[] {
+  if (!Array.isArray(value) || value.length !== columns.length) return false;
+  for (let i = 0; i < columns.length; i++) {
+    const [lo, hi] = columns[i];
+    if (!integer(value[i], lo, hi)) return false;
+  }
+  return true;
+}
+
+function packedRows(value: unknown, limit: number, columns: Columns): value is number[][] {
+  if (!Array.isArray(value) || value.length > limit) return false;
+  for (const entry of value) {
+    if (!packed(entry, columns)) return false;
+  }
+  return true;
+}
+
+interface Pose {
   x: number;
   y: number;
   px: number;
   py: number;
+  targetX: number;
+  targetY: number;
+}
+
+interface Fish extends Pose {
+  id: number;
+  kind: FishKind;
   vx: number;
   vy: number;
   angle: number;
-  size: number;
+  targetAngle: number;
   swimPhase: number;
-  swimRate: number;
+  seen: number;
   /** 0..1: how strongly the fish is currently lit/charmed by the hover lure. */
   lit: number;
-  /** Golden pearl fish give bonus score and coin on shelter. */
-  golden: boolean;
+  claim: Claim;
+  spook: number;
   /** Sheltered animation timer (> 0 while shrinking into nursery). */
   sheltered: number;
   /** Pre-allocated ring buffer for smooth fin/wake trail. */
@@ -30,6 +111,42 @@ interface Fish {
   ty: Float32Array;
   tHead: number;
 }
+
+interface Barracuda extends Pose {
+  angle: number;
+  targetAngle: number;
+  patrol: number;
+  cooldown: number;
+  mood: Mood;
+}
+
+interface Jelly extends Pose {
+  r: number;
+  phase: number;
+}
+
+interface Lure {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  leadX: number;
+  leadY: number;
+  speed: number;
+  jerk: number;
+  active: boolean;
+  glow: number;
+  distance: number;
+  perks: number;
+  color: string;
+}
+
+const newLure = (): Lure => ({
+  x: 0, y: 0, vx: 0, vy: 0, leadX: 0, leadY: 0, speed: 0, jerk: 0,
+  active: false, glow: 0, distance: 0.5, perks: 0, color: SEA_GLASS,
+});
+
+const pose = (x: number, y: number): Pose => ({ x, y, px: x, py: y, targetX: x, targetY: y });
 
 interface Mote {
   x: number;
@@ -67,7 +184,16 @@ interface Nursery {
   delivered: number;
   bloom: number;
   pulse: number;
+  score: number;
+  coins: number;
+  streak: number;
+  streakT: number;
 }
+
+const newNursery = (): Nursery => ({
+  x: 0, y: 0, r: 0, quota: 5, delivered: 0, bloom: 0, pulse: 0,
+  score: 0, coins: 0, streak: 0, streakT: 0,
+});
 
 /**
  * «Световой рой» (SHOAL) — бесконтактная игра над экраном (hover).
@@ -79,7 +205,7 @@ interface Nursery {
 export class Shoal implements Scene {
   name = 'shoal';
 
-  private shell = new Shell('shoal', () => this.restart());
+  private shell = new Shell('shoal', () => this.restart(), () => this.revive());
   private ctxRef: SceneContext | null = null;
   private rng = makeRng(17);
 
@@ -89,48 +215,64 @@ export class Shoal implements Scene {
   private floorY = 340;
 
   private fish: Fish[] = [];
+  private readonly mirroredFish = new Map<number, Fish>();
+  private barracudas: Barracuda[] = [];
+  private jellies: Jelly[] = [];
+  private nextFishId = 0;
   private motes: Mote[] = [];
   private ripples: Ripple[] = [];
   private kelp: Kelp[] = [];
 
-  private nursery: Nursery = { x: 0, y: 0, r: 46, quota: 5, delivered: 0, bloom: 0, pulse: 0 };
+  private nurseries: [Nursery, Nursery] = [newNursery(), newNursery()];
+  private lures: [Lure, Lure] = [newLure(), newLure()];
+  private paired = false;
+  private local: Player = 0;
+  private roundSeed = 0;
+  private ended = false;
 
-  // Hover lure state: strictly derived from surface.phase === 'hover'.
-  private lureActive = false;
-  private lureX = 0;
-  private lureY = 0;
-  private lureVx = 0;
-  private lureVy = 0;
-  private lureDist = 0.5;
-  private lureGlow = 0;
+  private peerHover = { x: 0.5, y: 0.5, on: false, at: -Infinity };
+  private peerReady = false;
+  private hostRunning = false;
+  private sentHover = false;
+  private netSeq = 0;
+  private lastStateSeq = -1;
+  private eventSeq = 0;
+  private lastEventSeq = -1;
+  private lastSentAt = -Infinity;
+  private lastReefAt = -Infinity;
+  private sentStage = -1;
   private hasHovered = false;
 
   private tide = 1;
-  private score = 0;
-  private timeLeft = 45;
-  private maxTime = 60;
+  private timeLeft = START_TIME;
   private currentVx = 0;
   private currentVy = 0;
-  private streak = 0;
-  private streakT = 0;
+  private currentPhase = 0;
+  private surgeX = 0;
+  private surgeY = 0;
+  private surgeT = 0;
+  private surgeCooldown = 0;
+  private beamsOverlapped = false;
   private t = 0;
   private tideBanner = 0;
+  private tideWinner: Player = 0;
 
-  // Cached static cutaway backdrop canvas, rebuilt only on resize.
+  // The arena keeps its proportions for the round; the viewport projects it on render.
   private bgCanvas: HTMLCanvasElement | null = null;
   private bgW = 0;
   private bgH = 0;
 
   enter(ctx: SceneContext) {
     this.ctxRef = ctx;
-    this.shell.score = () => this.score;
-    this.resetWorld(ctx);
-    this.shell.begin(ctx, 3);
+    this.shell.score = () => this.nurseries[this.local].score;
+    this.restart();
+    duel.on(this.onDuel);
   }
 
   exit(_ctx: SceneContext) {
-    this.lureActive = false;
-    this.lureGlow = 0;
+    this.sendHoverOff();
+    duel.off(this.onDuel);
+    for (const lure of this.lures) this.clearLure(lure);
     this.clearRipples();
     this.bgCanvas = null;
     this.bgW = 0;
@@ -139,8 +281,8 @@ export class Shoal implements Scene {
   }
 
   suspend(ctx: SceneContext) {
-    this.lureActive = false;
-    this.lureGlow = 0;
+    this.sendHoverOff();
+    for (const lure of this.lures) this.clearLure(lure);
     this.shell.pause(ctx);
   }
 
@@ -149,6 +291,23 @@ export class Shoal implements Scene {
     if (!ctx) return;
     this.resetWorld(ctx);
     this.shell.begin(ctx, 3);
+  }
+
+  private revive() {
+    const ctx = this.ctxRef;
+    if (!ctx || this.paired) return;
+    this.timeLeft += 18;
+    this.ended = false;
+    const lure = this.lures[0];
+    const nursery = this.nurseries[0];
+    const radius = this.lureRadius(lure);
+    const nearby = ({ x, y }: Pose) => Math.hypot(x - lure.x, y - lure.y) < radius ||
+      Math.hypot(x - nursery.x, y - nursery.y) < radius;
+    this.barracudas = this.barracudas.filter(p => !nearby(p));
+    this.jellies = this.jellies.filter(j => !nearby(j));
+    this.clearLure(lure);
+    this.spawnRipple(lure.x, lure.y, radius, lure.color, 1);
+    this.popup(ctx, lure.x, lure.y, '+18 с', lure.color, 18);
   }
 
   private clearRipples() {
@@ -186,437 +345,870 @@ export class Shoal implements Scene {
   }
 
   private resetWorld(ctx: SceneContext) {
-    this.rng = makeRng((Date.now() & 0xffff) || 42);
-    this.computeLayout(ctx.w, ctx.h);
+    this.paired = duel.connected;
+    this.local = this.paired && !duel.isHost ? 1 : 0;
+    this.roundSeed = this.paired ? duel.seed : (Date.now() & 0xffff) || 42;
+    this.rng = makeRng(this.roundSeed);
+    this.computeLayout(this.paired ? REEF_W : Math.max(220, ctx.w), this.paired ? REEF_H : Math.max(220, ctx.h));
 
-    this.tide = 1;
-    this.score = 0;
-    this.timeLeft = 45;
-    this.currentVx = 0;
-    this.currentVy = 0;
-    this.streak = 0;
-    this.streakT = 0;
-    this.t = 0;
-    this.tideBanner = 0;
+    this.nurseries = [newNursery(), newNursery()];
+    this.lures = [newLure(), newLure()];
+    const color = skinColor(ctx.save, 'lure', '#A0F2DB');
+    const perks = (owns(ctx.save, 'shoal_beam') ? Perk.Beam : 0) |
+      (owns(ctx.save, 'shoal_calm') ? Perk.Calm : 0) |
+      (owns(ctx.save, 'shoal_time') ? Perk.Time : 0) |
+      (color === APRICOT ? Perk.Amber : 0);
+    this.setPerks(0, this.local === 0 ? perks : 0);
+    this.setPerks(1, this.local === 1 ? perks : 0);
+    if (color !== SEA_GLASS) this.lures[this.local].color = color;
+    for (const lure of this.lures) {
+      lure.x = this.w * 0.5;
+      lure.y = (this.waterY + this.floorY) * 0.5;
+    }
 
-    this.lureActive = false;
-    this.lureX = ctx.w * 0.5;
-    this.lureY = (this.waterY + this.floorY) * 0.5;
-    this.lureVx = 0;
-    this.lureVy = 0;
-    this.lureDist = 0.5;
-    this.lureGlow = 0;
+    this.ended = false;
     this.hasHovered = false;
+    this.peerHover.on = false;
+    this.peerHover.at = -Infinity;
+    this.peerReady = this.hostRunning = this.sentHover = false;
+    this.netSeq = this.eventSeq = 0;
+    this.lastStateSeq = this.lastEventSeq = -1;
+    this.lastSentAt = this.lastReefAt = -Infinity;
+    this.sentStage = -1;
+    this.tide = 1;
+    this.timeLeft = START_TIME + (perks & Perk.Time ? 10 : 0);
+    this.currentVx = this.currentVy = this.currentPhase = 0;
+    this.surgeT = this.surgeCooldown = 0;
+    this.beamsOverlapped = false;
+    this.t = this.tideBanner = 0;
+    this.tideWinner = 0;
+    this.nextFishId = 0;
+    this.fish.length = this.barracudas.length = this.jellies.length = 0;
+    this.mirroredFish.clear();
     this.clearRipples();
+    this.buildAmbience();
+    if (this.local === 0) {
+      this.placeNurseries();
+      this.populateSchool(18);
+      this.populateHazards();
+    }
+  }
 
-    // Build kelp silhouettes anchored along the seabed.
-    this.kelp.length = 0;
+  private setPerks(player: Player, perks: number) {
+    const lure = this.lures[player];
+    lure.perks = perks;
+    lure.color = perks & Perk.Amber ? APRICOT : player === 0 ? SEA_GLASS : '#FFC9A8';
+  }
+
+  private buildAmbience() {
+    const random = makeRng(this.roundSeed ^ 0x438a);
+    this.kelp.length = this.motes.length = 0;
     for (let i = 0; i < MAX_KELP; i++) {
-      const kx = ((i + 0.4 + this.rng() * 0.45) / MAX_KELP) * this.w;
       this.kelp.push({
-        x: kx,
-        h: (this.floorY - this.waterY) * (0.18 + this.rng() * 0.28),
-        phase: this.rng() * TAU,
-        sway: 6 + this.rng() * 8,
+        x: ((i + 0.4 + random() * 0.45) / MAX_KELP) * this.w,
+        h: (this.floorY - this.waterY) * (0.18 + random() * 0.28),
+        phase: random() * TAU,
+        sway: 6 + random() * 8,
         tone: i % 2 === 0 ? 'rgba(13, 38, 52, 0.85)' : 'rgba(20, 56, 72, 0.72)',
       });
     }
-
-    // Build ambient plankton motes.
-    this.motes.length = 0;
     for (let i = 0; i < MAX_MOTES; i++) {
       this.motes.push({
-        x: this.rng() * this.w,
-        y: lerp(this.waterY + 12, this.floorY - 12, this.rng()),
-        r: 1 + this.rng() * 1.8,
-        alpha: 0.16 + this.rng() * 0.32,
-        phase: this.rng() * TAU,
-        speed: 8 + this.rng() * 14,
+        x: random() * this.w,
+        y: lerp(this.waterY + 12, this.floorY - 12, random()),
+        r: 1 + random() * 1.8,
+        alpha: 0.16 + random() * 0.32,
+        phase: random() * TAU,
+        speed: 8 + random() * 14,
       });
-    }
-
-    // Place first nursery safely, then spawn fish school away from it & pause corner.
-    this.placeNursery(true);
-    this.fish.length = 0;
-    this.populateSchool(18);
-  }
-
-  private populateSchool(targetCount: number) {
-    const count = Math.min(MAX_FISH, targetCount);
-    while (this.fish.length < count) {
-      let fx = 0;
-      let fy = 0;
-      for (let attempt = 0; attempt < 16; attempt++) {
-        fx = lerp(42, this.w - 42, this.rng());
-        fy = lerp(this.waterY + 26, this.floorY - 26, this.rng());
-        const distNursery = Math.hypot(fx - this.nursery.x, fy - this.nursery.y);
-        const inPauseCorner = fx > this.w - 86 && fy < 84;
-        if (distNursery > this.nursery.r + 56 && !inPauseCorner) break;
-      }
-      const angle = this.rng() * TAU;
-      const spd = 28 + this.rng() * 20;
-      const golden = this.tide >= 2 && this.rng() < 0.14;
-      const tx = new Float32Array(TRAIL_LEN);
-      const ty = new Float32Array(TRAIL_LEN);
-      tx.fill(fx);
-      ty.fill(fy);
-      this.fish.push({
-        x: fx,
-        y: fy,
-        px: fx,
-        py: fy,
-        vx: Math.cos(angle) * spd,
-        vy: Math.sin(angle) * spd,
-        angle,
-        size: golden ? 10.5 : 8 + this.rng() * 3.2,
-        swimPhase: this.rng() * TAU,
-        swimRate: 7.5 + this.rng() * 3.5,
-        lit: 0,
-        golden,
-        sheltered: 0,
-        tx,
-        ty,
-        tHead: 0,
-      });
-      // Keep school bounded
     }
   }
 
-  private placeNursery(initial = false) {
-    const minDim = Math.min(this.w, this.h);
-    const r = clamp(minDim * 0.125, 38, 56);
-    const padX = Math.max(46, r + 16);
-    const minY = this.waterY + r + 18;
-    const maxY = Math.max(minY + 10, this.floorY - r - 18);
-
-    let bestX = this.w * 0.5;
-    let bestY = (minY + maxY) * 0.5;
-    const minJump = minDim * 0.34;
-    const prevX = this.nursery.x;
-    const prevY = this.nursery.y;
-    for (let attempt = 0; attempt < 24; attempt++) {
-      const cx = lerp(padX, Math.max(padX + 10, this.w - padX), this.rng());
-      const cy = lerp(minY, maxY, this.rng());
-      // Never overlap top-right pause button zone (w - 84 .. w, 0 .. 84).
-      if (cx > this.w - 88 - r && cy < 84 + r) continue;
-      if (!initial && Math.hypot(cx - prevX, cy - prevY) < minJump) continue;
-      bestX = cx;
-      bestY = cy;
-      break;
-    }
-
-    const quota = Math.min(10, 4 + Math.floor((this.tide + 1) * 0.8));
-    this.nursery = {
-      x: bestX,
-      y: bestY,
-      r,
-      quota,
-      delivered: 0,
-      bloom: 1,
-      pulse: 0,
+  private createFish(id: number, kind: FishKind, x: number, y: number, angle: number): Fish {
+    const tx = new Float32Array(TRAIL_LEN).fill(x);
+    const ty = new Float32Array(TRAIL_LEN).fill(y);
+    const speed = SPECIES[kind].cruise;
+    return {
+      ...pose(x, y), id, kind, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed,
+      angle, targetAngle: angle, swimPhase: id * 2.39996 % TAU, seen: -1,
+      lit: 0, claim: -1, spook: 0, sheltered: 0, tx, ty, tHead: 0,
     };
   }
 
-  private advanceTide(ctx: SceneContext) {
+  private spawnPoint(clearance: number) {
+    let x = 0;
+    let y = 0;
+    for (let attempt = 0; attempt < 24; attempt++) {
+      x = lerp(38, this.w - 38, this.rng());
+      y = lerp(this.waterY + 29, this.floorY - 29, this.rng());
+      if (x > this.w - 86 && y < 84) continue;
+      const a = this.nurseries[0];
+      const b = this.nurseries[1];
+      if (Math.hypot(x - a.x, y - a.y) >= a.r + clearance &&
+        (!this.paired || Math.hypot(x - b.x, y - b.y) >= b.r + clearance)) break;
+    }
+    return { x, y };
+  }
+
+  private populateSchool(targetCount: number) {
+    let present = 0;
+    for (const f of this.fish) {
+      if (f.sheltered > 0) continue;
+      present |= 1 << f.kind;
+    }
+    const count = Math.min(MAX_FISH, targetCount);
+    while (this.fish.length < count) {
+      const { x, y } = this.spawnPoint(49);
+      const roll = this.rng();
+      const kind = !(present & (1 << FishKind.Koi)) ? FishKind.Koi
+        : !(present & (1 << FishKind.Silverling)) ? FishKind.Silverling
+        : !(present & (1 << FishKind.Minnow)) ? FishKind.Minnow
+        : roll < 0.09 ? FishKind.Koi : roll < 0.38 ? FishKind.Silverling : FishKind.Minnow;
+      this.fish.push(this.createFish(this.nextFishId++, kind, x, y, this.rng() * TAU));
+      present |= 1 << kind;
+    }
+  }
+
+  private populateHazards() {
+    this.barracudas.length = this.jellies.length = 0;
+    const hunters = Math.min(MAX_BARRACUDAS, 1 + Math.floor((this.tide - 1) / 2));
+    for (let i = 0; i < hunters; i++) {
+      const { x, y } = this.spawnPoint(53);
+      const angle = Math.atan2((this.waterY + this.floorY) * 0.5 - y, this.w * 0.5 - x);
+      this.barracudas.push({ ...pose(x, y), angle, targetAngle: angle,
+        patrol: this.rng() * TAU, cooldown: 0.8, mood: Mood.Patrol });
+    }
+    const stingers = Math.min(MAX_JELLIES, this.tide);
+    for (let i = 0; i < stingers; i++) {
+      const { x, y } = this.spawnPoint(36);
+      this.jellies.push({ ...pose(x, y), r: 24 + this.rng() * 12, phase: this.rng() * TAU });
+    }
+  }
+
+  private placeNurseries() {
+    const r = clamp(Math.min(this.w, this.h) * 0.12, 27, 53);
+    const minY = this.waterY + r + 16;
+    const maxY = this.floorY - r - 15;
+    const quota = Math.min(10, 4 + Math.floor((this.tide + 1) * 0.8));
+    for (let i = 0; i < (this.paired ? 2 : 1); i++) {
+      const n = this.nurseries[i];
+      const left = this.paired ? i === 0 : this.tide === 1 ? this.rng() < 0.5 : n.x >= this.w * 0.5;
+      const lane = lerp(0.20, 0.30, this.rng());
+      n.x = clamp(this.w * (left ? lane : 1 - lane), r + 14, this.w - r - 14);
+      const upper = (this.tide + i) % 2 === 0;
+      n.y = lerp(minY, maxY, (upper ? 0.12 : 0.68) + this.rng() * 0.2);
+      n.r = r;
+      n.quota = quota;
+      n.delivered = 0;
+      n.bloom = 1;
+      n.pulse = 0;
+    }
+  }
+
+  private advanceTide(ctx: SceneContext, player: Player) {
+    const n = this.nurseries[player];
+    const bonus = 250 + this.tide * 50;
+    const coins = this.tide >= 2 ? 3 : 2;
+    n.score += bonus;
+    n.coins += coins;
+    if (player === this.local) ctx.save.coins += coins;
+    this.timeLeft += Math.max(3.5, 6 - (this.tide - 1) * 0.55);
+    this.tide++;
+    this.currentVx = Math.min(70, 37 + (this.tide - 2) * 8);
+    this.playEvent(ctx, 'tide', player, n.x, n.y, bonus);
+    this.emitEvent('tide', player, n.x, n.y, bonus);
+
     for (let i = this.fish.length - 1; i >= 0; i--) {
       if (this.fish[i].sheltered > 0) this.fish.splice(i, 1);
     }
-    this.tide += 1;
-    const bonus = 200 + this.tide * 50;
-    this.score += bonus;
-    const coins = this.tide >= 3 ? 3 : 2;
-    ctx.save.coins += coins;
-    this.timeLeft = Math.min(this.maxTime, this.timeLeft + 9);
-    this.tideBanner = 2.0;
-
-    ctx.audio.win();
-    ctx.input.vibrate(26);
-    ctx.r.popup(this.nursery.x, this.nursery.y - this.nursery.r - 12, `ПРИЛИВ ${this.tide}  +${bonus}`, '#FFAE73', 18);
-    ctx.r.burst(this.nursery.x, this.nursery.y, 24, 190, '#A0F2DB', 0.75);
-
-    // Gentle shifting tidal current on tide 2+.
-    if (this.tide >= 2) {
-      const cAngle = (this.tide % 2 === 0 ? 0.12 : Math.PI - 0.12) + (this.rng() - 0.5) * 0.35;
-      const cSpeed = Math.min(34, 10 + (this.tide - 1) * 5);
-      this.currentVx = Math.cos(cAngle) * cSpeed;
-      this.currentVy = Math.sin(cAngle) * cSpeed * 0.45;
-    }
-
-    this.placeNursery(false);
-    this.populateSchool(Math.min(MAX_FISH, 16 + this.tide * 2));
+    this.placeNurseries();
+    this.populateSchool(16 + this.tide * 2);
+    this.populateHazards();
   }
 
   update(ctx: SceneContext, dt: number) {
-    if (ctx.w !== this.w || ctx.h !== this.h) {
-      this.computeLayout(ctx.w, ctx.h);
+    if (this.paired && !duel.connected) {
+      this.restart();
+      return;
+    }
+    const playing = this.shell.update(ctx, dt) && !this.ended;
+    if (this.local === 1 && performance.now() - this.lastReefAt > 750) {
+      this.hostRunning = false;
+      this.clearLure(this.lures[0]);
+    }
+    const surface = ctx.input.surface;
+    const lure = this.lures[this.local];
+    const canPlay = playing && (this.local === 1 ? this.hostRunning : !this.paired || this.peerReady);
+    const hovering = canPlay && surface.phase === 'hover' && Number.isFinite(surface.x) && Number.isFinite(surface.y);
+    if (hovering) {
+      this.aimLure(lure, clamp(surface.x, 0, 1) * this.w, clamp(surface.y, 0, 1) * this.h, dt);
+      lure.distance = Number.isFinite(surface.distance) ? clamp(surface.distance, 0, 1) : 0.5;
+    } else {
+      this.clearLure(lure);
+      this.sendHoverOff();
     }
 
-    if (!this.shell.update(ctx, dt)) {
-      this.lureActive = false;
-      this.lureGlow = damp(this.lureGlow, 0, 0.06, dt);
+    if (this.local === 1) {
+      if (!this.ended) this.sendHover(lure);
+      if (canPlay) {
+        this.animate(dt);
+        this.updateMirror(dt);
+      }
       return;
     }
 
-    this.t += dt;
-    if (this.tideBanner > 0) this.tideBanner = Math.max(0, this.tideBanner - dt);
-    if (this.streakT > 0) {
-      this.streakT -= dt;
-      if (this.streakT <= 0) this.streak = 0;
-    }
-    this.nursery.bloom = damp(this.nursery.bloom, 0, 0.18, dt);
-    this.nursery.pulse += dt * 2.8;
-
-    // 1. Read hover surface strictly: only active when phase === 'hover'.
-    const surf = ctx.input.surface;
-    const isHover = surf.phase === 'hover';
-
-    if (isHover) {
-      const nx = clamp(surf.x, 0, 1) * this.w;
-      const ny = clamp(surf.y, 0, 1) * this.h;
-      if (!this.lureActive) {
-        this.lureX = nx;
-        this.lureY = ny;
-        this.lureVx = 0;
-        this.lureVy = 0;
-        this.spawnRipple(nx, ny, 34, '#A0F2DB', 0.4);
+    if (canPlay) {
+      const remote = this.lures[1];
+      const hover = this.peerHover;
+      if (this.paired && hover.on && performance.now() - hover.at < HOVER_TTL_MS) {
+        // Ease between guest samples so each network update isn't interpreted as a pen flick.
+        const mix = remote.active ? Math.min(1, 24 * dt) : 1;
+        this.aimLure(remote, lerp(remote.x, hover.x * this.w, mix), lerp(remote.y, hover.y * this.h, mix), dt);
       } else {
-        this.lureVx = damp(this.lureVx, (nx - this.lureX) / dt, 0.08, dt);
-        this.lureVy = damp(this.lureVy, (ny - this.lureY) / dt, 0.08, dt);
-        this.lureX = nx;
-        this.lureY = ny;
+        this.clearLure(remote);
       }
-      this.lureActive = true;
-      this.lureDist = clamp(surf.distance, 0, 1);
-      this.lureGlow = damp(this.lureGlow, 1, 0.07, dt);
-      if (!this.hasHovered) {
-        this.hasHovered = true;
-      }
+      this.hasHovered ||= lure.active || remote.active;
+      if (this.hasHovered) this.timeLeft = Math.max(0, this.timeLeft - dt);
+      if (this.timeLeft === 0) this.finishRound(ctx);
+      else this.simulate(ctx, dt);
     } else {
-      // Leave or touch removes lure immediately; never use stale coords.
-      if (this.lureActive) {
-        this.spawnRipple(this.lureX, this.lureY, 44, '#EBF2EA', 0.35);
-      }
-      this.lureActive = false;
-      this.lureVx = 0;
-      this.lureVy = 0;
-      this.lureGlow = damp(this.lureGlow, 0, 0.05, dt);
+      this.clearLure(this.lures[1]);
     }
+    if (this.paired) this.sendReef();
+  }
 
-    // 2. Timer ticks ONLY after first valid hover input.
-    if (this.hasHovered) {
-      this.timeLeft -= dt;
-      if (this.timeLeft <= 0) {
-        this.timeLeft = 0;
-        this.lureActive = false;
-        this.shell.finish(ctx, {
-          title: this.tide > 1 ? 'ПРИЛИВ ЗАВЕРШЁН' : 'ВРЕМЯ ВЫШЛО',
-          score: this.score,
-          note: `Приливов: ${this.tide - 1}`,
-          win: this.tide >= 2,
-        });
-        return;
+  private finishRound(ctx: SceneContext) {
+    this.ended = true;
+    this.sendHoverOff();
+    for (const lure of this.lures) this.clearLure(lure);
+    const n = this.nurseries[this.local];
+    this.shell.finish(ctx, {
+      title: this.tide > 1 ? 'Прилив завершён' : 'Время вышло',
+      score: n.score,
+      note: `Приливов: ${this.tide - 1}`,
+      win: this.paired ? n.score > this.nurseries[1 - this.local].score : this.tide >= 2,
+    });
+  }
+
+  private clearLure(lure: Lure) {
+    lure.active = false;
+    lure.glow = lure.vx = lure.vy = lure.speed = lure.jerk = 0;
+  }
+
+  private aimLure(lure: Lure, x: number, y: number, dt: number) {
+    if (this.local === 0) {
+      if (lure.active) {
+        const vx = (x - lure.x) / dt;
+        const vy = (y - lure.y) / dt;
+        const speed = Math.hypot(vx, vy);
+        const turn = speed > 150 ? Math.hypot(vx - lure.vx, vy - lure.vy) * 0.55 : 0;
+        lure.jerk = Math.max(damp(lure.jerk, 0, 0.08, dt), clamp((speed + turn - 275) / 350, 0, 1));
+        lure.vx = damp(lure.vx, clamp(vx, -510, 510), 0.06, dt);
+        lure.vy = damp(lure.vy, clamp(vy, -510, 510), 0.06, dt);
       }
+      lure.speed = Math.hypot(lure.vx, lure.vy);
+      lure.leadX = x + lure.vx * 0.055;
+      lure.leadY = y + lure.vy * 0.055;
     }
+    lure.active = true;
+    lure.x = x;
+    lure.y = y;
+    lure.glow = damp(lure.glow, 1, 0.055, dt);
+  }
 
-    // 3. Update ambient motes.
-    for (let i = 0; i < this.motes.length; i++) {
-      const m = this.motes[i];
+  private lureRadius(lure: Lure) {
+    return clamp(Math.min(this.w, this.h) * 0.33, 76, 147) * (lure.perks & Perk.Beam ? 1.28 : 1);
+  }
+
+  private aggroRadius() {
+    return Math.min(162, 121 + this.tide * 7);
+  }
+
+  private calmFactor(claim: Claim) {
+    // A personal perk protects its owner's school; unclaimed fish share only common perks.
+    const perks = claim !== -1 ? this.lures[claim].perks
+      : this.paired ? this.lures[0].perks & this.lures[1].perks : this.lures[0].perks;
+    return perks & Perk.Calm ? 0.5 : 1;
+  }
+
+  private streamAt(y: number) {
+    return this.currentVx === 0 ? 0
+      : this.currentVx * Math.sin((y - this.waterY) / (this.floorY - this.waterY) * TAU + this.currentPhase);
+  }
+
+  private animate(dt: number) {
+    this.t += dt;
+    this.tideBanner = Math.max(0, this.tideBanner - dt);
+    this.surgeT = Math.max(0, this.surgeT - dt);
+    for (const n of this.nurseries) {
+      n.bloom = damp(n.bloom, 0, 0.18, dt);
+      n.pulse += dt * 2.8;
+    }
+    for (const m of this.motes) {
       m.phase += dt * 1.4;
-      m.x += (this.currentVx * 0.7 + Math.sin(m.phase) * m.speed * 0.35) * dt;
-      m.y += (this.currentVy * 0.7 - m.speed * 0.25) * dt;
+      m.x += (this.streamAt(m.y) * 0.72 + Math.sin(m.phase) * m.speed * 0.35) * dt;
+      m.y += (this.currentVy * 0.65 - m.speed * 0.25) * dt;
       if (m.x < -8) m.x = this.w + 8;
       if (m.x > this.w + 8) m.x = -8;
       if (m.y < this.waterY + 6) m.y = this.floorY - 10;
       if (m.y > this.floorY - 6) m.y = this.waterY + 10;
     }
-
-    // 4. Update ripples.
-    for (let i = 0; i < this.ripples.length; i++) {
-      const rp = this.ripples[i];
+    for (const rp of this.ripples) {
       if (!rp.active) continue;
       rp.life -= dt;
-      if (rp.life <= 0) {
-        rp.active = false;
-        continue;
+      if (rp.life <= 0) rp.active = false;
+      else rp.r = lerp(4, rp.maxR, 1 - rp.life / rp.maxLife);
+    }
+  }
+
+  private simulate(ctx: SceneContext, dt: number) {
+    if (this.tide >= 2) {
+      this.currentVy = Math.sin(this.t * 0.9 + this.tide) * 9;
+      this.currentPhase = (this.t * 0.48 + this.tide * 1.7) % TAU;
+    }
+    this.animate(dt);
+    for (const n of this.nurseries) {
+      n.streakT = Math.max(0, n.streakT - dt);
+      if (n.streakT === 0) n.streak = 0;
+    }
+    if (this.paired) this.updateSurge(dt);
+    this.updateHazards(ctx, dt);
+    const winner = this.stepSchool(ctx, dt);
+    if (winner !== -1) this.advanceTide(ctx, winner);
+    else if (this.fish.length < 12) this.populateSchool(16 + this.tide * 2);
+  }
+
+  private updateSurge(dt: number) {
+    const [a, b] = this.lures;
+    const ar = this.lureRadius(a), br = this.lureRadius(b);
+    const overlap = a.active && b.active && Math.hypot(a.x - b.x, a.y - b.y) < ar + br;
+    this.surgeCooldown = Math.max(0, this.surgeCooldown - dt);
+    if (!overlap) {
+      this.beamsOverlapped = false;
+    } else if (!this.beamsOverlapped && this.surgeCooldown === 0) {
+      const center = ar / (ar + br);
+      this.surgeX = lerp(a.x, b.x, center);
+      this.surgeY = lerp(a.y, b.y, center);
+      this.surgeT = SURGE_TIME;
+      this.surgeCooldown = 2.2;
+      this.beamsOverlapped = true;
+    }
+  }
+
+  private updateHazards(ctx: SceneContext, dt: number) {
+    const range = this.aggroRadius();
+    for (const p of this.barracudas) {
+      p.px = p.x;
+      p.py = p.y;
+      p.cooldown = Math.max(0, p.cooldown - dt);
+      p.patrol += dt * 0.31;
+      const depth = this.floorY - this.waterY;
+      let dx = this.w * (0.5 + Math.cos(p.patrol) * 0.33) - p.x;
+      let dy = this.waterY + depth * (0.5 + Math.sin(p.patrol) * 0.30) - p.y;
+      p.mood = Mood.Patrol;
+      const surgeX = p.x - this.surgeX, surgeY = p.y - this.surgeY;
+      const surgeDist = Math.hypot(surgeX, surgeY);
+      if (this.surgeT > 0 && surgeDist < SURGE_RADIUS) {
+        dx = surgeDist > 0.01 ? surgeX : -Math.cos(p.angle);
+        dy = surgeDist > 0.01 ? surgeY : -Math.sin(p.angle);
+        p.mood = Mood.Retreat;
+        p.cooldown = Math.max(p.cooldown, 0.4);
+        const kick = dt * 194 / Math.hypot(dx, dy);
+        p.x += dx * kick;
+        p.y += dy * kick;
+      } else {
+        const hx = Math.cos(p.angle), hy = Math.sin(p.angle);
+        let best = range;
+        for (const f of this.fish) {
+          if (f.sheltered > 0 || f.lit > 0.25) continue;
+          const x = f.x - p.x, y = f.y - p.y;
+          const d = Math.hypot(x, y);
+          if (d < best && d < range * this.calmFactor(f.claim) && x * hx + y * hy > d * CONE_DOT) {
+            dx = x;
+            dy = y;
+            best = d;
+            p.mood = Mood.Hunt;
+          }
+        }
+        if (p.cooldown === 0) {
+          for (let i = 0; i < this.lures.length; i++) {
+            const lure = this.lures[i];
+            if (!lure.active || (lure.speed < 145 && lure.jerk < 0.38)) continue;
+            const x = lure.x - p.x, y = lure.y - p.y;
+            const d = Math.hypot(x, y);
+            const player: Player = i === 0 ? 0 : 1;
+            if (d >= range * this.calmFactor(player) || x * hx + y * hy < d * CONE_DOT) continue;
+            dx = x;
+            dy = y;
+            this.scatter(ctx, p, player);
+            p.mood = Mood.Hunt;
+            p.cooldown = 1.30;
+            break;
+          }
+        }
       }
-      const prog = 1 - rp.life / rp.maxLife;
-      rp.r = lerp(4, rp.maxR, prog);
+      p.angle += angleDiff(p.angle, Math.atan2(dy, dx)) * Math.min(1, dt * 4.8);
+      if (p.mood !== Mood.Retreat) {
+        const speed = p.mood === Mood.Hunt ? Math.min(133, 92 + this.tide * 6) : 48 + Math.min(22, this.tide * 4);
+        p.x += Math.cos(p.angle) * speed * dt;
+        p.y += Math.sin(p.angle) * speed * dt;
+      }
+      p.x = clamp(p.x, 22, this.w - 22);
+      p.y = clamp(p.y, this.waterY + 23, this.floorY - 23);
     }
 
-    // 5. Update fish school: boids + light-bending + nursery collection.
-    const lureR = clamp(Math.min(this.w, this.h) * 0.34, 98, 155);
-    const pickupR = this.nursery.r + 10;
-    const minSpeed = 32;
-    const maxSpeed = 165;
-    const waterTop = this.waterY + 14;
-    const waterBot = this.floorY - 14;
+    for (const j of this.jellies) {
+      j.px = j.x;
+      j.py = j.y;
+      j.x = clamp(j.x + (Math.sin(j.phase + this.t * 1.25) * 16 + this.streamAt(j.y) * 0.49) * dt, j.r, this.w - j.r);
+      j.y += (Math.cos(j.phase + this.t) * 8 - 14 - this.currentVy * 0.35) * dt;
+      if (j.y < this.waterY + j.r * 0.45) {
+        j.x = j.px = lerp(j.r + 12, this.w - j.r - 12, this.rng());
+        j.y = j.py = this.floorY - j.r * 0.5;
+      }
+    }
+  }
 
-    // Lead point slightly ahead of moving lure so fish curve & flow with the pen.
-    const lureSpeed = Math.hypot(this.lureVx, this.lureVy);
-    const leadScale = clamp(lureSpeed / 420, 0, 1) * 26;
-    const leadX = lureSpeed > 15 ? this.lureX + (this.lureVx / lureSpeed) * leadScale : this.lureX;
-    const leadY = lureSpeed > 15 ? this.lureY + (this.lureVy / lureSpeed) * leadScale : this.lureY;
+  private scatter(ctx: SceneContext, p: Barracuda, player: Player) {
+    const lure = this.lures[player];
+    const baseRange = this.aggroRadius();
+    const calm = this.calmFactor(player);
+    const range = baseRange * calm;
+    const radius = this.lureRadius(lure);
+    this.nurseries[player].streak = this.nurseries[player].streakT = 0;
+    for (const f of this.fish) {
+      if (f.sheltered > 0) continue;
+      const dx = f.x - p.x, dy = f.y - p.y;
+      const d = Math.hypot(dx, dy);
+      const inReef = d < Math.min(range, baseRange * this.calmFactor(f.claim));
+      const inDraggedSchool = f.claim === player && d < range + radius * 0.4 * calm &&
+        Math.hypot(f.x - lure.x, f.y - lure.y) < radius;
+      if (!inReef && !inDraggedSchool) continue;
+      f.lit *= 0.16;
+      f.spook = 0.76;
+      const push = 103 / Math.max(3, d);
+      f.vx += dx * push;
+      f.vy += dy * push;
+      if (f.claim !== -1) this.nurseries[f.claim].streak = this.nurseries[f.claim].streakT = 0;
+    }
+    this.playEvent(ctx, 'spook', player, p.x, p.y, 0);
+    this.emitEvent('spook', player, p.x, p.y, 0);
+  }
 
-    let completedTide = false;
-
+  private stepSchool(ctx: SceneContext, dt: number): Claim {
+    const radiusA = this.lureRadius(this.lures[0]);
+    const radiusB = this.lureRadius(this.lures[1]);
+    const top = this.waterY + 14;
+    const bottom = this.floorY - 14;
     for (let i = this.fish.length - 1; i >= 0; i--) {
       const f = this.fish[i];
       f.px = f.x;
       f.py = f.y;
-
-      if (f.sheltered > 0) {
+      if (f.sheltered > 0 && f.claim !== -1) {
+        const n = this.nurseries[f.claim];
         f.sheltered -= dt;
-        f.x = damp(f.x, this.nursery.x, 0.08, dt);
-        f.y = damp(f.y, this.nursery.y, 0.08, dt);
-        if (f.sheltered <= 0) {
-          this.fish.splice(i, 1);
-        }
+        f.x = damp(f.x, n.x, 0.065, dt);
+        f.y = damp(f.y, n.y, 0.065, dt);
+        if (f.sheltered <= 0) this.fish.splice(i, 1);
         continue;
       }
 
-      let fx = 0;
-      let fy = 0;
-
-      // Neighbor schooling forces (separation + alignment + light cohesion).
-      let sepX = 0, sepY = 0;
-      let aliX = 0, aliY = 0, aliCount = 0;
-      for (let j = 0; j < this.fish.length; j++) {
-        if (i === j) continue;
-        const o = this.fish[j];
-        if (o.sheltered > 0) continue;
-        const dx = f.x - o.x;
-        const dy = f.y - o.y;
+      const spec = SPECIES[f.kind];
+      f.spook = Math.max(0, f.spook - dt);
+      let ax = 0, ay = 0, nearVx = 0, nearVy = 0, nearCount = 0;
+      for (const other of this.fish) {
+        if (other === f || other.sheltered > 0) continue;
+        const dx = f.x - other.x, dy = f.y - other.y;
         const d2 = dx * dx + dy * dy;
-        if (d2 < 784 && d2 > 0.01) {
-          const inv = 1 / Math.sqrt(d2);
-          sepX += dx * inv * (28 - Math.sqrt(d2));
-          sepY += dy * inv * (28 - Math.sqrt(d2));
+        if (d2 < 27 ** 2 && d2 > 0.01) {
+          const push = 3.2 * (27 / Math.sqrt(d2) - 1);
+          ax += dx * push;
+          ay += dy * push;
         }
-        if (d2 < 4225) {
-          aliX += o.vx;
-          aliY += o.vy;
-          aliCount++;
+        if (d2 < 64 ** 2) {
+          nearVx += other.vx;
+          nearVy += other.vy;
+          nearCount++;
         }
       }
-      fx += sepX * 3.2;
-      fy += sepY * 3.2;
-      if (aliCount > 0) {
-        fx += (aliX / aliCount - f.vx) * 0.65;
-        fy += (aliY / aliCount - f.vy) * 0.65;
+      if (nearCount > 0 && f.spook === 0) {
+        ax += (nearVx / nearCount - f.vx) * 0.58;
+        ay += (nearVy / nearCount - f.vy) * 0.58;
       }
 
-      // Light-bending lure attraction (only when hovering).
-      let inLight = false;
-      if (this.lureActive) {
-        const dx = leadX - f.x;
-        const dy = leadY - f.y;
-        const dist = Math.hypot(dx, dy);
-        if (dist < lureR) {
-          inLight = true;
-          const falloff = 1 - dist / lureR;
-          const pull = (180 + falloff * 240) * (0.45 + 0.55 * f.lit);
-          if (dist > 14) {
-            fx += (dx / dist) * pull;
-            fy += (dy / dist) * pull;
+      for (const j of this.jellies) {
+        const dx = f.x - j.x, dy = f.y - j.y;
+        const d = Math.hypot(dx, dy);
+        const bubble = j.r + spec.size * 0.25;
+        if (d >= bubble) continue;
+        const push = 235 + 235 * (1 - d / bubble);
+        ax += d > 0.1 ? dx / d * push : 0;
+        ay += d > 0.1 ? dy / d * push : push;
+        f.spook = Math.max(f.spook, 0.33);
+      }
+      for (const p of this.barracudas) {
+        if (p.mood === Mood.Retreat) continue;
+        const dx = f.x - p.x, dy = f.y - p.y;
+        const d = Math.hypot(dx, dy);
+        if (d >= (p.mood === Mood.Hunt ? 46 : 30) * this.calmFactor(f.claim)) continue;
+        const push = 260 / Math.max(2, d);
+        ax += dx * push;
+        ay += dy * push;
+        f.spook = Math.max(f.spook, 0.38);
+      }
+
+      let leader: Claim = -1;
+      let best = 0;
+      let pullX = 0, pullY = 0, inBeams = 0;
+      if (f.spook === 0) {
+        for (let s = 0; s < this.lures.length; s++) {
+          const lure = this.lures[s];
+          if (!lure.active) continue;
+          const dx = lure.x - f.x, dy = lure.y - f.y;
+          const dist = Math.hypot(dx, dy);
+          const radius = s === 0 ? radiusA : radiusB;
+          if (dist >= radius) continue;
+          if (f.kind === FishKind.Silverling && lure.jerk > 0.46) {
+            const kick = 124 / Math.max(4, dist);
+            f.vx -= dist > 0.1 ? dx * kick : Math.cos(f.angle) * 124;
+            f.vy -= dist > 0.1 ? dy * kick : Math.sin(f.angle) * 124;
+            f.spook = 0.5;
+            f.lit *= 0.38;
+            leader = -1;
+            break;
           }
-          // Inherit a fraction of lure sweep velocity so moving light feels responsive.
-          fx += this.lureVx * 0.28 * falloff;
-          fy += this.lureVy * 0.28 * falloff;
+          const falloff = 1 - dist / radius;
+          const boost = lure.perks & Perk.Beam ? 1.24 : 1;
+          const strength = (0.2 + falloff) * boost + (f.claim === s ? 0.11 : 0);
+          if (strength > best) {
+            best = strength;
+            leader = s === 0 ? 0 : 1;
+          }
+          const leadX = lure.leadX - f.x, leadY = lure.leadY - f.y;
+          const leadDist = Math.hypot(leadX, leadY);
+          const pull = (137 + falloff * 250) * (0.6 + f.lit * 0.4) * spec.pull * boost / Math.max(22, leadDist);
+          pullX += leadX * pull + (lure.vx * 0.26 - f.vx * 2.4) * falloff;
+          pullY += leadY * pull + (lure.vy * 0.26 - f.vy * 2.4) * falloff;
+          inBeams++;
         }
       }
-      f.lit = damp(f.lit, inLight ? 1 : 0, inLight ? 0.14 : 0.28, dt);
-
-      // Gentle wandering + tidal current.
-      f.swimPhase += dt * f.swimRate * (1 + f.lit * 0.45);
-      const wander = Math.sin(f.swimPhase * 0.35 + i) * 24;
-      fx += Math.cos(f.angle + Math.PI * 0.5) * wander + this.currentVx * 0.85;
-      fy += Math.sin(f.angle + Math.PI * 0.5) * wander + this.currentVy * 0.85;
-
-      // Soft boundary & pause-corner repulsion.
-      const edgePad = 34;
-      if (f.x < edgePad) fx += (edgePad - f.x) * 7.5;
-      if (f.x > this.w - edgePad) fx -= (f.x - (this.w - edgePad)) * 7.5;
-      if (f.y < waterTop + 14) fy += (waterTop + 14 - f.y) * 8.5;
-      if (f.y > waterBot - 14) fy -= (f.y - (waterBot - 14)) * 8.5;
-      if (f.x > this.w - 88 && f.y < 84) {
-        fx -= 180;
-        fy += 140;
+      if (leader !== -1) {
+        if (f.claim !== -1 && f.claim !== leader) f.lit *= 0.73;
+        f.claim = leader;
+        const blend = inBeams > 1 ? 0.72 : 1;
+        ax += pullX * blend;
+        ay += pullY * blend;
+        f.lit = damp(f.lit, 1, 0.14, dt);
+      } else {
+        f.lit = damp(f.lit, 0, f.spook > 0 ? 0.055 : 0.27, dt);
+        if (f.spook === 0 && f.lit < 0.09) f.claim = -1;
       }
 
-      // Before first hover, gently keep fish out of the nursery so nothing auto-scores.
-      const ndx = f.x - this.nursery.x;
-      const ndy = f.y - this.nursery.y;
-      const nDist = Math.hypot(ndx, ndy);
-      if (!this.hasHovered && nDist < pickupR + 28 && nDist > 0.1) {
-        fx += (ndx / nDist) * 220;
-        fy += (ndy / nDist) * 220;
+      f.swimPhase += dt * spec.swim * (1 + f.lit * 0.45);
+      const wander = Math.sin(f.swimPhase * 0.37 + f.id) * (f.kind === FishKind.Silverling ? 30 : 20);
+      ax -= Math.sin(f.angle) * wander;
+      ay += Math.cos(f.angle) * wander;
+      if (f.x < 33) ax += (33 - f.x) * 10;
+      if (f.x > this.w - 33) ax -= (f.x - this.w + 33) * 10;
+      if (f.y < top + 14) ay += (top + 14 - f.y) * 10;
+      if (f.y > bottom - 14) ay -= (f.y - bottom + 14) * 10;
+
+      f.vx += ax * dt;
+      f.vy += ay * dt;
+      const speed = Math.hypot(f.vx, f.vy);
+      const limit = leader !== -1 || f.spook > 0 ? spec.sprint : spec.cruise * 1.75;
+      if (speed > limit) {
+        const scale = damp(speed, limit, 0.10, dt) / speed;
+        f.vx *= scale;
+        f.vy *= scale;
+      } else if (leader === -1 && speed < spec.cruise) {
+        const angle = speed > 0.5 ? Math.atan2(f.vy, f.vx) : f.angle;
+        f.vx = Math.cos(angle) * spec.cruise;
+        f.vy = Math.sin(angle) * spec.cruise;
       }
 
-      // Integrate velocity with smooth speed bounds.
-      f.vx += fx * dt;
-      f.vy += fy * dt;
-      const spd = Math.hypot(f.vx, f.vy);
-      const targetMax = inLight ? maxSpeed : maxSpeed * 0.58;
-      if (spd > targetMax) {
-        const s = damp(spd, targetMax, 0.12, dt) / spd;
-        f.vx *= s;
-        f.vy *= s;
-      } else if (spd < minSpeed) {
-        const a = spd > 0.5 ? Math.atan2(f.vy, f.vx) : f.angle;
-        f.vx = Math.cos(a) * minSpeed;
-        f.vy = Math.sin(a) * minSpeed;
+      const calm = this.calmFactor(f.claim);
+      f.x = clamp(f.x + (f.vx + this.streamAt(f.y) * calm) * dt, 10, this.w - 10);
+      f.y = clamp(f.y + (f.vy + this.currentVy * calm) * dt, top, bottom);
+      f.angle += angleDiff(f.angle, Math.atan2(f.vy, f.vx)) * Math.min(1, dt * 10);
+      this.traceFish(f);
+
+      // A fish must still be charmed by a live lure; wandering into an empty bay scores nothing.
+      if (leader !== -1 && f.lit >= 0.36) {
+        const n = this.nurseries[leader];
+        if (Math.hypot(f.x - n.x, f.y - n.y) <= n.r) {
+          this.deliver(ctx, f, leader);
+          if (n.delivered === n.quota) return leader;
+        }
       }
+    }
+    return -1;
+  }
 
-      f.x = clamp(f.x + f.vx * dt, 10, this.w - 10);
-      f.y = clamp(f.y + f.vy * dt, waterTop, waterBot);
+  private traceFish(f: Fish) {
+    f.tHead = (f.tHead + 1) % TRAIL_LEN;
+    f.tx[f.tHead] = f.x;
+    f.ty[f.tHead] = f.y;
+  }
 
-      const moveAngle = Math.atan2(f.vy, f.vx);
-      f.angle += angleDiff(f.angle, moveAngle) * clamp(dt * 10, 0, 1);
+  private deliver(ctx: SceneContext, f: Fish, player: Player) {
+    const n = this.nurseries[player];
+    f.sheltered = SHELTER_TIME;
+    n.delivered++;
+    n.bloom = 0.85;
+    n.streak = Math.min(8, n.streak + 1);
+    n.streakT = 2.55;
+    const base = f.kind === FishKind.Koi ? 125 : f.kind === FishKind.Silverling ? 70 : 50;
+    const points = base + (f.lit >= 0.72 ? 25 : 0) + (n.streak - 1) * 10;
+    n.score += points;
+    if (f.kind === FishKind.Koi) {
+      this.timeLeft += KOI_TIME;
+      n.coins++;
+      if (player === this.local) ctx.save.coins++;
+    }
+    this.playEvent(ctx, 'delivery', player, n.x, n.y, points, f.kind);
+    this.emitEvent('delivery', player, n.x, n.y, points, f.kind);
+  }
 
-      // Update trail ring buffer.
-      f.tHead = (f.tHead + 1) % TRAIL_LEN;
-      f.tx[f.tHead] = f.x;
-      f.ty[f.tHead] = f.y;
+  private popup(ctx: SceneContext, x: number, y: number, text: string, color: string, size: number) {
+    ctx.r.popup(x / this.w * ctx.w, y / this.h * ctx.h, text, color, size);
+  }
 
-      // Check nursery shelter (only after first valid hover).
-      if (this.hasHovered && nDist <= pickupR && !completedTide) {
-        f.sheltered = 0.22;
-        this.nursery.delivered += 1;
-        this.nursery.bloom = 0.85;
-        this.streak = Math.min(8, this.streak + 1);
-        this.streakT = 2.6;
-
-        const basePts = f.golden ? 120 : 50;
-        const charmedBonus = f.lit > 0.2 ? 25 : 0;
-        const streakBonus = (this.streak - 1) * 10;
-        const pts = basePts + charmedBonus + streakBonus;
-        this.score += pts;
-        if (f.golden) ctx.save.coins += 1;
-
+  private playEvent(ctx: SceneContext, kind: 'delivery' | 'tide' | 'spook', player: Player,
+    x: number, y: number, points: number, fishKind = FishKind.Minnow) {
+    const color = TEAM[player];
+    if (kind === 'tide') {
+      this.tideBanner = 2.5;
+      this.tideWinner = player;
+      if (player === this.local) {
+        ctx.audio.win();
+        ctx.input.vibrate(26);
+      }
+      ctx.r.burst(x, y, 24, 180, color, 0.75);
+      this.spawnRipple(x, y, 92, color, 0.85);
+      this.popup(ctx, x, y - 38, `Бонус прилива +${points}`, color, 17);
+    } else if (kind === 'spook') {
+      if (player === this.local) {
+        ctx.audio.hit();
+        ctx.input.vibrate(21);
+      }
+      this.spawnRipple(x, y, this.aggroRadius() * this.calmFactor(player), REEF_RED, 0.48);
+      this.popup(ctx, x, y - 20, 'Стая вспугнута', REEF_RED, 14);
+    } else {
+      const koi = fishKind === FishKind.Koi;
+      if (player === this.local) {
         ctx.audio.pickup();
-        ctx.input.vibrate(14);
-        this.spawnRipple(this.nursery.x, this.nursery.y, this.nursery.r * 1.65, f.golden ? '#FFAE73' : '#A0F2DB', 0.55);
-        ctx.r.burst(f.x, f.y, 9, 110, f.golden ? '#FFAE73' : '#A0F2DB', 0.45);
-        ctx.r.popup(
-          this.nursery.x + (this.rng() - 0.5) * 24,
-          this.nursery.y - this.nursery.r * 0.65,
-          `+${pts}`,
-          f.golden ? '#FFAE73' : '#A0F2DB',
-          f.golden ? 17 : 14
-        );
-
-        if (this.nursery.delivered >= this.nursery.quota) {
-          completedTide = true;
-        }
+        ctx.input.vibrate(koi ? 20 : 12);
       }
+      const tint = koi ? GOLD : color;
+      this.spawnRipple(x, y, 72, tint, 0.52);
+      ctx.r.burst(x, y, 9, 105, tint, 0.42);
+      this.popup(ctx, x, y - 29, koi ? `+${points}  +2,5 с` : `+${points}`, tint, koi ? 16 : 14);
+    }
+  }
+
+  // Guest inputs and host snapshots share a sequence with immediate off edges;
+  // gameplay events are separate so late feedback cannot overwrite simulation state.
+  private sendHover(lure: Lure) {
+    const now = performance.now();
+    if (now - this.lastSentAt < 45) return;
+    this.lastSentAt = now;
+    this.sentHover = lure.active;
+    duel.sendState({ k: 'hover', seed: this.roundSeed, q: ++this.netSeq,
+      x: unit(lure.x / this.w) / NET_UNIT, y: unit(lure.y / this.h) / NET_UNIT,
+      on: lure.active, perks: lure.perks }, 45);
+  }
+
+  private sendHoverOff() {
+    if (!this.paired || !this.sentHover) return;
+    this.sentHover = false;
+    duel.sendEvent({ k: 'off', seed: this.roundSeed, q: ++this.netSeq });
+  }
+
+  private sendReef() {
+    const running = this.shell.phase === 'playing' && this.peerReady;
+    const stage = (running ? 1 : 0) | (this.hasHovered ? 2 : 0) | (this.ended ? 4 : 0);
+    const now = performance.now();
+    if (now - this.lastSentAt < (running || stage !== this.sentStage ? 50 : 250)) return;
+    this.lastSentAt = now;
+    this.sentStage = stage;
+    const lure = this.lures[0];
+    this.sentHover = lure.active;
+    duel.sendState({
+      k: 'reef', seed: this.roundSeed, q: ++this.netSeq, stage,
+      tide: this.tide, clock: Math.round(this.timeLeft * 100), winner: this.tideWinner,
+      l: [unit(lure.x / this.w), unit(lure.y / this.h), lure.active ? 1 : 0, lure.perks],
+      n: this.nurseries.map(n => [unit(n.x / this.w), unit(n.y / this.h), Math.round(n.r),
+        n.quota, n.delivered, n.score, n.coins, n.streak]),
+      f: this.fish.map(f => [f.id, unit(f.x / this.w), unit(f.y / this.h), heading(f.angle),
+        f.kind, Math.round(f.lit * 31), f.claim + 1, Math.ceil(f.sheltered * 100)]),
+      b: this.barracudas.map(p => [unit(p.x / this.w), unit(p.y / this.h), heading(p.angle), p.mood]),
+      j: this.jellies.map(j => [unit(j.x / this.w), unit(j.y / this.h), Math.round(j.r), heading(j.phase)]),
+      c: [this.currentVx, Math.round(this.currentVy * 10), heading(this.currentPhase)],
+      u: [unit(this.surgeX / this.w), unit(this.surgeY / this.h), Math.round(this.surgeT * 100)],
+    }, 50);
+  }
+
+  private emitEvent(k: 'delivery' | 'tide' | 'spook', player: Player, x: number, y: number,
+    points: number, fishKind = FishKind.Minnow) {
+    if (!this.paired) return;
+    duel.sendEvent({ k, seed: this.roundSeed, q: ++this.eventSeq, d: this.tide,
+      p: player, x: unit(x / this.w), y: unit(y / this.h), pts: points, fish: fishKind });
+  }
+
+  private onDuel = (m: Record<string, unknown>) => {
+    const ctx = this.ctxRef;
+    if (!ctx || !this.paired || !duel.connected || m.game !== this.name || m.seed !== this.roundSeed ||
+      duel.seed !== this.roundSeed || !integer(m.q, 0, Number.MAX_SAFE_INTEGER)) return;
+    const q = m.q;
+    if (m.t === 'evt' && m.k === 'off') {
+      if (q <= this.lastStateSeq) return;
+      this.lastStateSeq = q;
+      this.peerHover.on = false;
+      this.clearLure(this.lures[this.local === 0 ? 1 : 0]);
+      return;
     }
 
-    if (completedTide) {
-      this.advanceTide(ctx);
-    } else if (this.fish.length < 12) {
-      // Keep school healthy if many fish were sheltered.
-      this.populateSchool(16 + Math.min(8, this.tide));
+    if (this.local === 0) {
+      if (m.t !== 'state' || m.k !== 'hover' || q <= this.lastStateSeq || typeof m.on !== 'boolean' ||
+        typeof m.x !== 'number' || !(m.x >= 0 && m.x <= 1) ||
+        typeof m.y !== 'number' || !(m.y >= 0 && m.y <= 1) || !integer(m.perks, 0, 15)) return;
+      this.lastStateSeq = q;
+      if (!this.peerReady) {
+        this.setPerks(1, m.perks);
+        // One initial clock bonus, even when both players own it.
+        const perks = this.lures[0].perks | this.lures[1].perks;
+        this.timeLeft = START_TIME + (perks & Perk.Time ? 10 : 0);
+        this.peerReady = true;
+      }
+      this.peerHover.x = m.x;
+      this.peerHover.y = m.y;
+      this.peerHover.on = m.on;
+      this.peerHover.at = performance.now();
+    } else if (m.t === 'state' && m.k === 'reef' && q > this.lastStateSeq) {
+      this.readReef(ctx, m, q);
+    } else if (m.t === 'evt' && q > this.lastEventSeq && !this.ended) {
+      if (m.k !== 'delivery' && m.k !== 'tide' && m.k !== 'spook') return;
+      if (!integer(m.d, Math.max(1, this.tide - 1), this.tide + 1) || !integer(m.p, 0, 1) ||
+        !integer(m.x, 0, NET_UNIT) || !integer(m.y, 0, NET_UNIT) ||
+        !integer(m.pts, 0, Number.MAX_SAFE_INTEGER) || !integer(m.fish, 0, 2)) return;
+      if (m.k === 'tide' && m.d < this.tide) return;
+      this.lastEventSeq = q;
+      this.playEvent(ctx, m.k, m.p === 0 ? 0 : 1, m.x / NET_UNIT * this.w, m.y / NET_UNIT * this.h, m.pts, m.fish);
     }
+  };
+
+  private readReef(ctx: SceneContext, m: Record<string, unknown>, q: number) {
+    if (!integer(m.tide, this.tide, Number.MAX_SAFE_INTEGER) || !integer(m.clock, 0, Number.MAX_SAFE_INTEGER) ||
+      !integer(m.winner, 0, 1) || !integer(m.stage, 0, 7) || !packed(m.l, LURE_ROW) ||
+      !packedRows(m.n, 2, NURSERY_ROW) || m.n.length !== 2 || !packedRows(m.f, MAX_FISH, FISH_ROW) ||
+      !packedRows(m.b, MAX_BARRACUDAS, HUNTER_ROW) || !packedRows(m.j, MAX_JELLIES, JELLY_ROW) ||
+      !packed(m.c, CURRENT_ROW) || !packed(m.u, SURGE_ROW)) return;
+
+    this.lastStateSeq = q;
+    this.lastReefAt = performance.now();
+    const freshTide = m.tide !== this.tide;
+    if (freshTide && this.tideBanner < 0.1) this.tideBanner = 2.5;
+    this.tide = m.tide;
+    this.tideWinner = m.winner === 0 ? 0 : 1;
+    this.timeLeft = m.clock / 100;
+    this.hostRunning = !!(m.stage & 1);
+    this.hasHovered = !!(m.stage & 2);
+    this.currentVx = m.c[0];
+    this.currentVy = m.c[1] / 10;
+    this.currentPhase = m.c[2] / 255 * TAU;
+    this.surgeX = m.u[0] / NET_UNIT * this.w;
+    this.surgeY = m.u[1] / NET_UNIT * this.h;
+    this.surgeT = m.u[2] / 100;
+
+    const sx = this.w / NET_UNIT, sy = this.h / NET_UNIT;
+    const remote = this.lures[0];
+    this.setPerks(0, m.l[3]);
+    if (this.hostRunning && m.l[2] === 1) this.aimLure(remote, m.l[0] * sx, m.l[1] * sy, 0.05);
+    else this.clearLure(remote);
+
+    for (let i = 0; i < 2; i++) {
+      const n = this.nurseries[i];
+      const [x, y, r, quota, delivered, score, coins, streak] = m.n[i];
+      if (freshTide || delivered > n.delivered) n.bloom = 0.9;
+      n.x = x * sx;
+      n.y = y * sy;
+      n.r = r;
+      n.quota = quota;
+      n.delivered = delivered;
+      n.score = score;
+      n.streak = streak;
+      if (i === this.local) ctx.save.coins += Math.max(0, coins - n.coins);
+      n.coins = Math.max(n.coins, coins);
+    }
+
+    for (const [id, x, y, angle, kind, light, claim, shelter] of m.f) {
+      let f = this.mirroredFish.get(id);
+      if (!f) {
+        f = this.createFish(id, kind, x * sx, y * sy, angle / 255 * TAU);
+        this.mirroredFish.set(id, f);
+        this.fish.push(f);
+      }
+      f.seen = q;
+      f.targetX = x * sx;
+      f.targetY = y * sy;
+      f.targetAngle = angle / 255 * TAU;
+      f.lit = light / 31;
+      f.claim = claim === 0 ? -1 : claim === 1 ? 0 : 1;
+      f.sheltered = shelter / 100;
+    }
+    for (let i = this.fish.length - 1; i >= 0; i--) {
+      if (this.fish[i].seen === q) continue;
+      this.mirroredFish.delete(this.fish[i].id);
+      this.fish.splice(i, 1);
+    }
+    for (let i = 0; i < m.b.length; i++) {
+      const [x, y, a, mood] = m.b[i];
+      const angle = a / 255 * TAU;
+      const p: Barracuda = (freshTide ? undefined : this.barracudas[i]) ?? {
+        ...pose(x * sx, y * sy), angle, targetAngle: angle, patrol: 0, cooldown: 0, mood,
+      };
+      p.targetX = x * sx;
+      p.targetY = y * sy;
+      p.targetAngle = angle;
+      p.mood = mood;
+      this.barracudas[i] = p;
+    }
+    this.barracudas.length = m.b.length;
+    for (let i = 0; i < m.j.length; i++) {
+      const [x, y, r, phase] = m.j[i];
+      const before = this.jellies[i];
+      const j = !freshTide && before && Math.abs(before.targetY - y * sy) < this.h * 0.25 ? before
+        : { ...pose(x * sx, y * sy), r, phase: phase / 255 * TAU };
+      j.targetX = x * sx;
+      j.targetY = y * sy;
+      this.jellies[i] = j;
+    }
+    this.jellies.length = m.j.length;
+    if ((m.stage & 4) && !this.ended) this.finishRound(ctx);
+  }
+
+  private updateMirror(dt: number) {
+    const mix = Math.min(1, 25 * dt);
+    for (const f of this.fish) {
+      this.interpolatePose(f, mix);
+      f.angle += angleDiff(f.angle, f.targetAngle) * mix;
+      f.swimPhase += dt * SPECIES[f.kind].swim * (1 + f.lit * 0.45);
+      if (f.sheltered > 0) f.sheltered = Math.max(0.001, f.sheltered - dt);
+      this.traceFish(f);
+    }
+    for (const p of this.barracudas) {
+      this.interpolatePose(p, mix);
+      p.angle += angleDiff(p.angle, p.targetAngle) * mix;
+    }
+    for (const j of this.jellies) this.interpolatePose(j, mix);
+  }
+
+  private interpolatePose(p: Pose, mix: number) {
+    p.px = p.x;
+    p.py = p.y;
+    p.x = lerp(p.x, p.targetX, mix);
+    p.y = lerp(p.y, p.targetY, mix);
   }
 
   private ensureBackdrop(w: number, h: number): HTMLCanvasElement {
@@ -738,14 +1330,12 @@ export class Shoal implements Scene {
   render(ctx: SceneContext, alpha: number) {
     const { r } = ctx;
     const g = r.ctx;
-    const w = ctx.w;
-    const h = ctx.h;
-    if (w !== this.w || h !== this.h) {
-      this.computeLayout(w, h);
-    }
+    const w = this.w;
+    const h = this.h;
+    if (!w || !h || !ctx.w || !ctx.h) return;
 
     // 1. Static cutaway backdrop.
-    g.setTransform(r.dpr, 0, 0, r.dpr, 0, 0);
+    g.setTransform(r.dpr * ctx.w / w, 0, 0, r.dpr * ctx.h / h, 0, 0);
     g.drawImage(this.ensureBackdrop(w, h), 0, 0, w, h);
 
     // 2. Animated waterline meniscus.
@@ -762,7 +1352,7 @@ export class Shoal implements Scene {
     // 3. Swaying kelp silhouettes.
     for (let i = 0; i < this.kelp.length; i++) {
       const k = this.kelp[i];
-      const sway = Math.sin(this.t * 1.4 + k.phase) * k.sway + this.currentVx * 0.25;
+      const sway = Math.sin(this.t * 1.4 + k.phase) * k.sway + this.streamAt(this.floorY - k.h) * 0.25;
       g.strokeStyle = k.tone;
       g.lineWidth = 4;
       g.lineCap = 'round';
@@ -774,6 +1364,7 @@ export class Shoal implements Scene {
     g.lineCap = 'butt';
 
     // 4. Ambient motes & current streaks.
+    this.drawStreams(g);
     for (let i = 0; i < this.motes.length; i++) {
       const m = this.motes[i];
       g.globalAlpha = m.alpha * (0.65 + 0.35 * Math.sin(m.phase));
@@ -784,8 +1375,9 @@ export class Shoal implements Scene {
     }
     g.globalAlpha = 1;
 
-    // 5. Nursery sanctuary (target zone).
-    this.drawNursery(ctx);
+    this.drawNursery(ctx, 0);
+    if (this.paired) this.drawNursery(ctx, 1);
+    this.drawHazards(ctx, alpha);
 
     // 6. Ripples.
     for (let i = 0; i < this.ripples.length; i++) {
@@ -802,19 +1394,22 @@ export class Shoal implements Scene {
       this.drawFish(ctx, this.fish[i], alpha);
     }
 
-    // 8. Hover lure (only visible when hovering / fading out).
-    if (this.lureGlow > 0.02) {
-      this.drawLure(ctx);
+    if (this.surgeT > 0) this.drawSurge(ctx);
+    if (this.shell.phase === 'playing' && !this.ended) {
+      if (this.paired) this.drawLure(ctx, this.local === 0 ? 1 : 0);
+      // Render can run between fixed updates; a newly arrived contact/leave still hides the beam.
+      if (ctx.input.surface.phase === 'hover' && this.lures[this.local].active) {
+        this.drawLure(ctx, this.local);
+        this.drawBeacon(ctx);
+      }
     }
 
     // 9. Particles & floating popups.
-    r.camX = w / 2;
-    r.camY = h / 2;
+    r.camX = ctx.w / 2;
+    r.camY = ctx.h / 2;
     r.camZoom = 1;
     r.camRot = 0;
-    r.camera();
     r.drawParticles();
-    r.restore();
     r.drawPopups();
     // 10. Target beacon & HUD (respecting top-right pause button).
     this.drawHud(ctx);
@@ -823,41 +1418,169 @@ export class Shoal implements Scene {
     this.shell.render(ctx);
   }
 
-  private drawNursery(ctx: SceneContext) {
+  private drawNursery(ctx: SceneContext, player: Player) {
+    const n = this.nurseries[player];
+    if (n.r === 0) return;
     const { r } = ctx;
     const g = r.ctx;
-    const n = this.nursery;
-    const frac = clamp(n.delivered / n.quota, 0, 1);
-    const pulse = 1 + Math.sin(n.pulse) * 0.045 + n.bloom * 0.14;
-    const rad = n.r * pulse;
+    const color = TEAM[player];
+    const frac = n.delivered / n.quota;
+    const pulse = Math.sin(n.pulse) * 1.5 + n.bloom * 3;
 
-    r.glow(n.x, n.y, rad * 1.9, '#FFAE73', 0.22 + n.bloom * 0.25);
-
-    // Subtle interior fill.
-    g.globalAlpha = 0.14 + n.bloom * 0.12;
-    r.circle(n.x, n.y, rad, '#FFAE73');
+    r.glow(n.x, n.y, n.r * 1.85, color, 0.23 + n.bloom * 0.22);
+    g.globalAlpha = 0.09 + n.bloom * 0.09;
+    r.circle(n.x, n.y, n.r, color);
+    g.globalAlpha = 0.4;
+    r.ring(n.x, n.y, n.r + 6 + pulse, color, 1);
+    g.globalAlpha = 0.72;
+    r.ring(n.x, n.y, n.r, color, 1.5);
     g.globalAlpha = 1;
-
-    // Outer optical contour ring.
-    g.globalAlpha = 0.45;
-    r.ring(n.x, n.y, rad + 6, '#A0F2DB', 1);
-    g.globalAlpha = 0.85;
-    r.ring(n.x, n.y, rad, '#FFAE73', 2);
-    g.globalAlpha = 1;
-
-    // Quota progress arc.
     if (frac > 0) {
-      g.strokeStyle = '#A0F2DB';
-      g.lineWidth = 3.5;
+      g.strokeStyle = color;
+      g.lineWidth = 4;
       g.lineCap = 'round';
       g.beginPath();
-      g.arc(n.x, n.y, rad, -Math.PI / 2, -Math.PI / 2 + TAU * frac);
+      g.arc(n.x, n.y, n.r, -Math.PI / 2, -Math.PI / 2 + TAU * frac);
       g.stroke();
       g.lineCap = 'butt';
     }
+    if (this.paired) r.label(`P${player + 1}`, n.x, n.y - 11, 11, color, 'center', 800);
+    r.label(`${n.delivered}/${n.quota}`, n.x, n.y + (this.paired ? 7 : 0), 16, PAPER, 'center', 800);
+  }
 
-    // Clear quota badge inside nursery.
-    r.label(`${n.delivered}/${n.quota}`, n.x, n.y, 15, '#EBF2EA', 'center', 800);
+  private drawStreams(g: CanvasRenderingContext2D) {
+    if (!this.currentVx) return;
+    g.strokeStyle = SILVER;
+    g.lineWidth = 1;
+    for (let lane = 0; lane < 6; lane++) {
+      const y = lerp(this.waterY + 18, this.floorY - 18, (lane + 0.5) / 6);
+      const speed = this.streamAt(y);
+      if (Math.abs(speed) < 8) continue;
+      const sign = Math.sign(speed);
+      const offset = ((this.t * 30 * sign + 25 * lane) % 115 + 115) % 115;
+      const run = 12 + Math.abs(speed) * 0.38;
+      g.globalAlpha = 0.065 + Math.abs(speed) / 510;
+      g.beginPath();
+      for (let x = offset - 115; x < this.w + 115; x += 115) {
+        g.moveTo(x - run * sign, y + 1);
+        g.quadraticCurveTo(x - run * sign * 0.5, y - 4, x, y);
+        g.moveTo(x - 6 * sign, y - 4);
+        g.lineTo(x, y);
+        g.lineTo(x - 6 * sign, y + 4);
+      }
+      g.stroke();
+    }
+    g.globalAlpha = 1;
+  }
+
+  private drawHazards(ctx: SceneContext, alpha: number) {
+    const { r } = ctx;
+    const g = r.ctx;
+    const radius = this.aggroRadius() * this.calmFactor(this.local);
+    for (const p of this.barracudas) {
+      const x = lerp(p.px, p.x, alpha), y = lerp(p.py, p.y, alpha);
+      if (p.mood !== Mood.Retreat) {
+        g.beginPath();
+        g.moveTo(x, y);
+        g.arc(x, y, radius, p.angle - CONE_HALF, p.angle + CONE_HALF);
+        g.closePath();
+        g.fillStyle = g.strokeStyle = REEF_RED;
+        g.globalAlpha = p.mood === Mood.Hunt ? 0.11 : 0.052;
+        g.fill();
+        g.globalAlpha = p.mood === Mood.Hunt ? 0.52 : 0.30;
+        g.lineWidth = 1;
+        g.stroke();
+        g.globalAlpha = 1;
+      }
+      g.save();
+      g.translate(x, y);
+      g.rotate(p.angle);
+      const wag = Math.sin(this.t * 8 + p.x * 0.025) * 4;
+      g.fillStyle = p.mood === Mood.Hunt ? '#AD706D' : '#5F848D';
+      g.strokeStyle = '#AEC2BE';
+      g.lineWidth = 0.9;
+      g.beginPath();
+      g.moveTo(28, 1);
+      g.quadraticCurveTo(10, -9, -5, -6);
+      g.lineTo(-11, -13);
+      g.lineTo(-14, -5);
+      g.lineTo(-24, -1);
+      g.lineTo(-37, -9 + wag);
+      g.lineTo(-32, wag);
+      g.lineTo(-37, 9 + wag);
+      g.lineTo(-23, 2);
+      g.quadraticCurveTo(10, 12, 28, 1);
+      g.closePath();
+      g.fill();
+      g.stroke();
+      g.strokeStyle = '#273947';
+      g.beginPath();
+      g.moveTo(17, 3.5);
+      g.lineTo(26, 1.5);
+      g.stroke();
+      r.circle(15, -2, 2, p.mood === Mood.Retreat ? SILVER : REEF_RED);
+      g.restore();
+    }
+
+    for (const j of this.jellies) {
+      const x = lerp(j.px, j.x, alpha), y = lerp(j.py, j.y, alpha);
+      const pulse = Math.sin(this.t * 4 + j.phase);
+      const width = j.r * (0.53 + pulse * 0.042);
+      r.glow(x, y, j.r * 1.26, JELLY_LIGHT, 0.20 + pulse * 0.035);
+      g.globalAlpha = 0.44;
+      r.ring(x, y, j.r, JELLY_LIGHT, 1);
+      g.globalAlpha = 0.78;
+      g.fillStyle = g.strokeStyle = JELLY_LIGHT;
+      g.beginPath();
+      g.moveTo(x - width, y);
+      g.bezierCurveTo(x - width, y - j.r * 0.62, x + width, y - j.r * 0.62, x + width, y);
+      g.quadraticCurveTo(x, y + j.r * 0.16, x - width, y);
+      g.fill();
+      g.lineWidth = 1;
+      g.beginPath();
+      for (let s = -1; s <= 1; s++) {
+        const strand = x + s * width * 0.57;
+        g.moveTo(strand, y);
+        g.bezierCurveTo(strand - 5 * pulse, y + j.r * 0.22, strand + 6 * pulse, y + j.r * 0.4, strand, y + j.r * 0.67);
+      }
+      g.stroke();
+      g.globalAlpha = 1;
+    }
+  }
+
+  private drawSurge(ctx: SceneContext) {
+    const { r } = ctx;
+    const a = this.surgeT / SURGE_TIME;
+    const radius = lerp(26, SURGE_RADIUS, 1 - a);
+    r.glow(this.surgeX, this.surgeY, radius, SURGE_LIGHT, a * 0.3);
+    r.ctx.globalAlpha = a * 0.77;
+    r.ring(this.surgeX, this.surgeY, radius, SURGE_LIGHT, 2.5);
+    r.ring(this.surgeX, this.surgeY, radius * 0.8, SEA_GLASS, 1);
+    r.label('Резонанс', this.surgeX, this.surgeY - 24, 15, SURGE_LIGHT, 'center', 800);
+    r.ctx.globalAlpha = 1;
+  }
+
+  private drawBeacon(ctx: SceneContext) {
+    const g = ctx.r.ctx;
+    const n = this.nurseries[this.local];
+    const lure = this.lures[this.local];
+    const dx = n.x - lure.x, dy = n.y - lure.y;
+    const d = Math.hypot(dx, dy);
+    if (d <= n.r * 2.2) return;
+    g.save();
+    g.translate(clamp(lure.x + dx / d * 34, 16, this.w - 16),
+      clamp(lure.y + dy / d * 34, this.waterY + 16, this.floorY - 10));
+    g.rotate(Math.atan2(dy, dx));
+    g.fillStyle = TEAM[this.local];
+    g.globalAlpha = 0.78;
+    g.beginPath();
+    g.moveTo(7, 0);
+    g.lineTo(-4, -4);
+    g.lineTo(-1, 0);
+    g.lineTo(-4, 4);
+    g.closePath();
+    g.fill();
+    g.restore();
   }
 
   private drawFish(ctx: SceneContext, f: Fish, alpha: number) {
@@ -865,12 +1588,15 @@ export class Shoal implements Scene {
     const g = r.ctx;
     const fx = lerp(f.px, f.x, alpha);
     const fy = lerp(f.py, f.y, alpha);
-    const shrink = f.sheltered > 0 ? clamp(f.sheltered / 0.22, 0, 1) : 1;
-    const s = f.size * shrink;
+    const shrink = f.sheltered > 0 ? f.sheltered / SHELTER_TIME : 1;
+    const s = SPECIES[f.kind].size * shrink;
     if (s <= 0.8) return;
 
-    const bodyColor = f.golden ? '#FFAE73' : f.lit > 0.2 ? '#A0F2DB' : '#6ED4C2';
-    const finColor = f.golden ? '#FFD7A8' : '#EBF2EA';
+    const koi = f.kind === FishKind.Koi;
+    const silver = f.kind === FishKind.Silverling;
+    const bodyColor = koi ? GOLD : silver ? SILVER : f.lit > 0.2 ? SEA_GLASS : '#66AFA9';
+    const finColor = koi ? APRICOT : silver ? '#D9EFFF' : PAPER;
+    const lightColor = koi || f.claim === -1 ? bodyColor : TEAM[f.claim];
 
     // Ribbon wake trail from pre-allocated ring buffer.
     g.strokeStyle = bodyColor;
@@ -889,8 +1615,8 @@ export class Shoal implements Scene {
     g.lineCap = 'butt';
     g.globalAlpha = 1;
 
-    if (f.lit > 0.15 || f.golden) {
-      r.glow(fx, fy, s * (1.8 + f.lit * 1.1), bodyColor, (0.22 + f.lit * 0.28) * shrink);
+    if (f.lit > 0.11 || koi) {
+      r.glow(fx, fy, s * (1.7 + f.lit * 1.2), lightColor, (0.08 + f.lit * 0.46) * shrink);
     }
 
     // Articulated fish body, tail, and pectoral fins.
@@ -905,9 +1631,11 @@ export class Shoal implements Scene {
     g.globalAlpha = 0.72 * shrink;
     g.beginPath();
     g.moveTo(-s * 0.55, 0);
-    g.lineTo(-s * 1.35, -s * 0.45 + wag * s * 0.6);
+    const tail = silver ? 1.62 : 1.35;
+    const spread = koi ? 0.58 : 0.45;
+    g.lineTo(-s * tail, -s * spread + wag * s * 0.6);
     g.lineTo(-s * 1.1, wag * s * 0.3);
-    g.lineTo(-s * 1.35, s * 0.45 + wag * s * 0.6);
+    g.lineTo(-s * tail, s * spread + wag * s * 0.6);
     g.closePath();
     g.fill();
 
@@ -931,11 +1659,24 @@ export class Shoal implements Scene {
     g.globalAlpha = shrink;
     g.fillStyle = bodyColor;
     g.beginPath();
-    g.moveTo(s * 0.95, 0);
-    g.quadraticCurveTo(s * 0.2, -s * 0.5, -s * 0.75, 0);
-    g.quadraticCurveTo(s * 0.2, s * 0.5, s * 0.95, 0);
+    const nose = s * (silver ? 1.18 : 0.95);
+    const flank = s * (koi ? 0.77 : silver ? 0.43 : 0.6);
+    g.moveTo(nose, 0);
+    g.quadraticCurveTo(s * 0.20, -flank, -s * 0.78, 0);
+    g.quadraticCurveTo(s * 0.20, flank, nose, 0);
     g.closePath();
     g.fill();
+    if (koi) {
+      r.circle(-s * 0.14, 0, s * 0.26, '#CE7755');
+      r.circle(s * 0.24, s * 0.18, s * 0.12, '#CE7755');
+    } else if (silver) {
+      g.strokeStyle = '#567AA6';
+      g.lineWidth = 1;
+      g.beginPath();
+      g.moveTo(-s * 0.62, 0);
+      g.lineTo(s * 0.76, 0);
+      g.stroke();
+    }
 
     // Luminous eye.
     g.fillStyle = '#EBF2EA';
@@ -947,94 +1688,67 @@ export class Shoal implements Scene {
     g.globalAlpha = 1;
   }
 
-  private drawLure(ctx: SceneContext) {
+  private drawLure(ctx: SceneContext, player: Player) {
+    const lure = this.lures[player];
+    if (!lure.active) return;
     const { r } = ctx;
     const g = r.ctx;
-    const lureR = clamp(Math.min(this.w, this.h) * 0.34, 98, 155);
-    // Distance is strictly cosmetic (closer pen -> tighter, brighter core).
-    const prox = 1 - this.lureDist * 0.45;
-    const a = this.lureGlow;
-
-    r.glow(this.lureX, this.lureY, lureR * 0.72, '#A0F2DB', 0.28 * a * prox);
-    r.glow(this.lureX, this.lureY, 26, '#EBF2EA', 0.42 * a);
-
-    // Fine optical print-table contour rings.
-    g.globalAlpha = 0.22 * a;
-    r.ring(this.lureX, this.lureY, lureR, '#A0F2DB', 1);
-    g.globalAlpha = 0.4 * a;
-    r.ring(this.lureX, this.lureY, 22 + Math.sin(this.t * 4) * 2, '#A0F2DB', 1.4);
-    g.globalAlpha = 0.9 * a;
-    r.circle(this.lureX, this.lureY, 5.5 + prox * 2, '#EBF2EA');
+    const radius = this.lureRadius(lure);
+    const prox = 1 - lure.distance * 0.45;
+    const a = lure.glow;
+    r.glow(lure.x, lure.y, radius * 0.73, lure.color, 0.30 * a * prox);
+    r.glow(lure.x, lure.y, 25, lure.color, 0.52 * a);
+    g.globalAlpha = 0.28 * a;
+    r.ring(lure.x, lure.y, radius, lure.color, 1);
+    g.globalAlpha = 0.62 * a;
+    r.ring(lure.x, lure.y, 19 + Math.sin(this.t * 4) * 2, lure.color, 1.4);
+    g.globalAlpha = a;
+    r.circle(lure.x, lure.y, 4.5 + prox * 2, lure.color);
+    r.circle(lure.x, lure.y, 2.1, PAPER);
+    if (this.paired) r.label(`P${player + 1}`, lure.x, lure.y + 26, 11, TEAM[player], 'center', 800);
     g.globalAlpha = 1;
   }
 
   private drawHud(ctx: SceneContext) {
-    const { r } = ctx;
+    const { r, w, h } = ctx;
     const g = r.ctx;
-    const w = this.w;
+    const n = this.nurseries[this.local];
+    const color = TEAM[this.local];
+    const lowHud = this.paired && w < 480;
+    const hudW = Math.max(130, Math.min(this.paired ? 220 : 310, w - (this.paired && !lowHud ? 250 : 84)));
+    const hudY = lowHud ? h - 44 : 10;
 
     r.ui();
+    r.panel(12, hudY, hudW, 34, 12, 0.66);
+    r.text(`Прилив ${this.tide}`, 22, hudY + 17, 12, color, 'left', 800);
+    r.text(String(n.score), 12 + hudW * 0.56, hudY + 17, 15, PAPER, 'center', 800);
+    r.text(`${Math.ceil(this.timeLeft)} с`, hudW, hudY + 17, 13.5, this.timeLeft <= 10 ? REEF_RED : PAPER, 'right', 800);
 
-    // Top-left compact HUD pill, safely clear of top-right pause button (w - 72..w).
-    const maxHudW = Math.max(170, w - 92);
-    const hudW = Math.min(310, maxHudW);
-    const hudH = 34;
-    r.panel(12, 10, hudW, hudH, 12, 0.62);
-
-    const timeColor = this.timeLeft <= 10 ? '#FFAE73' : '#EBF2EA';
-    const timeStr = `${Math.ceil(this.timeLeft)}с`;
-    const scoreStr = `${Math.floor(this.score)}`;
-    const tideStr = `ПРИЛИВ ${this.tide}`;
-
-    r.text(tideStr, 22, 27, 11.5, '#A0F2DB', 'left', 800);
-    r.text(scoreStr, 12 + hudW * 0.52, 27, 15, '#EBF2EA', 'center', 800);
-    r.text(timeStr, 12 + hudW - 12, 27, 13.5, timeColor, 'right', 800);
-
-    // Target beacon HUD: directional indicator when lure is far from nursery.
     if (this.shell.phase === 'playing') {
-      const refX = this.lureActive ? this.lureX : w * 0.5;
-      const refY = this.lureActive ? this.lureY : (this.waterY + this.floorY) * 0.5;
-      const dx = this.nursery.x - refX;
-      const dy = this.nursery.y - refY;
-      const dist = Math.hypot(dx, dy);
-      if (dist > this.nursery.r * 2.2) {
-        const ang = Math.atan2(dy, dx);
-        const bx = clamp(refX + Math.cos(ang) * 44, 24, w - 76);
-        const by = clamp(refY + Math.sin(ang) * 44, this.waterY + 18, this.floorY - 18);
-        g.save();
-        g.translate(bx, by);
-        g.rotate(ang);
-        g.globalAlpha = 0.72;
-        g.fillStyle = '#FFAE73';
-        g.beginPath();
-        g.moveTo(8, 0);
-        g.lineTo(-4, -5);
-        g.lineTo(-2, 0);
-        g.lineTo(-4, 5);
-        g.closePath();
-        g.fill();
-        g.restore();
+      const y = Math.max(60, this.waterY / this.h * h + 14);
+      const waiting = this.paired && (this.local === 0 ? !this.peerReady : !this.hostRunning);
+      if (waiting || !this.hasHovered) {
+        const pw = Math.min(w - 24, 380);
+        r.panel((w - pw) / 2, y, pw, 51, 11, 0.8);
+        const title = waiting ? (this.local === 0 ? 'Ждём второго игрока' : 'Ждём ведущего') : 'Держите перо над стеклом';
+        const hint = waiting ? 'Поле и таймер общие' : 'Ведите плавно, обходите медуз и барракуду';
+        r.text(title, w / 2, y + 16, 13, color, 'center', 800);
+        r.text(hint, w / 2, y + 34, w < 310 ? 10 : 11.5, PAPER, 'center');
+      } else if (this.tideBanner > 0) {
+        const winnerColor = TEAM[this.tideWinner];
+        g.globalAlpha = Math.min(1, this.tideBanner * 1.8);
+        r.label(`Прилив ${this.tide}`, w / 2, y + 8, 20, winnerColor, 'center', 800);
+        const hint = this.paired ? `P${this.tideWinner + 1} забрал бонус прилива` : 'Течение меняет направление';
+        r.label(hint, w / 2, y + 30, 12, PAPER, 'center', 700);
+        g.globalAlpha = 1;
       }
+      if (n.streak > 1) r.label(`Серия ×${n.streak}`, 22, lowHud ? hudY - 13 : hudY + 46, 11, color, 'left', 800);
     }
-
-    // Guidance banner before first valid hover input.
-    if (this.shell.phase === 'playing' && !this.hasHovered) {
-      const pw = Math.min(w - 28, 340);
-      const px = (w - pw) * 0.5;
-      const py = this.waterY + 12;
-      r.panel(px, py, pw, 54, 14, 0.8);
-      r.text('Держите перо над экраном, не касаясь стекла', w * 0.5, py + 19, 12.5, '#A0F2DB', 'center', 700);
-      r.text('Ведите свет, чтобы направить рыб в заводь', w * 0.5, py + 37, 11.5, '#EBF2EA', 'center', 500);
-    } else if (this.tideBanner > 0 && this.shell.phase === 'playing') {
-      const a = clamp(this.tideBanner, 0, 1);
-      g.globalAlpha = a;
-      r.label(`ПРИЛИВ ${this.tide}`, w * 0.5, this.waterY + 26, 20, '#FFAE73', 'center', 800);
-      if (this.tide >= 2) {
-        r.text('Течение усилилось', w * 0.5, this.waterY + 46, 12, '#A0F2DB', 'center', 600);
-      }
-      g.globalAlpha = 1;
+    if (w >= 370 && h >= 260 && !lowHud) {
+      r.text('Фонарики', w * 0.17, h - 15, 11, SEA_GLASS, 'center', 700);
+      r.text('Серебрянки', w * 0.39, h - 15, 11, SILVER, 'center', 700);
+      r.text('Жемчужный карп +2,5 с', w * 0.71, h - 15, 11, GOLD, 'center', 700);
     }
-
     r.restore();
   }
 }

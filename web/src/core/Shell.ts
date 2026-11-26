@@ -47,7 +47,11 @@ export class Shell {
   private reviveBox: Box = { x: 0, y: 0, w: 0, h: 0 };
   /** Возродиться можно один раз за раунд. */
   private revived = false;
-  private waitingAd = false;
+  private adRequest: ((rewarded: boolean) => void) | null = null;
+  private get waitingAd() { return this.adRequest !== null; }
+  private adOverdue = false;
+  private adNote = 0;
+  private pairedMatch: symbol | null = null;
   /** Пауза поставлена потому, что перо перестало отвечать (только режим air). */
   private penQuiet = false;
   private rightBox: Box = { x: 0, y: 0, w: 0, h: 0 };
@@ -74,6 +78,11 @@ export class Shell {
 
   /** Вызывается из enter() сцены. */
   begin(ctx: SceneContext, seconds = 3) {
+    // Игры могут вызвать begin после потери связи; сохраняем маркер до ухода в меню.
+    if (!this.pairedMatch && duel.connected && duel.activeGame === this.sceneName) {
+      this.pairedMatch = duel.activeMatch;
+      if (duel.wantStart === this.sceneName) duel.wantStart = '';
+    }
     this.mode = modeOf(this.sceneName);
     this.phase = 'countdown';
     this.countdown = seconds;
@@ -83,7 +92,9 @@ export class Shell {
     this.over = null;
     this.newRecord = false;
     this.revived = false;
-    this.waitingAd = false;
+    this.adRequest = null;
+    this.adOverdue = false;
+    this.adNote = 0;
     this.penQuiet = false;
     this.coinsAtStart = ctx.save.coins;
     ctx.r.frozen = false;
@@ -153,6 +164,20 @@ export class Shell {
 
   /** true — можно считать физику. */
   update(ctx: SceneContext, dt: number): boolean {
+    if (this.pairedMatch && (!duel.connected || this.pairedMatch !== duel.activeMatch)) {
+      this.leaveScene(ctx);
+      return false;
+    }
+    if (!this.pairedMatch && duel.connected && duel.wantStart) {
+      this.leaveScene(ctx);
+      return false;
+    }
+    if (duel.connected && duel.wantRestart === this.sceneName) {
+      duel.wantRestart = '';
+      this.adRequest = null;
+      this.onRestart();
+      return false;
+    }
     this.t += dt;
     ctx.r.frozen = this.phase === 'paused';
     // На паузе и экране итога музыка уходит на задний план.
@@ -176,7 +201,10 @@ export class Shell {
       }
       return false;
     }
-    if (this.phase === 'over') this.overT += dt;
+    if (this.phase === 'over') {
+      this.overT += dt;
+      this.adNote = Math.max(0, this.adNote - dt);
+    }
     if (this.phase === 'playing' && duel.connected) duel.reportScore(this.score());
     // В воздушном режиме перо молчит 3с — возможно, разрядилось: пауза и подсказка.
     // В hover и ink режимах тайм-аута тишины нет.
@@ -225,7 +253,7 @@ export class Shell {
 
   private handleBack(ctx: SceneContext): boolean {
     if (this.phase === 'playing') { this.pause(ctx); return true; }
-    ctx.go('hub');
+    this.leaveScene(ctx);
     return true;
   }
 
@@ -245,7 +273,7 @@ export class Shell {
       // Экран итога не принимает нажатия первые полсекунды: иначе палец,
       // которым только что играли, мгновенно жмёт «ещё раз».
       if (this.phase === 'over' && this.overT < 0.45) return true;
-      if (this.waitingAd) return true;
+      if (this.waitingAd && !this.adOverdue) return true;
 
       if (this.leftBox.w <= 0) {
         const paused = this.phase === 'paused';
@@ -256,20 +284,37 @@ export class Shell {
       }
 
       if (this.phase === 'over' && this.canRevive() && inside(this.reviveBox, px, py, 6)) {
-        this.requestRevive(ctx);
+        if (!this.waitingAd) this.requestRevive(ctx);
         return true;
       }
       if (inside(this.leftBox, px, py, 8)) {
         if (this.phase === 'paused') this.resume(ctx);
-        else this.onRestart();
+        else this.restartRound();
       } else if (inside(this.rightBox, px, py, 8)) {
-        ctx.go('hub');
+        this.leaveScene(ctx);
       }
     }
     return true;
   }
 
-  private canRevive() { return !!this.onRevive && !this.revived && !duel.connected; }
+  private leaveScene(ctx: SceneContext) {
+    const match = this.pairedMatch;
+    this.pairedMatch = null;
+    this.adRequest = null;
+    if (match && match === duel.activeMatch) duel.reportLeave();
+    ctx.go('hub');
+  }
+
+  private restartRound() {
+    this.adRequest = null;
+    if (this.pairedMatch) {
+      if (this.pairedMatch === duel.activeMatch) duel.reportRestart();
+    } else {
+      this.onRestart();
+    }
+  }
+
+  private canRevive() { return !!this.onRevive && !this.revived && !this.pairedMatch && !duel.connected; }
   /** Текущий счёт игры — для дуэли. Игры держат его в поле score. */
   score: () => number = () => 0;
 
@@ -278,10 +323,14 @@ export class Shell {
    * возрождаем просто так; если игрок закрыл ролик досрочно — нет.
    */
   private requestRevive(ctx: SceneContext) {
-    this.waitingAd = true;
-    ctx.input.showRewarded((rewarded) => {
-      this.waitingAd = false;
-      if (!rewarded || this.phase !== 'over' || !this.isActive(ctx)) return;
+    this.adOverdue = false;
+    this.adNote = 0;
+    const finish = (rewarded: boolean) => {
+      if (this.adRequest !== finish) return;
+      this.adRequest = null;
+      if (this.phase !== 'over' || !this.isActive(ctx)) return;
+      if (!rewarded) { this.adNote = 4; return; }
+      if (!this.canRevive()) return;
       this.revived = true;
       this.over = null;
       this.phase = 'countdown';
@@ -292,6 +341,10 @@ export class Shell {
       ctx.r.frozen = false;
       this.onRevive?.();
       ctx.audio.win();
+    };
+    this.adRequest = finish;
+    ctx.input.showRewarded(finish, () => {
+      if (this.adRequest === finish) this.adOverdue = true;
     });
   }
 
@@ -517,10 +570,13 @@ export class Shell {
         : mine > duel.oppScore ? `ПОБЕДА над ${duel.peerName} (${duel.oppScore})`
         : mine < duel.oppScore ? `${duel.peerName} победил: ${duel.oppScore}`
         : `ничья с ${duel.peerName}`;
-      const note = [verdict || o.note, earned > 0 ? `+${earned} монет` : ''].filter(Boolean).join('  ·  ');
+      const adWarning = this.waitingAd && this.adOverdue ? 'реклама не отвечает — начните заново'
+        : this.adNote > 0 ? 'ролик закрыт раньше времени' : '';
+      const note = adWarning
+        || [verdict || o.note, earned > 0 ? `+${earned} монет` : ''].filter(Boolean).join('  ·  ');
       if (note) {
         const nSize = r.textWidth(note, 11.5, 600) > pw - 32 ? 10 : 11.5;
-        r.text(note, cx, y, nSize, SEA_GLASS, 'center', 600);
+        r.text(note, cx, y, nSize, adWarning ? COPPER : SEA_GLASS, 'center', 600);
       }
     }
 
@@ -570,6 +626,6 @@ export class Shell {
   /** Кнопка стилуса на паузе — продолжить, на экране итога — заново. */
   handleButton(ctx: SceneContext) {
     if (this.phase === 'paused') this.resume(ctx);
-    else if (this.phase === 'over' && this.overT > 0.45 && !this.waitingAd) this.onRestart();
+    else if (this.phase === 'over' && this.overT > 0.45 && (!this.waitingAd || this.adOverdue)) this.restartRound();
   }
 }

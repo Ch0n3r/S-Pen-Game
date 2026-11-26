@@ -82,7 +82,7 @@ export class Hub implements Scene {
   private t = 0;
   private sinceEnter = 0;
   private launching = 0;
-  private pendingLaunch: string | null = null;
+  private pendingLaunch: { game: string; match: symbol | null } | null = null;
   private helpOpen = false;
   private duelOpen = false;
   private duelNote = '';
@@ -315,6 +315,9 @@ export class Hub implements Scene {
 
   exit(ctx: SceneContext) {
     this.active = false;
+    if (duel.activeMatch && (this.pendingLaunch?.match === duel.activeMatch || duel.wantStart)) duel.reportLeave();
+    this.pendingLaunch = null;
+    this.launching = 0;
     persist(ctx.save);
   }
 
@@ -485,7 +488,7 @@ export class Hub implements Scene {
     r.roundRect(g.px, g.py, g.pw, g.ph, 20, INK_BG);
     r.roundRect(g.px, g.py, g.pw, g.ph, 20, SEA_GLASS, true);
     r.text('ИГРА ВДВОЁМ', w / 2, g.py + 28, 16, SEA_GLASS, 'center', 800);
-    r.text(`ты — ${duel.myName} · дуэль по очкам в любой мини-игре`, w / 2, g.py + 50, 10.5, '#9ec3d4', 'center', 500);
+    r.text(`ты — ${duel.myName} · живая игра вдвоём на одном поле в любой мини-игре`, w / 2, g.py + 50, 10.5, '#9ec3d4', 'center', 500);
     const btnY = g.py + g.ph - 54;
     const button = (x: number, bw: number, label: string, color: string, primary: boolean) => {
       r.roundRect(x, btnY, bw, 40, 12, primary ? color : 'rgba(18,46,64,0.95)');
@@ -524,7 +527,7 @@ export class Hub implements Scene {
     });
   }
 
-  private launch(remote = false) {
+  private launch() {
     const ctx = this.ctxRef;
     if (!ctx) return;
     const id = this.cards[this.index].id;
@@ -533,8 +536,12 @@ export class Hub implements Scene {
       else { this.shake = 0.35; ctx.audio.fail(); ctx.input.vibrate(40); }
       return;
     }
-    if (duel.connected) duel.startRound(id, !remote);
-    this.pendingLaunch = id;
+    if (duel.connected) { duel.startRound(id, true); return; }
+    this.animateLaunch(ctx, id, null);
+  }
+
+  private animateLaunch(ctx: SceneContext, game: string, match: symbol | null) {
+    this.pendingLaunch = { game, match };
     this.launching = 0.32;
     ctx.audio.pickup();
     ctx.input.vibrate(18);
@@ -550,20 +557,13 @@ export class Hub implements Scene {
     this.flash = Math.max(0, this.flash - dt);
     this.shopK = damp(this.shopK, this.shopOpen ? 1 : 0, 0.07, dt);
 
-    if (this.pendingLaunch) {
-      this.launching -= dt;
-      r.camZoom = damp(r.camZoom, 1.5, 0.12, dt);
-      if (this.launching <= 0) {
-        const id = this.pendingLaunch;
-        this.pendingLaunch = null;
-        this.active = false;
-        ctx.go(id);
-      }
-      return;
+    const pending = this.pendingLaunch;
+    if (pending && (pending.match ? pending.match !== duel.activeMatch || !duel.connected : duel.connected)) {
+      this.pendingLaunch = null;
+      this.launching = 0;
     }
 
-    if (duel.incoming) this.duelOpen = true;
-    if (duel.wantStart) {
+    if (duel.connected && duel.wantStart && duel.activeMatch) {
       const i = this.cards.findIndex(c => c.id === duel.wantStart);
       duel.wantStart = '';
       if (i >= 0) {
@@ -572,10 +572,25 @@ export class Hub implements Scene {
         if (this.shopOpen) this.setShop(false);
         this.select(i, ctx);
         this.scroll = i;
-        this.launch(true);
-        return;
+        this.animateLaunch(ctx, this.cards[i].id, duel.activeMatch);
+      } else {
+        duel.reportLeave();
       }
     }
+
+    if (this.pendingLaunch) {
+      this.launching -= dt;
+      r.camZoom = damp(r.camZoom, 1.5, 0.12, dt);
+      if (this.launching <= 0) {
+        const { game } = this.pendingLaunch;
+        this.pendingLaunch = null;
+        this.active = false;
+        ctx.go(game);
+      }
+      return;
+    }
+
+    if (duel.incoming) this.duelOpen = true;
 
     const d = ctx.input.consumeNav();
     if (this.duelOpen || this.helpOpen) { d.dx = 0; d.dy = 0; }
@@ -754,9 +769,12 @@ export class Hub implements Scene {
       // Номер картриджа слева
       const numStr = i < 9 ? `0${i + 1}` : `${i + 1}`;
       r.text(numStr, -cw / 2 + 12, fy + footerH / 2, 10, 'rgba(160, 242, 219, 0.55)', 'left', 700);
-      // Название по центру
-      r.text(c.title, 4, fy + footerH / 2, Math.min(16, cw * 0.068), PAPER_WHITE, 'center', 800);
-
+      // Название по центру (адаптивный кегль под длинные английские названия)
+      let titleFs = Math.min(16, cw * 0.068);
+      const maxTitleW = cw - 54;
+      const tw = r.textWidth(c.title, titleFs, 800);
+      if (tw > maxTitleW && tw > 0) titleFs = Math.max(10.5, titleFs * (maxTitleW / tw));
+      r.text(c.title, 8, fy + footerH / 2, titleFs, PAPER_WHITE, 'center', 800);
       // Внешняя рамка картриджа
       g.globalAlpha = alpha * (0.35 + 0.65 * focus);
       g.lineWidth = focus > 0.6 ? 2 : 1.5;
@@ -1056,6 +1074,26 @@ function drawItemIcon(ctx: SceneContext, it: Item, x: number, y: number, s: numb
     g.scale(k, k);
     drawGun(g, it.id, 0.4, false);
     g.restore();
+  } else if (it.slot === 'lure') {
+    r.ring(x, y, s * 1.05, col, 2);
+    r.circle(x, y, s * 0.45, col);
+    r.circle(x, y, s * 0.2, PAPER_WHITE);
+  } else if (it.slot === 'boat') {
+    g.fillStyle = PAPER_WHITE;
+    g.beginPath();
+    g.moveTo(x - s * 1.05, y + s * 0.25);
+    g.lineTo(x + s * 1.05, y + s * 0.25);
+    g.lineTo(x + s * 0.65, y + s * 0.72);
+    g.lineTo(x - s * 0.65, y + s * 0.72);
+    g.closePath();
+    g.fill();
+    g.fillStyle = col;
+    g.beginPath();
+    g.moveTo(x - s * 0.58, y + s * 0.22);
+    g.lineTo(x, y - s * 0.92);
+    g.lineTo(x + s * 0.58, y + s * 0.22);
+    g.closePath();
+    g.fill();
   } else {
     r.circle(x, y, s * 1.15, 'rgba(10, 24, 36, 0.75)');
     r.ring(x, y, s * 1.15, col, 2);

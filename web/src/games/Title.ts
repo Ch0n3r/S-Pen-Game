@@ -1,4 +1,5 @@
 import { Scene, SceneContext, applySettings, persist } from '../core/Engine';
+import { duel } from '../core/Duel';
 import { ArcadeMode, GAMES, MODE_LABEL } from '../core/ArcadeCatalog';
 import { drawCabinetPlate } from '../art/CabinetPlate';
 import { DONATE_URL, VERSION } from '../core/version';
@@ -202,6 +203,10 @@ export class Title implements Scene {
 
   update(ctx: SceneContext, dt: number) {
     this.ctxRef = ctx;
+    if (duel.connected && duel.activeMatch && duel.wantStart) {
+      ctx.go('hub'); // Hub consumes the committed start on its next update.
+      return;
+    }
     this.t += dt;
     this.sinceEnter += dt;
     this.noteT = Math.max(0, this.noteT - dt);
@@ -346,15 +351,10 @@ export class Title implements Scene {
     g.fillText('ARCADE', padX + (compact ? 12 : 18), line2Y);
     g.restore();
 
-    // Короткое описание режимов и управления
-    const descY = line2Y + titleSize * 0.72 + (compact ? 4 : 8);
-    r.text('В воздухе, над экраном и на стекле.', padX, descY, compact ? 12 : 13.5, PAPER_WHITE, 'left', 600);
-    r.text('Стилус, hover без BLE и мышь · Space / Enter', padX, descY + (compact ? 17 : 20), compact ? 10.5 : 11.5, MUTED, 'left', 500);
-
     // Кнопка «Играть»
     const playW = Math.min(leftW, compact ? 220 : 246);
     const playH = compact ? 44 : 50;
-    const playY = Math.min(descY + (compact ? 34 : 42), h - playH - (compact ? 74 : 86));
+    const playY = Math.min(line2Y + titleSize / 2 + (compact ? 15 : 20), h - playH - (compact ? 74 : 86));
     this.drawPlayButton(ctx, g, padX, playY, playW, playH);
 
     // Ряд действий
@@ -394,13 +394,9 @@ export class Title implements Scene {
     this.drawPlateFrame(ctx.r, g, padX, plateY, innerW, plateH);
     drawCabinetPlate(g, padX, plateY, innerW, plateH, this.t);
 
-    const descY = plateY + plateH + 22;
-    r.text('В воздухе, над экраном и на стекле.', w / 2, descY, 13, PAPER_WHITE, 'center', 600);
-    r.text('Стилус, hover без BLE и мышь · Space / Enter', w / 2, descY + 19, 11, MUTED, 'center', 500);
-
     const playW = Math.min(250, innerW);
     const playH = 50;
-    const playY = descY + 38;
+    const playY = plateY + plateH + 20;
     this.drawPlayButton(ctx, g, (w - playW) / 2, playY, playW, playH);
 
     const n = this.icons.length;

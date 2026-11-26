@@ -15,6 +15,26 @@ interface Gate { x0: number; y0: number; x1: number; y1: number; phase: number; 
 interface CoopButton { id: 'A' | 'B'; c: number; r: number; pressed: boolean; color: string; }
 interface LaserGate { id: 'A' | 'B'; x0: number; y0: number; x1: number; y1: number; color: string; }
 
+type Pilot = 1 | 2;
+type Motion = 'roll' | 'fall' | 'win';
+type Pose = [x: number, y: number, vx: number, vy: number]; // Position normalized to board dimensions; velocity in cells/s.
+// Motion is 0 when rolling, 1 + elapsed when falling, and -(1 + elapsed) when winning.
+type BoardTick = [seed: number, clock: number, plates: number, bridge: number, p1Motion: number, p2Motion: number];
+type MazeEvent = 'star' | 'fall' | 'win' | 'bridge';
+class Marble {
+  x = 0.5; y = 0.5; vx = 0; vy = 0;
+  px = 0.5; py = 0.5;
+  tx = 0.5; ty = 0.5;
+  motion: Motion = 'roll';
+  elapsed = 0;
+  fallX = 0; fallY = 0;
+}
+const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const isPose = (v: unknown): v is Pose => Array.isArray(v) && v.length === 4 && v.every(finite)
+  && v[0] >= 0 && v[0] <= 1 && v[1] >= 0 && v[1] <= 1 && Math.abs(v[2]) <= 20 && Math.abs(v[3]) <= 20;
+const isBoardTick = (v: unknown): v is BoardTick => Array.isArray(v) && v.length === 6 && v.every(finite);
+const milli = (v: number) => Math.round(v * 1000) / 1000;
+
 /**
  * MARBLE MAZE — шарик в лабиринте, который «наклоняют» пером.
  *
@@ -42,9 +62,6 @@ export class MarbleMaze implements Scene {
   private gates: Gate[] = [];
   private buttons: CoopButton[] = [];
   private laserGates: LaserGate[] = [];
-  private p2x = 0.5; private p2y = 0.5;
-  private pp2x = 0.5; private pp2y = 0.5;
-  private p2vx = 0; private p2vy = 0;
   /** Клетки с грязью: шарик в них вязнет. Индексы клеток. */
   private mud: number[] = [];
   /** Стены + закрытые сейчас ворота — то, обо что бьётся шарик в этом кадре. */
@@ -52,9 +69,20 @@ export class MarbleMaze implements Scene {
   /** Яму можно объехать, прижавшись к стене: падает только шарик у центра. */
   private static readonly HOLE_FALL = 0.13;
 
-  private bx = 0.5; private by = 0.5;
-  private pbx = 0.5; private pby = 0.5;
-  private vx = 0; private vy = 0;
+  private p1 = new Marble();
+  private p2 = new Marble();
+  private bridgedHole = -1;
+  private duelSeed = 0;
+  private guestInput = { lx: 0, ly: 0, br: false, at: -Infinity };
+  private ownInput = { lx: 0, ly: 0, br: false };
+  private hostClock = -Infinity;
+  private eventSeq = 0;
+  private lastEvent = 0;
+  private snapshot: { p1: Pose; p2: Pose; lv: number; tm: number; sc: number; st: number[]; bt: BoardTick } = {
+    p1: [0, 0, 0, 0], p2: [0, 0, 0, 0], lv: 1, tm: 0, sc: 0,
+    st: [0], // Cumulative star count, followed by the indices taken on this level.
+    bt: [0, 0, 0, -1, 0, 0],
+  };
   private rollX = 0; private rollY = 0;
   private trail: number[] = [];
 
@@ -62,9 +90,6 @@ export class MarbleMaze implements Scene {
   private score = 0;
   private timeLeft = 45;
   private starsTaken = 0;
-  private state: 'roll' | 'fall' | 'win' = 'roll';
-  private stateT = 0;
-  private fallX = 0; private fallY = 0;
   private over = false;
   private overT = 0;
   private t = 0;
@@ -75,6 +100,8 @@ export class MarbleMaze implements Scene {
   private static readonly MAX_SPEED = 6.5; // клеток/с
   private static readonly BALL = 0.24;     // радиус шарика, в клетках
   private static readonly WALL = 0.06;     // полутолщина стены
+  private static readonly FALL_S = 0.6;
+  private static readonly WIN_S = 0.9;
 
   private shell = new Shell('maze', () => this.restart(), () => { this.over = false; this.overT = 0; this.timeLeft = 25; });
   private boardCache: HTMLCanvasElement | null = null;
@@ -87,6 +114,12 @@ export class MarbleMaze implements Scene {
   enter(ctx: SceneContext) {
     this.ctxRef = ctx;
     this.restart();
+    if (duel.connected) duel.on(this.onDuelMessage);
+  }
+
+  exit() {
+    duel.off(this.onDuelMessage);
+    this.ctxRef = null;
   }
 
   suspend(ctx: SceneContext) { this.shell.pause(ctx); }
@@ -94,6 +127,10 @@ export class MarbleMaze implements Scene {
   private restart() {
     const ctx = this.ctxRef!;
     this.rng = makeRng((Date.now() & 0xffff) | 5);
+    this.duelSeed = duel.connected ? duel.seed : 0;
+    if (duel.connected) this.t = 0;
+    this.hostClock = this.guestInput.at = -Infinity;
+    this.eventSeq = this.lastEvent = 0;
     this.level = 1; this.score = 0; this.starsTaken = 0;
     this.timeLeft = owns(ctx.save, 'maze_time') ? 55 : 45;
     this.over = false; this.overT = 0;
@@ -110,7 +147,12 @@ export class MarbleMaze implements Scene {
     const size = MarbleMaze.SIZES[Math.min(this.level - 1, MarbleMaze.SIZES.length - 1)];
     const cols = this.cols = size[0], rows = this.rows = size[1];
     const walls = new Uint8Array(cols * rows).fill(N | E | S | W);
-    const rng = this.rng;
+    // Each co-op level derives from the shared seed, even if the guest skips a snapshot.
+    const paired = duel.connected;
+    const rng = paired ? makeRng(this.duelSeed ^ Math.imul(this.level, 0x9e3779b9)) : this.rng;
+    const btnAc = clamp(Math.floor(cols * 0.35), 1, cols - 2);
+    const btnBc = clamp(Math.floor(cols * 0.65), 1, cols - 2);
+    this.boardKey = '';
 
     // Обход в глубину с явным стеком: классический «идеальный» лабиринт.
     const seen = new Uint8Array(cols * rows);
@@ -176,7 +218,12 @@ export class MarbleMaze implements Scene {
 
     // Звёзды и ямы — только в стороне от главного пути.
     const free: number[] = [];
-    for (let i = 0; i < cols * rows; i++) if (!onPath[i]) free.push(i);
+    for (let i = 0; i < cols * rows; i++) {
+      if (onPath[i]) continue;
+      // P2's spawn and the pressure plates must not double as holes.
+      if (paired && (i === this.idx(0, rows - 1) || i === btnAc || i === this.idx(btnBc, rows - 1))) continue;
+      free.push(i);
+    }
     for (let i = free.length - 1; i > 0; i--) {
       const j = Math.floor(rng() * (i + 1));
       const tmp = free[i]; free[i] = free[j]; free[j] = tmp;
@@ -221,64 +268,65 @@ export class MarbleMaze implements Scene {
     // Кооперативные кнопки и двери (только в мультиплеере)
     this.buttons = [];
     this.laserGates = [];
-    if (duel.connected) {
-      const btnAc = clamp(Math.floor(cols * 0.35), 1, cols - 2);
-      const btnBc = clamp(Math.floor(cols * 0.65), 1, cols - 2);
-      this.buttons.push({ id: 'A', c: btnAc, r: 0, pressed: false, color: '#5ad2ff' });
-      this.buttons.push({ id: 'B', c: btnBc, r: rows - 1, pressed: false, color: '#ffd166' });
-
-      // Дверь A (открывается кнопкой A на пути союзника)
-      this.laserGates.push({
-        id: 'A',
-        x0: clamp(btnAc + 1, 1, cols - 1),
-        y0: rows - 1,
-        x1: clamp(btnAc + 1, 1, cols - 1),
-        y1: rows,
-        color: '#5ad2ff',
-      });
-      // Дверь B (открывается кнопкой B на пути игрока)
-      this.laserGates.push({
-        id: 'B',
-        x0: clamp(btnBc - 1, 1, cols - 1),
-        y0: 0,
-        x1: clamp(btnBc - 1, 1, cols - 1),
-        y1: 1,
-        color: '#ffd166',
-      });
+    if (paired) {
+      const a: CoopButton = { id: 'A', c: btnAc, r: 0, pressed: false, color: '#5ad2ff' };
+      const b: CoopButton = { id: 'B', c: btnBc, r: rows - 1, pressed: false, color: '#ffd166' };
+      this.buttons.push(a, b);
+      this.addLaserGate(a, btnAc + 1, rows - 0.5);
+      this.addLaserGate(b, btnBc - 1, 0.5);
     }
 
-    this.bridges = owns(this.ctxRef!.save, 'maze_bridge') ? 1 : 0;
-    this.placeAtStart();
-    this.state = 'roll';
-    this.stateT = 0;
+    this.bridgedHole = -1;
+    this.resetMarble(this.p1);
+    this.resetMarble(this.p2);
+    this.leverX = this.leverY = 0;
+    this.guestInput.at = -Infinity;
+  }
+
+  private addLaserGate(btn: CoopButton, x: number, y: number) {
+    // Replace an interior wall with an optional shortcut: it cannot cut off either plate or the exit.
+    let best = -1, distance = Infinity;
+    const segs = this.segs;
+    for (let i = 0; i < segs.length; i += 4) {
+      const x0 = segs[i], y0 = segs[i + 1], x1 = segs[i + 2], y1 = segs[i + 3];
+      if (x0 === x1 ? x0 === 0 || x0 === this.cols : y0 === 0 || y0 === this.rows) continue;
+      const d = Math.hypot((x0 + x1) / 2 - x, (y0 + y1) / 2 - y);
+      if (d < distance) { best = i; distance = d; }
+    }
+    if (best < 0) return;
+    const [x0, y0, x1, y1] = segs.splice(best, 4);
+    this.laserGates.push({ id: btn.id, x0, y0, x1, y1, color: btn.color });
   }
 
   /** Наклон доски [-1;1] по осям — его набирают движением пера. */
   private leverX = 0; private leverY = 0;
-  private bridges = 0;
   /** Сколько движения пера (в долях экрана) даёт полный наклон. */
   private static readonly LEVER_GAIN = 4.5;
 
-  /** Закрыты ли ворота сейчас. Открытая фаза — 45% периода, в его конце. */
-  private gateClosed(gt: Gate) { return ((this.t + gt.phase) % gt.period) / gt.period < 0.55; }
+  private gatePhase(gt: Gate) {
+    const clock = duel.connected && !duel.isHost ? Math.max(0, this.hostClock) : this.t;
+    return ((clock + gt.phase) % gt.period) / gt.period;
+  }
 
-  private placeAtStart() {
-    this.leverX = 0; this.leverY = 0;
-    this.bx = this.pbx = 0.5; this.by = this.pby = 0.5;
-    this.vx = 0; this.vy = 0;
-    this.p2x = this.pp2x = 0.5; this.p2y = this.pp2y = this.rows - 0.5;
-    this.p2vx = 0; this.p2vy = 0;
-    this.trail.length = 0;
+  private resetMarble(ball: Marble) {
+    ball.x = ball.px = ball.tx = 0.5;
+    ball.y = ball.py = ball.ty = ball === this.p1 ? 0.5 : this.rows - 0.5;
+    ball.vx = ball.vy = 0;
+    ball.motion = 'roll';
+    ball.elapsed = 0;
+    if (ball === this.p1) this.trail.length = 0;
   }
 
   update(ctx: SceneContext, dt: number) {
     this.ctxRef = ctx;
     if (!this.shell.update(ctx, dt)) return;
-    const { pen, r, audio } = ctx;
     this.t += dt;
-    r.camX = ctx.w / 2; r.camY = ctx.h / 2;
+    ctx.r.camX = ctx.w / 2; ctx.r.camY = ctx.h / 2;
+    const paired = duel.connected;
+    const guest = paired && !duel.isHost;
 
     if (this.over) {
+      if (paired && !guest) this.sendBoard();
       this.overT += dt;
       if (this.overT > 0.9) {
         this.shell.finish(ctx, {
@@ -289,233 +337,403 @@ export class MarbleMaze implements Scene {
       return;
     }
 
-    this.pbx = this.bx; this.pby = this.by;
-    this.pp2x = this.p2x; this.pp2y = this.p2y;
+    const { p1, p2 } = this;
+    p1.px = p1.x; p1.py = p1.y;
+    p2.px = p2.x; p2.py = p2.y;
+    if (guest) {
+      if (p2.motion === 'roll' && p1.motion !== 'win') this.readLever(ctx, dt);
+      else { ctx.input.consumeDelta(); this.leverX = this.leverY = 0; }
+      const input = this.ownInput;
+      input.lx = milli(this.leverX); input.ly = milli(this.leverY); input.br = ctx.pen.button;
+      duel.sendState(input, 45);
+      // The guest smooths snapshots but never predicts collisions, scores, or gates.
+      p1.x = damp(p1.x, p1.tx, 0.032, dt); p1.y = damp(p1.y, p1.ty, 0.032, dt);
+      p2.x = damp(p2.x, p2.tx, 0.032, dt); p2.y = damp(p2.y, p2.ty, 0.032, dt);
+      if (p1.motion === 'roll' && p2.motion !== 'win') this.recordRoll(dt);
+      return;
+    }
+
+    this.simulate(ctx, dt, paired);
+    if (paired) this.sendBoard();
+  }
+
+  private readLever(ctx: SceneContext, dt: number) {
+    const d = ctx.input.consumeDelta();
+    this.leverX += d.dx * MarbleMaze.LEVER_GAIN;
+    this.leverY += d.dy * MarbleMaze.LEVER_GAIN;
+    const m = Math.hypot(this.leverX, this.leverY);
+    if (m > 1) { this.leverX /= m; this.leverY /= m; }
+    if (ctx.pen.button) {
+      const k = Math.exp(-9 * dt);
+      this.leverX *= k; this.leverY *= k;
+    }
+  }
+
+  private simulate(ctx: SceneContext, dt: number, paired: boolean) {
+    const { p1, p2 } = this;
     this.bumpCd -= dt;
-
-    // Вне качения движение пера не копим: иначе после ямы доска «прыгнет».
-    if (this.state !== 'roll') ctx.input.consumeDelta();
-
-    if (this.state === 'win') {
-      this.stateT += dt;
-      // шарик втягивается в выход
-      this.bx = damp(this.bx, this.cols - 0.5, 0.06, dt);
-      this.by = damp(this.by, this.rows - 0.5, 0.06, dt);
-      if (this.stateT > 0.9) {
+    const winner = p1.motion === 'win' ? p1 : paired && p2.motion === 'win' ? p2 : null;
+    if (winner) {
+      ctx.input.consumeDelta();
+      winner.elapsed += dt;
+      winner.x = damp(winner.x, this.cols - 0.5, 0.06, dt);
+      winner.y = damp(winner.y, this.rows - 0.5, 0.06, dt);
+      if (winner.elapsed > MarbleMaze.WIN_S) {
         this.level++;
         this.timeLeft = Math.min(this.timeLeft + 18 + this.level * 3, 99);
         this.buildLevel();
       }
       return;
     }
-    if (this.state === 'fall') {
-      this.stateT += dt;
-      this.bx = damp(this.bx, this.fallX, 0.05, dt);
-      this.by = damp(this.by, this.fallY, 0.05, dt);
-      if (this.stateT > 0.6) { this.placeAtStart(); this.state = 'roll'; }
-      return;
-    }
 
+    const rolling1 = this.advanceFall(p1, dt);
+    const rolling2 = paired && this.advanceFall(p2, dt);
+    if (!rolling1) {
+      ctx.input.consumeDelta();
+      if (!paired) return;
+    }
     const before = this.timeLeft;
-    this.timeLeft -= dt;
-    if (this.timeLeft <= 5 && Math.ceil(before) !== Math.ceil(this.timeLeft)) audio.beep(false);
-    if (this.timeLeft <= 0) { this.timeLeft = 0; this.over = true; audio.fail(); return; }
+    this.timeLeft = Math.max(0, before - dt);
+    if (this.timeLeft <= 5 && Math.ceil(before) !== Math.ceil(this.timeLeft)) ctx.audio.beep(false);
+    if (this.timeLeft === 0) { this.over = true; ctx.audio.fail(); return; }
 
-    // --- физика шарика -------------------------------------------------------
-    const brake = pen.button;
-    const d = ctx.input.consumeDelta();
-    this.leverX += d.dx * MarbleMaze.LEVER_GAIN;
-    this.leverY += d.dy * MarbleMaze.LEVER_GAIN;
-    const lm = Math.hypot(this.leverX, this.leverY);
-    if (lm > 1) { this.leverX /= lm; this.leverY /= lm; }
-    if (brake) {
-      // тормоз заодно выравнивает доску — удобный способ «обнулить» руку
-      const k = Math.exp(-9 * dt);
-      this.leverX *= k; this.leverY *= k;
+    this.prepareWalls(ctx, paired, rolling1, rolling2);
+    if (rolling1) {
+      this.readLever(ctx, dt);
+      this.accelerate(p1, this.leverX, this.leverY, ctx.pen.button, dt);
     }
-    this.vx += this.leverX * MarbleMaze.ACCEL * dt;
-    this.vy += this.leverY * MarbleMaze.ACCEL * dt;
-    // Ворота и лазерные двери
-    const solid = this.solid;
+    if (rolling2) {
+      const { lx, ly, br, at } = this.guestInput;
+      const fresh = performance.now() - at < 300;
+      this.accelerate(p2, fresh ? lx : 0, fresh ? ly : 0, fresh && br, dt);
+    }
+
+    // Both marbles advance together over two substeps so they cannot pass through one another.
+    for (let step = 0; step < 2; step++) {
+      if (rolling1) {
+        p1.x += p1.vx * dt * 0.5; p1.y += p1.vy * dt * 0.5;
+        this.resolveWalls(ctx, p1);
+      }
+      if (rolling2) {
+        p2.x += p2.vx * dt * 0.5; p2.y += p2.vy * dt * 0.5;
+        this.resolveWalls(ctx, p2);
+        if (rolling1) this.collideMarbles(ctx);
+      }
+    }
+    if (rolling1) this.recordRoll(dt);
+
+    const reach = owns(ctx.save, 'maze_magnet') ? 1.15 : 0.42;
+    for (let i = 0; i < this.stars.length; i++) {
+      const s = this.stars[i];
+      if (s.taken) continue;
+      const x = s.c + 0.5, y = s.r + 0.5;
+      const by = rolling1 && Math.hypot(x - p1.x, y - p1.y) < reach ? 1
+        : rolling2 && Math.hypot(x - p2.x, y - p2.y) < 0.42 ? 2 : 0;
+      if (!by) continue;
+      s.taken = true;
+      this.starsTaken++;
+      this.score += 100;
+      this.announce(ctx, 'star', by, i);
+    }
+    if (rolling1) this.checkHoles(ctx, p1, 1);
+    if (rolling2) this.checkHoles(ctx, p2, 2);
+
+    const ex = this.cols - 0.5, ey = this.rows - 0.5;
+    const by = rolling1 && p1.motion === 'roll' && Math.hypot(ex - p1.x, ey - p1.y) < 0.33 ? 1
+      : rolling2 && p2.motion === 'roll' && Math.hypot(ex - p2.x, ey - p2.y) < 0.33 ? 2 : 0;
+    if (!by) return;
+    const ball = by === 1 ? p1 : p2;
+    ball.motion = 'win';
+    ball.elapsed = 0;
+    ball.vx = ball.vy = 0;
+    const gain = 300 * this.level + Math.floor(this.timeLeft) * 10;
+    this.score += gain;
+    this.announce(ctx, 'win', by, -1, gain);
+  }
+
+  private advanceFall(ball: Marble, dt: number) {
+    if (ball.motion !== 'fall') return true;
+    ball.elapsed += dt;
+    ball.x = damp(ball.x, ball.fallX, 0.05, dt);
+    ball.y = damp(ball.y, ball.fallY, 0.05, dt);
+    if (ball.elapsed > MarbleMaze.FALL_S) {
+      this.resetMarble(ball);
+      if (ball === this.p1) this.leverX = this.leverY = 0;
+      else this.guestInput.at = -Infinity;
+    }
+    return false;
+  }
+
+  private prepareWalls(ctx: SceneContext, paired: boolean, rolling1: boolean, rolling2: boolean) {
+    const { solid, p1, p2 } = this;
     solid.length = 0;
     for (let i = 0; i < this.segs.length; i++) solid.push(this.segs[i]);
     for (const gt of this.gates) {
-      if (this.gateClosed(gt)) solid.push(gt.x0, gt.y0, gt.x1, gt.y1);
+      if (this.gatePhase(gt) < 0.55) solid.push(gt.x0, gt.y0, gt.x1, gt.y1);
     }
+    if (!paired) return;
 
-    const lay = this.layout(ctx);
-
-    // Проверка нажатия кнопок шариками и двери (только в мультиплеере)
-    if (duel.connected) {
-      for (const btn of this.buttons) {
-        const p1Dist = Math.hypot(this.bx - (btn.c + 0.5), this.by - (btn.r + 0.5));
-        const p2Dist = Math.hypot(this.p2x - (btn.c + 0.5), this.p2y - (btn.r + 0.5));
-        const wasPressed = btn.pressed;
-        btn.pressed = (p1Dist < 0.44) || (p2Dist < 0.44);
-        if (btn.pressed && !wasPressed) {
-          audio.pickup();
-          ctx.input.vibrate(14);
-          r.popup(lay.ox + (btn.c + 0.5) * lay.cs, lay.oy + (btn.r + 0.5) * lay.cs - 16, `ДВЕРЬ ${btn.id} ОТКРЫТА!`, btn.color, 14);
-        }
-      }
-
-      // Закрытые лазерные двери блокируют проход
-      for (const lg of this.laserGates) {
-        const btn = this.buttons.find(b => b.id === lg.id);
-        if (!btn || !btn.pressed) {
-          solid.push(lg.x0, lg.y0, lg.x1, lg.y1);
-        }
-      }
+    for (const btn of this.buttons) {
+      const x = btn.c + 0.5, y = btn.r + 0.5;
+      const pressed = (rolling1 && Math.hypot(p1.x - x, p1.y - y) < 0.44)
+        || (rolling2 && Math.hypot(p2.x - x, p2.y - y) < 0.44);
+      if (pressed && !btn.pressed) this.plateFx(ctx, btn);
+      btn.pressed = pressed;
     }
-    const inMud = this.mud.includes(this.idx(clamp(Math.floor(this.bx), 0, this.cols - 1), clamp(Math.floor(this.by), 0, this.rows - 1)));
+    for (const lg of this.laserGates) {
+      if (!this.buttons.find(b => b.id === lg.id)?.pressed) solid.push(lg.x0, lg.y0, lg.x1, lg.y1);
+    }
+  }
+
+  private plateFx(ctx: SceneContext, btn: CoopButton) {
+    const { cs, ox, oy } = this.layout(ctx);
+    ctx.audio.pickup();
+    ctx.input.vibrate(14);
+    ctx.r.popup(ox + (btn.c + 0.5) * cs, oy + (btn.r + 0.5) * cs - 16, `ДВЕРЬ ${btn.id} ОТКРЫТА!`, btn.color, 14);
+  }
+
+  private accelerate(ball: Marble, lx: number, ly: number, brake: boolean, dt: number) {
+    const c = clamp(Math.floor(ball.x), 0, this.cols - 1), row = clamp(Math.floor(ball.y), 0, this.rows - 1);
+    const inMud = this.mud.includes(this.idx(c, row));
     const drag = Math.exp(-(brake ? 7 : inMud ? 5.5 : 1.1) * dt);
-    this.vx *= drag; this.vy *= drag;
-    const sp = Math.hypot(this.vx, this.vy);
+    ball.vx = (ball.vx + lx * MarbleMaze.ACCEL * dt) * drag;
+    ball.vy = (ball.vy + ly * MarbleMaze.ACCEL * dt) * drag;
+    const sp = Math.hypot(ball.vx, ball.vy);
     if (sp > MarbleMaze.MAX_SPEED) {
-      this.vx = this.vx / sp * MarbleMaze.MAX_SPEED;
-      this.vy = this.vy / sp * MarbleMaze.MAX_SPEED;
+      const k = MarbleMaze.MAX_SPEED / sp;
+      ball.vx *= k; ball.vy *= k;
     }
+  }
 
-    // Два подшага: на максимальной скорости шарик не проскочит тонкую стену.
-    const R = MarbleMaze.BALL + MarbleMaze.WALL;
-    for (let step = 0; step < 2; step++) {
-      this.bx += this.vx * dt * 0.5;
-      this.by += this.vy * dt * 0.5;
-      const segs = solid;
-      for (let i = 0; i < segs.length; i += 4) {
-        const x0 = segs[i], y0 = segs[i + 1], x1 = segs[i + 2], y1 = segs[i + 3];
-        // грубый отсев: стена дальше клетки от шарика
-        if (Math.abs((x0 + x1) / 2 - this.bx) > 1.2 || Math.abs((y0 + y1) / 2 - this.by) > 1.2) continue;
-        const ex = x1 - x0, ey = y1 - y0;
-        const tt = clamp(((this.bx - x0) * ex + (this.by - y0) * ey) / (ex * ex + ey * ey), 0, 1);
-        const qx = x0 + ex * tt, qy = y0 + ey * tt;
-        const dx = this.bx - qx, dy = this.by - qy;
-        const d = Math.hypot(dx, dy);
-        if (d >= R || d < 1e-6) continue;
-        const nx = dx / d, ny = dy / d;
-        this.bx = qx + nx * R;
-        this.by = qy + ny * R;
-        const vn = this.vx * nx + this.vy * ny;
-        if (vn < 0) {
-          this.vx -= 1.35 * vn * nx;
-          this.vy -= 1.35 * vn * ny;
-          if (vn < -2.2 && this.bumpCd <= 0) {
-            this.bumpCd = 0.12;
-            audio.bounce(0.8 + Math.min(-vn, 6) * 0.08);
-            ctx.input.vibrate(8);
-          }
-        }
+  private resolveWalls(ctx: SceneContext, ball: Marble) {
+    const segs = this.solid;
+    const radius = MarbleMaze.BALL + MarbleMaze.WALL;
+    for (let i = 0; i < segs.length; i += 4) {
+      const x0 = segs[i], y0 = segs[i + 1], x1 = segs[i + 2], y1 = segs[i + 3];
+      if (Math.abs((x0 + x1) / 2 - ball.x) > 1.2 || Math.abs((y0 + y1) / 2 - ball.y) > 1.2) continue;
+      const ex = x1 - x0, ey = y1 - y0;
+      const t = clamp(((ball.x - x0) * ex + (ball.y - y0) * ey) / (ex * ex + ey * ey), 0, 1);
+      const qx = x0 + ex * t, qy = y0 + ey * t;
+      const dx = ball.x - qx, dy = ball.y - qy;
+      const d = Math.hypot(dx, dy);
+      if (d >= radius || d < 1e-6) continue;
+      const nx = dx / d, ny = dy / d;
+      ball.x = qx + nx * radius;
+      ball.y = qy + ny * radius;
+      const vn = ball.vx * nx + ball.vy * ny;
+      if (vn >= 0) continue;
+      ball.vx -= 1.35 * vn * nx;
+      ball.vy -= 1.35 * vn * ny;
+      if (ball === this.p1 && vn < -2.2 && this.bumpCd <= 0) {
+        this.bumpCd = 0.12;
+        ctx.audio.bounce(0.8 + Math.min(-vn, 6) * 0.08);
+        ctx.input.vibrate(8);
       }
     }
-    // страховка от вылета за поле при любой численной неприятности
-    this.bx = clamp(this.bx, R, this.cols - R);
-    this.by = clamp(this.by, R, this.rows - R);
+    ball.x = clamp(ball.x, radius, this.cols - radius);
+    ball.y = clamp(ball.y, radius, this.rows - radius);
+  }
 
-    // --- физика союзного шарика (кооператив) ---------------------------------
-    if (duel.connected) {
-      this.pp2x = this.p2x; this.pp2y = this.p2y;
-      this.p2vx += this.leverX * MarbleMaze.ACCEL * dt;
-      this.p2vy += this.leverY * MarbleMaze.ACCEL * dt;
-      this.p2vx *= drag; this.p2vy *= drag;
-      const p2sp = Math.hypot(this.p2vx, this.p2vy);
-      if (p2sp > MarbleMaze.MAX_SPEED) {
-        this.p2vx = this.p2vx / p2sp * MarbleMaze.MAX_SPEED;
-        this.p2vy = this.p2vy / p2sp * MarbleMaze.MAX_SPEED;
-      }
-      for (let step = 0; step < 2; step++) {
-        this.p2x += this.p2vx * dt * 0.5;
-        this.p2y += this.p2vy * dt * 0.5;
-        const segs = solid;
-        for (let i = 0; i < segs.length; i += 4) {
-          const x0 = segs[i], y0 = segs[i + 1], x1 = segs[i + 2], y1 = segs[i + 3];
-          if (Math.abs((x0 + x1) / 2 - this.p2x) > 1.2 || Math.abs((y0 + y1) / 2 - this.p2y) > 1.2) continue;
-          const ex = x1 - x0, ey = y1 - y0;
-          const tt = clamp(((this.p2x - x0) * ex + (this.p2y - y0) * ey) / (ex * ex + ey * ey), 0, 1);
-          const qx = x0 + ex * tt, qy = y0 + ey * tt;
-          const dx = this.p2x - qx, dy = this.p2y - qy;
-          const d = Math.hypot(dx, dy);
-          if (d >= R || d < 1e-6) continue;
-          const nx = dx / d, ny = dy / d;
-          this.p2x = qx + nx * R;
-          this.p2y = qy + ny * R;
-          const vn = this.p2vx * nx + this.p2vy * ny;
-          if (vn < 0) {
-            this.p2vx -= 1.35 * vn * nx;
-            this.p2vy -= 1.35 * vn * ny;
-          }
-        }
-      }
-      this.p2x = clamp(this.p2x, R, this.cols - R);
-      this.p2y = clamp(this.p2y, R, this.rows - R);
-
-      // Соударение шариков между собой
-      const bdx = this.bx - this.p2x, bdy = this.by - this.p2y;
-      const bdist = Math.hypot(bdx, bdy);
-      if (bdist < MarbleMaze.BALL * 2 && bdist > 0.001) {
-        const bnx = bdx / bdist, bny = bdy / bdist;
-        const bpen = MarbleMaze.BALL * 2 - bdist;
-        this.bx += bnx * bpen * 0.5; this.by += bny * bpen * 0.5;
-        this.p2x -= bnx * bpen * 0.5; this.p2y -= bny * bpen * 0.5;
-        this.vx += bnx * 2; this.vy += bny * 2;
-        this.p2vx -= bnx * 2; this.p2vy -= bny * 2;
-        audio.thud();
-      }
+  private collideMarbles(ctx: SceneContext) {
+    const { p1, p2 } = this;
+    const dx = p1.x - p2.x, dy = p1.y - p2.y;
+    const d = Math.hypot(dx, dy);
+    const separation = MarbleMaze.BALL * 2;
+    if (d >= separation) return;
+    const nx = d > 1e-6 ? dx / d : 1, ny = d > 1e-6 ? dy / d : 0;
+    const push = (separation - d) / 2;
+    p1.x += nx * push; p1.y += ny * push;
+    p2.x -= nx * push; p2.y -= ny * push;
+    const approach = (p1.vx - p2.vx) * nx + (p1.vy - p2.vy) * ny;
+    if (approach < 0) {
+      const impulse = -0.75 * approach;
+      p1.vx += nx * impulse; p1.vy += ny * impulse;
+      p2.vx -= nx * impulse; p2.vy -= ny * impulse;
+      if (approach < -1.4 && this.bumpCd <= 0) { this.bumpCd = 0.12; ctx.audio.thud(); }
     }
+    this.resolveWalls(ctx, p1);
+    this.resolveWalls(ctx, p2);
+  }
 
-    this.rollX += this.vx * dt;
-    this.rollY += this.vy * dt;
-    this.trail.push(this.bx, this.by);
+  private recordRoll(dt: number) {
+    const { x, y, vx, vy } = this.p1;
+    this.rollX += vx * dt; this.rollY += vy * dt;
+    this.trail.push(x, y);
     if (this.trail.length > 28) this.trail.splice(0, 2);
+  }
 
-    // --- звёзды, ямы, выход --------------------------------------------------
-    for (const s of this.stars) {
-      if (s.taken) continue;
-      if (Math.hypot(s.c + 0.5 - this.bx, s.r + 0.5 - this.by) < (owns(ctx.save, 'maze_magnet') ? 1.15 : 0.42)) {
-        s.taken = true;
-        this.starsTaken++;
-        this.score += 100;
-        audio.pickup();
-        ctx.save.coins += 1;
-        const sx = lay.ox + (s.c + 0.5) * lay.cs, sy = lay.oy + (s.r + 0.5) * lay.cs;
-        r.popup(sx, sy - 14, '+100', '#ffd166');
-        r.burst(sx, sy, 14, 160, '#ffd166', 0.5);
-        ctx.input.vibrate(12);
+  private checkHoles(ctx: SceneContext, ball: Marble, by: Pilot) {
+    for (let i = 0; i < this.holes.length; i++) {
+      const hole = this.holes[i];
+      if (i === this.bridgedHole || Math.hypot(hole.x - ball.x, hole.y - ball.y) >= MarbleMaze.HOLE_FALL) continue;
+      if (this.bridgedHole < 0 && owns(ctx.save, 'maze_bridge')) {
+        this.bridgedHole = i;
+        this.announce(ctx, 'bridge', by, i);
+        continue;
       }
+      ball.motion = 'fall';
+      ball.elapsed = 0;
+      ball.vx = ball.vy = 0;
+      ball.fallX = hole.x; ball.fallY = hole.y;
+      this.timeLeft = Math.max(1, this.timeLeft - 3);
+      this.announce(ctx, 'fall', by, i);
+      return;
     }
-    for (const hl of this.holes) {
-      if (hl.x < 0) continue; // яма закрыта мостиком
-      if (Math.hypot(hl.x - this.bx, hl.y - this.by) < MarbleMaze.HOLE_FALL) {
-        if (this.bridges > 0) {
-          // Мостик из магазина: первая яма уровня просто закрывается.
-          this.bridges--;
-          r.popup(lay.ox + hl.x * lay.cs, lay.oy + hl.y * lay.cs - 16, 'мостик', '#c9a36b');
-          audio.pickup();
-          hl.x = -99;
-          continue;
-        }
-        this.state = 'fall';
-        this.stateT = 0;
-        this.fallX = hl.x; this.fallY = hl.y;
-        this.timeLeft = Math.max(1, this.timeLeft - 3);
-        audio.thud();
-        ctx.input.vibrate(40);
-        r.popup(lay.ox + hl.x * lay.cs, lay.oy + hl.y * lay.cs - 16, '−3 с', '#ff8080');
-        return;
-      }
-    }
-    if (Math.hypot(this.cols - 0.5 - this.bx, this.rows - 0.5 - this.by) < 0.33) {
-      this.state = 'win';
-      this.stateT = 0;
-      const gain = 300 * this.level + Math.floor(this.timeLeft) * 10;
-      this.score += gain;
+  }
+
+  private announce(ctx: SceneContext, e: MazeEvent, by: Pilot, i: number, gain = 0) {
+    this.playEvent(ctx, e, by, i, gain);
+    if (duel.connected) duel.sendEvent({ e, by, i, gain, lv: this.level, seed: this.duelSeed, seq: ++this.eventSeq });
+  }
+
+  private playEvent(ctx: SceneContext, e: MazeEvent, by: Pilot, i: number, gain: number) {
+    const { r, audio, input } = ctx;
+    const { cs, ox, oy } = this.layout(ctx);
+    const local = !duel.connected || by === (duel.isHost ? 1 : 2);
+    if (e === 'star') {
+      const s = this.stars[i];
+      const x = ox + (s.c + 0.5) * cs, y = oy + (s.r + 0.5) * cs;
+      ctx.save.coins++;
+      audio.pickup();
+      r.popup(x, y - 14, '+100', '#ffd166');
+      r.burst(x, y, 14, 160, '#ffd166', 0.5);
+      if (local) input.vibrate(12);
+    } else if (e === 'win') {
+      const x = ox + (this.cols - 0.5) * cs, y = oy + (this.rows - 0.5) * cs;
       ctx.save.coins += 3;
       audio.win();
-      ctx.input.vibrate(30);
-      const ex = lay.ox + (this.cols - 0.5) * lay.cs, ey = lay.oy + (this.rows - 0.5) * lay.cs;
-      r.popup(ex, ey - 24, `+${gain}`, '#7dffb0', 18);
-      r.burst(ex, ey, 40, 260, '#7dffb0', 0.8);
+      if (local) input.vibrate(30);
+      r.popup(x, y - 24, `+${gain}`, '#7dffb0', 18);
+      r.burst(x, y, 40, 260, '#7dffb0', 0.8);
       r.flash('#7dffb0', 0.15);
+    } else {
+      const hole = this.holes[i];
+      const x = ox + hole.x * cs, y = oy + hole.y * cs;
+      if (e === 'bridge') {
+        r.popup(x, y - 16, 'мостик', '#c9a36b');
+        audio.pickup();
+      } else {
+        audio.thud();
+        if (local) input.vibrate(40);
+        r.popup(x, y - 16, '−3 с', '#ff8080');
+      }
     }
+  }
+
+  private sendBoard() {
+    const packet = this.snapshot;
+    const { bt, st } = packet;
+    packet.lv = this.level;
+    packet.tm = milli(this.timeLeft);
+    packet.sc = this.score;
+    st.length = 1;
+    st[0] = this.starsTaken;
+    for (let i = 0; i < this.stars.length; i++) if (this.stars[i].taken) st.push(i);
+    bt[0] = this.duelSeed;
+    bt[1] = milli(this.t);
+    bt[2] = 0;
+    for (let i = 0; i < this.buttons.length; i++) if (this.buttons[i].pressed) bt[2] |= 1 << i;
+    bt[3] = this.bridgedHole;
+    for (let i = 0; i < 2; i++) {
+      const ball = i === 0 ? this.p1 : this.p2;
+      const pose = i === 0 ? packet.p1 : packet.p2;
+      pose[0] = milli(ball.x / this.cols); pose[1] = milli(ball.y / this.rows);
+      pose[2] = milli(ball.vx); pose[3] = milli(ball.vy);
+      bt[4 + i] = ball.motion === 'roll' ? 0 : (ball.motion === 'fall' ? 1 : -1) * milli(1 + ball.elapsed);
+    }
+    duel.sendState(packet, 50);
+  }
+
+  private onDuelMessage = (m: Record<string, unknown>) => {
+    const ctx = this.ctxRef;
+    if (!ctx || !duel.connected || m.game !== this.name || this.duelSeed !== duel.seed) return;
+    if (duel.isHost) {
+      const { lx, ly, br } = m;
+      if (m.t !== 'state' || !finite(lx) || !finite(ly) || typeof br !== 'boolean' || Math.abs(lx) > 1 || Math.abs(ly) > 1) return;
+      const mag = Math.max(1, Math.hypot(lx, ly));
+      this.guestInput.lx = lx / mag;
+      this.guestInput.ly = ly / mag;
+      this.guestInput.br = br;
+      this.guestInput.at = performance.now();
+      return;
+    }
+    if (m.t === 'state') this.receiveBoard(ctx, m);
+    if (m.t === 'evt') this.receiveEvent(ctx, m);
+  };
+
+  private receiveBoard(ctx: SceneContext, m: Record<string, unknown>) {
+    const { p1, p2, lv, tm, sc, st, bt } = m;
+    if (!isPose(p1) || !isPose(p2) || !isBoardTick(bt) || !finite(lv) || !Number.isSafeInteger(lv) || lv < this.level
+      || !finite(tm) || tm < 0 || tm > 99 || !finite(sc) || !Number.isSafeInteger(sc) || sc < this.score
+      || !Array.isArray(st) || st.length < 1 || st.length > 121
+      || !st.every((i: unknown): i is number => finite(i) && Number.isSafeInteger(i) && i >= 0)) return;
+    const [seed, clock, plates, bridge, motion1, motion2] = bt;
+    if (seed !== this.duelSeed || clock < 0 || clock <= this.hostClock
+      || !Number.isInteger(plates) || plates < 0 || plates > 3 || !Number.isInteger(bridge) || bridge < -1 || bridge >= 120
+      || Math.min(motion1, motion2) < -(1 + MarbleMaze.WIN_S) || Math.max(motion1, motion2) > 1 + MarbleMaze.FALL_S
+      || (motion1 !== 0 && Math.abs(motion1) < 1) || (motion2 !== 0 && Math.abs(motion2) < 1)) return;
+
+    const snap = this.hostClock === -Infinity || lv !== this.level || tm === 0;
+    if (lv > this.level) { this.level = lv; this.buildLevel(); }
+    this.hostClock = clock;
+    if (tm <= 5 && Math.ceil(tm) !== Math.ceil(this.timeLeft) && this.shell.phase === 'playing') ctx.audio.beep(false);
+    this.timeLeft = tm;
+    if (tm === 0 && !this.over) { this.over = true; ctx.audio.fail(); }
+    this.score = sc;
+    this.starsTaken = st[0];
+    for (let i = 1; i < st.length; i++) {
+      const star = this.stars[st[i]];
+      if (star) star.taken = true;
+    }
+    if (bridge >= 0 && this.holes[bridge]) this.bridgedHole = bridge;
+    for (let i = 0; i < this.buttons.length; i++) {
+      const btn = this.buttons[i];
+      const pressed = (plates & (1 << i)) !== 0;
+      if (pressed && !btn.pressed) this.plateFx(ctx, btn);
+      btn.pressed = pressed;
+    }
+    this.applyPose(this.p1, p1, motion1, snap);
+    this.applyPose(this.p2, p2, motion2, snap);
+  }
+
+  private applyPose(ball: Marble, pose: Pose, phase: number, snap: boolean) {
+    const motion = phase === 0 ? 'roll' : phase > 0 ? 'fall' : 'win';
+    ball.tx = pose[0] * this.cols; ball.ty = pose[1] * this.rows;
+    const respawn = ball.motion === 'fall' && motion === 'roll';
+    if (snap || respawn || Math.hypot(ball.tx - ball.x, ball.ty - ball.y) > 1.25) {
+      ball.x = ball.px = ball.tx; ball.y = ball.py = ball.ty;
+      if (ball === this.p1) this.trail.length = 0;
+    }
+    if (ball === this.p2 && (respawn || motion !== 'roll')) this.leverX = this.leverY = 0;
+    ball.vx = pose[2]; ball.vy = pose[3];
+    ball.motion = motion;
+    ball.elapsed = phase === 0 ? 0 : Math.abs(phase) - 1;
+  }
+
+  private receiveEvent(ctx: SceneContext, m: Record<string, unknown>) {
+    const { e, by, i, gain, lv, seq } = m;
+    if (m.seed !== this.duelSeed || !finite(lv) || !Number.isSafeInteger(lv) || lv < this.level
+      || !finite(seq) || !Number.isSafeInteger(seq) || seq <= this.lastEvent || (by !== 1 && by !== 2)
+      || !finite(i) || !Number.isInteger(i) || !finite(gain) || gain < 0
+      || (e !== 'star' && e !== 'fall' && e !== 'win' && e !== 'bridge')) return;
+    if (e === 'win' ? i !== -1 || gain <= 0 : i < 0 || i >= 120) return;
+    if (lv > this.level) { this.level = lv; this.buildLevel(); }
+    if (e === 'star') {
+      const star = this.stars[i];
+      if (!star) return;
+      star.taken = true;
+    } else if (e !== 'win') {
+      if (!this.holes[i]) return;
+      if (e === 'bridge') this.bridgedHole = i;
+    }
+    this.lastEvent = seq;
+    this.playEvent(ctx, e, by, i, gain);
+  }
+
+  private marbleScale(ball: Marble) {
+    if (ball.motion === 'fall') return clamp(1 - ball.elapsed / MarbleMaze.FALL_S, 0, 1);
+    if (ball.motion === 'win') return clamp(1 - ball.elapsed / MarbleMaze.WIN_S, 0.1, 1);
+    return 1;
   }
 
   private layout(ctx: SceneContext) {
@@ -753,6 +971,7 @@ export class MarbleMaze implements Scene {
     const pen = { tiltX: this.leverX, tiltY: this.leverY };
     const g = r.ctx;
     const w = ctx.w;
+    const guest = duel.connected && !duel.isHost;
 
     r.camera();
     const { cs, ox, oy } = this.layout(ctx);
@@ -788,8 +1007,9 @@ export class MarbleMaze implements Scene {
     // Cavities (cached sprite, skip bridged holes)
     const holeSp = this.getHoleSprite(cs);
     const holeHalf = this.holeSpriteSize * 0.5;
-    for (const hl of this.holes) {
-      if (hl.x < 0) continue;
+    for (let i = 0; i < this.holes.length; i++) {
+      if (i === this.bridgedHole) continue;
+      const hl = this.holes[i];
       const hx = ox + hl.x * cs, hy = oy + hl.y * cs;
       g.drawImage(holeSp, hx - holeHalf, hy - holeHalf, this.holeSpriteSize, this.holeSpriteSize);
     }
@@ -875,8 +1095,8 @@ export class MarbleMaze implements Scene {
 
     // Timed gates
     for (const gt of this.gates) {
-      const closed = this.gateClosed(gt);
-      const ph = ((this.t + gt.phase) % gt.period) / gt.period;
+      const ph = this.gatePhase(gt);
+      const closed = ph < 0.55;
       const x0 = ox + gt.x0 * cs, y0 = oy + gt.y0 * cs, x1 = ox + gt.x1 * cs, y1 = oy + gt.y1 * cs;
       g.lineCap = 'round';
       if (closed) {
@@ -898,16 +1118,14 @@ export class MarbleMaze implements Scene {
     r.drawParticles();
 
     // Player marble with cached glancing light
-    const ix = this.pbx + (this.bx - this.pbx) * alpha, iy = this.pby + (this.by - this.pby) * alpha;
-    let scale = 1;
-    if (this.state === 'fall') scale = clamp(1 - this.stateT / 0.6, 0, 1);
-    if (this.state === 'win') scale = clamp(1 - this.stateT / 0.9, 0.1, 1);
+    const { p1, p2 } = this;
+    const ix = p1.px + (p1.x - p1.px) * alpha, iy = p1.py + (p1.y - p1.py) * alpha;
     const px = ox + ix * cs, py = oy + iy * cs;
-    const br = cs * MarbleMaze.BALL * scale;
+    const br = cs * MarbleMaze.BALL * this.marbleScale(p1);
     if (br > 0.5) {
       const shade = this.getMarbleShade();
       r.circle(px + 3 + pen.tiltX * 5, py + 5 + pen.tiltY * 5, br, 'rgba(0,0,0,0.44)');
-      r.circle(px, py, br, skinColor(ctx.save, 'ball', '#ffa56b'));
+      r.circle(px, py, br, guest ? '#ffa56b' : skinColor(ctx.save, 'ball', '#ffa56b'));
       // Rolling meridian bands
       g.save();
       g.beginPath(); g.arc(px, py, br, 0, TAU); g.clip();
@@ -924,11 +1142,11 @@ export class MarbleMaze implements Scene {
     }
 
     // Partner marble (multiplayer)
-    if (duel.connected) {
-      const ip2x = this.pp2x + (this.p2x - this.pp2x) * alpha;
-      const ip2y = this.pp2y + (this.p2y - this.pp2y) * alpha;
+    const p2br = cs * MarbleMaze.BALL * this.marbleScale(p2);
+    if (duel.connected && p2br > 0.5) {
+      const ip2x = p2.px + (p2.x - p2.px) * alpha;
+      const ip2y = p2.py + (p2.y - p2.py) * alpha;
       const p2x = ox + ip2x * cs, p2y = oy + ip2y * cs;
-      const p2br = cs * MarbleMaze.BALL;
       const shade = this.getMarbleShade();
       r.circle(p2x + 3 + pen.tiltX * 5, p2y + 5 + pen.tiltY * 5, p2br, 'rgba(0,0,0,0.44)');
       r.circle(p2x, p2y, p2br, '#ffd166');
@@ -959,6 +1177,7 @@ export class MarbleMaze implements Scene {
       g.strokeStyle = 'rgba(235,242,234,0.22)'; g.lineWidth = 1;
       g.beginPath(); g.moveTo(cx - R, cy); g.lineTo(cx + R, cy); g.moveTo(cx, cy - R); g.lineTo(cx, cy + R); g.stroke();
       r.circle(cx + this.leverX * (R - 5), cy + this.leverY * (R - 5), 5, ctx.pen.button ? '#ffd166' : '#FFAE73');
+      if (duel.connected) r.label(guest ? 'P2' : 'P1', cx + R + 8, cy, 12, guest ? '#ffd166' : '#ffae73', 'left', 800);
     }
     r.restore();
     this.shell.render(ctx);
