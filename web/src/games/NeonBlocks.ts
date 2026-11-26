@@ -61,6 +61,9 @@ export class NeonBlocks implements Scene {
   private paddleVel = 0;
   private boost = 0;
   private bound = false;
+  private bgCanvas: HTMLCanvasElement | null = null;
+  private bgKey = '';
+  private impacts: { x: number; y: number; t: number; color: string }[] = [];
 
   private static readonly COLS = 10;
   private static readonly TOP = 58;
@@ -93,6 +96,7 @@ export class NeonBlocks implements Scene {
     this.paddle.reset(ctx.w / 2, 0);
     this.rivalX = ctx.w / 2;
     this.paddleVel = 0; this.boost = 0; this.holdCharge = 0;
+    this.impacts.length = 0;
     if (!this.bound) { ctx.input.onEvent(this.onEvent); this.bound = true; }
     ctx.r.camX = ctx.w / 2; ctx.r.camY = ctx.h / 2;
     ctx.r.camZoom = 1; ctx.r.camRot = 0;
@@ -203,6 +207,8 @@ export class NeonBlocks implements Scene {
 
     if (this.note) { this.note.t -= dt; if (this.note.t <= 0) this.note = null; }
     for (const b of this.bricks) b.hit = Math.max(0, b.hit - dt);
+    for (const imp of this.impacts) imp.t -= dt;
+    compact(this.impacts, (imp) => imp.t > 0);
 
     // Уровень пройден
     if (this.clearT > 0) {
@@ -261,8 +267,8 @@ export class NeonBlocks implements Scene {
         b.x += b.vx * dt / steps;
         b.y += b.vy * dt / steps;
 
-        if (b.x < BR) { b.x = BR; b.vx = Math.abs(b.vx); audio.bounce(0.9); }
-        if (b.x > ctx.w - BR) { b.x = ctx.w - BR; b.vx = -Math.abs(b.vx); audio.bounce(0.9); }
+        if (b.x < BR) { b.x = BR; b.vx = Math.abs(b.vx); audio.bounce(0.9); this.addImpact(1, b.y, '#A0F2DB'); }
+        if (b.x > ctx.w - BR) { b.x = ctx.w - BR; b.vx = -Math.abs(b.vx); audio.bounce(0.9); this.addImpact(ctx.w - 1, b.y, '#A0F2DB'); }
 
         // Нижняя ракетка (Игрок 1)
         if (b.vy > 0 && b.y + BR >= py && b.y - BR <= py + NeonBlocks.PADDLE_H &&
@@ -291,6 +297,7 @@ export class NeonBlocks implements Scene {
           }
           b.y = py - BR;
           this.combo = 0;
+          this.addImpact(b.x, py, b.fire > 0 ? '#4ae8ff' : '#ff7ab8');
           audio.bounce(1.1 + b.fire * 0.15);
         }
 
@@ -298,6 +305,7 @@ export class NeonBlocks implements Scene {
           if (b.y < 46 + BR) {
             b.y = 46 + BR;
             b.vy = Math.abs(b.vy);
+            this.addImpact(b.x, 45, '#A0F2DB');
             audio.bounce(0.9);
           }
         } else {
@@ -484,52 +492,149 @@ export class NeonBlocks implements Scene {
     }
   }
 
+  private addImpact(x: number, y: number, color: string) {
+    if (this.impacts.length >= 10) this.impacts.shift();
+    this.impacts.push({ x, y, t: 0.22, color });
+  }
+
+  private ensureBg(ctx: SceneContext) {
+    const w = ctx.w, h = ctx.h, dpr = ctx.r.dpr;
+    const key = `${w}x${h}x${dpr.toFixed(2)}x${duel.connected ? 1 : 0}`;
+    if (this.bgCanvas && this.bgKey === key) return;
+    if (!this.bgCanvas) this.bgCanvas = document.createElement('canvas');
+    this.bgCanvas.width = Math.max(1, Math.round(w * dpr));
+    this.bgCanvas.height = Math.max(1, Math.round(h * dpr));
+    this.bgKey = key;
+    const g = this.bgCanvas.getContext('2d');
+    if (!g) return;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // Глубокий оптический фон лайтбокса
+    const grad = g.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, '#080c1c');
+    grad.addColorStop(0.5, '#121834');
+    grad.addColorStop(1, '#0b1024');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, w, h);
+
+    // Мягкая подсветка лайтбокса за мозаикой блоков
+    const lightY = duel.connected ? h * 0.48 : h * 0.32;
+    const rad = Math.max(w, h) * 0.58;
+    const rg = g.createRadialGradient(w * 0.5, lightY, 10, w * 0.5, lightY, rad);
+    rg.addColorStop(0, 'rgba(36, 85, 104, 0.34)');
+    rg.addColorStop(0.55, 'rgba(26, 16, 56, 0.16)');
+    rg.addColorStop(1, 'rgba(8, 12, 28, 0)');
+    g.fillStyle = rg;
+    g.fillRect(0, 0, w, h);
+
+    // Мозаичная сетка оптического стола
+    const startY = duel.connected ? 0 : 46;
+    g.strokeStyle = 'rgba(160, 242, 219, 0.045)';
+    g.lineWidth = 1;
+    g.beginPath();
+    for (let x = 0; x <= w; x += 40) { g.moveTo(x, startY); g.lineTo(x, h); }
+    for (let y = startY; y <= h; y += 40) { g.moveTo(0, y); g.lineTo(w, y); }
+    g.stroke();
+
+    // Чёткие направляющие границы отскока
+    g.fillStyle = 'rgba(160, 242, 219, 0.22)';
+    g.fillRect(0, startY, 2, h - startY);
+    g.fillRect(w - 2, startY, 2, h - startY);
+    if (!duel.connected) {
+      g.fillStyle = 'rgba(235, 242, 234, 0.26)';
+      g.fillRect(0, 44, w, 2);
+      g.fillStyle = 'rgba(160, 242, 219, 0.1)';
+      g.fillRect(0, 46, w, 3);
+    }
+  }
+
   render(ctx: SceneContext, alpha: number) {
     const { r } = ctx;
     const g = r.ctx;
     const w = ctx.w, h = ctx.h;
-    r.gradient([[0, '#0a0620'], [1, '#1a0a2e']]);
+    this.ensureBg(ctx);
 
     r.camera();
+    if (this.bgCanvas) g.drawImage(this.bgCanvas, 0, 0, w, h);
     const { margin, bw, py, py2, topY } = this.geo(ctx);
 
-    // сетка-перспектива на фоне
-    g.strokeStyle = 'rgba(255,122,184,0.07)';
-    g.lineWidth = 1;
-    g.beginPath();
-    const startY = duel.connected ? 0 : 46;
-    for (let x = 0; x <= w; x += 40) { g.moveTo(x, startY); g.lineTo(x, h); }
-    const sh = (this.t * 20) % 40;
-    for (let y = startY + sh; y <= h; y += 40) { g.moveTo(0, y); g.lineTo(w, y); }
-    g.stroke();
-    if (!duel.connected) {
-      g.fillStyle = 'rgba(255,255,255,0.08)';
-      g.fillRect(0, 44, w, 2);
-    }
-
-    // блоки
+    // Огранённые стеклянные блоки мозаики
     for (const k of this.bricks) {
       if (k.hp <= 0) continue;
       const x = margin + k.c * bw + 2, y = topY + k.r * (NeonBlocks.BRICK_H + 4);
       const bwid = bw - 4, bh = NeonBlocks.BRICK_H;
       const color = HP_COLORS[(k.hp - 1) % HP_COLORS.length];
-      r.glow(x + bwid / 2, y + bh / 2, bwid * 0.75, color, 0.16);
-      r.roundRect(x, y, bwid, bh, 4, k.hit > 0 ? '#ffffff' : color);
-      r.roundRect(x + 2, y + 2, bwid - 4, bh * 0.35, 2, 'rgba(255,255,255,0.28)');
-      r.roundRect(x + 2, y + bh - 5, bwid - 4, 3, 1.5, 'rgba(0,0,0,0.22)');
+      const flash = k.hit > 0;
+
+      // Тень под стеклом для глубины над лайтбоксом
+      g.fillStyle = 'rgba(4, 6, 16, 0.5)';
+      g.fillRect(x + 1.5, y + 2.5, bwid, bh);
+
+      // Основная стеклянная плитка
+      r.roundRect(x, y, bwid, bh, 3.5, flash ? '#ffffff' : color);
+
+      if (!flash) {
+        // Верхняя и левая световые фаски
+        g.fillStyle = 'rgba(255, 255, 255, 0.34)';
+        g.beginPath();
+        g.moveTo(x + 2, y + 1);
+        g.lineTo(x + bwid - 2, y + 1);
+        g.lineTo(x + bwid - 5, y + 5.5);
+        g.lineTo(x + 5, y + 5.5);
+        g.closePath();
+        g.fill();
+
+        // Нижняя глубокая грань стекла
+        g.fillStyle = 'rgba(6, 10, 26, 0.34)';
+        g.beginPath();
+        g.moveTo(x + 5, y + bh - 5);
+        g.lineTo(x + bwid - 5, y + bh - 5);
+        g.lineTo(x + bwid - 2, y + bh - 1);
+        g.lineTo(x + 2, y + bh - 1);
+        g.closePath();
+        g.fill();
+
+        // Тонкая диагональная грань блика
+        g.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+        g.lineWidth = 1;
+        g.beginPath();
+        g.moveTo(x + 6, y + bh - 4);
+        g.lineTo(x + 14, y + 4);
+        g.stroke();
+      } else {
+        r.glow(x + bwid / 2, y + bh / 2, bwid * 0.8, '#ffffff', 0.35);
+      }
+
+      // Чёткая окантовка плитки
+      r.roundRect(x + 0.5, y + 0.5, bwid - 1, bh - 1, 3.5, 'rgba(255, 255, 255, 0.32)', true);
+
       if (k.max > 1) {
-        for (let i = 0; i < k.hp; i++) r.circle(x + bwid / 2 + (i - (k.hp - 1) / 2) * 7, y + bh / 2 + 1, 1.8, 'rgba(10,6,32,0.7)');
+        for (let i = 0; i < k.hp; i++) {
+          const px = x + bwid / 2 + (i - (k.hp - 1) / 2) * 7.5;
+          const pyc = y + bh / 2 + 0.5;
+          r.circle(px, pyc, 2.3, 'rgba(8, 12, 28, 0.78)');
+          r.circle(px, pyc, 1.3, '#EBF2EA');
+        }
       }
     }
 
-    // бонусы
+    // Бонусы — огранённые капсулы
     for (const dr of this.drops) {
       const info = DROP_INFO[dr.kind];
-      r.glow(dr.x, dr.y, 26, info.color, 0.5);
-      r.roundRect(dr.x - 15, dr.y - 9, 30, 18, 9, '#140a26');
+      r.glow(dr.x, dr.y, 24, info.color, 0.42);
+      r.roundRect(dr.x - 15, dr.y - 9, 30, 18, 9, 'rgba(12, 18, 38, 0.9)');
+      r.roundRect(dr.x - 12, dr.y - 7, 24, 5, 2.5, 'rgba(255, 255, 255, 0.16)');
       r.roundRect(dr.x - 15, dr.y - 9, 30, 18, 9, info.color, true);
       r.text(info.label, dr.x, dr.y + 0.5, 11, info.color, 'center', 800);
     }
+
+    // Импульсы отскока на границах и ракетках
+    for (const imp of this.impacts) {
+      const k = imp.t / 0.22;
+      g.globalAlpha = k * 0.85;
+      r.ring(imp.x, imp.y, 4 + (1 - k) * 18, imp.color, 1.8);
+    }
+    g.globalAlpha = 1;
 
     r.drawParticles();
 
@@ -537,18 +642,27 @@ export class NeonBlocks implements Scene {
     const half = this.paddleW / 2;
     if (duel.connected) {
       const rx = this.rivalX;
-      r.glow(rx, py2 + 5, half * 1.3, '#ffd166', 0.4);
+      r.glow(rx, py2 + 5, half * 1.2, '#ffd166', 0.35);
+      r.roundRect(rx - half, py2 + 2, this.paddleW, NeonBlocks.PADDLE_H, 5, 'rgba(4,6,16,0.5)');
       r.roundRect(rx - half, py2, this.paddleW, NeonBlocks.PADDLE_H, 5, '#ffd166');
-      r.roundRect(rx - half + 4, py2 + 2, this.paddleW - 8, 3, 1.5, 'rgba(255,255,255,0.8)');
+      r.roundRect(rx - half + 4, py2 + 2, this.paddleW - 8, 3, 1.5, 'rgba(255,255,255,0.82)');
     }
 
-    // нижняя ракетка (игрок 1)
+    // нижняя ракетка (игрок 1) — оптическая призма
     const px = this.paddle.x;
-    const pc = this.wideT > 0 ? '#5ad2ff' : '#ffffff';
-    r.glow(px, py + 5, half * 1.3, this.wideT > 0 ? '#5ad2ff' : '#ff7ab8', 0.4);
-    r.roundRect(px - half, py, this.paddleW, NeonBlocks.PADDLE_H, 5, pc);
-    r.roundRect(px - half + 4, py + 6, this.paddleW - 8, 3, 1.5, 'rgba(255,122,184,0.9)');
-    if (this.wideT > 0 && this.wideT < 3 && Math.sin(this.t * 20) > 0) {
+    const wide = this.wideT > 0;
+    const accent = wide ? '#5ad2ff' : '#ff7ab8';
+    r.glow(px, py + 5, half * 1.25, accent, 0.35);
+    r.roundRect(px - half, py + 2.5, this.paddleW, NeonBlocks.PADDLE_H, 5, 'rgba(4, 6, 16, 0.55)');
+    r.roundRect(px - half, py, this.paddleW, NeonBlocks.PADDLE_H, 5, wide ? '#5ad2ff' : '#EBF2EA');
+    r.roundRect(px - half + 3, py + 1.5, this.paddleW - 6, 2.5, 1.2, 'rgba(255, 255, 255, 0.85)');
+    r.roundRect(px - half + 4, py + 5.5, this.paddleW - 8, 3, 1.5, accent);
+    // Встроенный индикатор заряда огня прямо в ракетке
+    if (this.holdCharge > 0.05) {
+      const ch = clamp(this.holdCharge / 1.2, 0, 1);
+      r.roundRect(px - half + 6, py + 3.5, (this.paddleW - 12) * ch, 3, 1.5, ch >= 1 ? '#ffd166' : '#4ae8ff');
+    }
+    if (wide && this.wideT < 3 && Math.sin(this.t * 20) > 0) {
       r.roundRect(px - half, py, this.paddleW, NeonBlocks.PADDLE_H, 5, '#ff7ab8', true);
     }
 
@@ -557,21 +671,20 @@ export class NeonBlocks implements Scene {
       const x = b.px + (b.x - b.px) * alpha, y = b.py + (b.y - b.py) * alpha;
       const bRad = NeonBlocks.BALL_R + (b.fire || 0) * 1.8;
       const fireCol = b.owner === 'p1' ? '#4ae8ff' : '#ff5a36';
+      const rimCol = b.fire > 0 ? fireCol : (this.slowT > 0 ? '#7dffb0' : '#ff7ab8');
 
       if (!b.stuck) {
         const sp = Math.hypot(b.vx, b.vy) || 1;
         for (let i = 1; i <= (b.fire > 0 ? 6 : 4); i++) {
           g.globalAlpha = 0.28 - i * 0.04;
-          const trCol = b.fire > 0 ? fireCol : '#ff7ab8';
-          r.circle(x - (b.vx / sp) * i * 7, y - (b.vy / sp) * i * 7, Math.max(1, bRad - i * 0.8), trCol);
+          r.circle(x - (b.vx / sp) * i * 6.5, y - (b.vy / sp) * i * 6.5, Math.max(1.2, bRad - i * 0.85), rimCol);
         }
         g.globalAlpha = 1;
       }
-      r.glow(x, y, 22 + (b.fire || 0) * 12, b.fire > 0 ? fireCol : (this.slowT > 0 ? '#7dffb0' : '#ff7ab8'), 0.75);
+      r.glow(x, y, 20 + (b.fire || 0) * 11, rimCol, 0.68);
       r.circle(x, y, bRad, '#ffffff');
-      if (b.fire > 0) {
-        r.ring(x, y, bRad + 2, fireCol, 2);
-      }
+      r.ring(x, y, bRad + 0.5, rimCol, b.fire > 0 ? 2 : 1.4);
+      r.circle(x - bRad * 0.3, y - bRad * 0.3, Math.max(1.2, bRad * 0.25), '#EBF2EA');
     }
 
     r.drawPopups();

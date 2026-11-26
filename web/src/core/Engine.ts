@@ -3,6 +3,7 @@ import { Renderer } from './Renderer';
 import { AudioBus } from './AudioBus';
 import { duel } from './Duel';
 import { GAME_PRICES, UNLOCKS_ENABLED } from './version';
+import { GAMES, modeOf } from './ArcadeCatalog';
 
 export interface SceneContext {
   pen: PenState;
@@ -247,9 +248,17 @@ export class Engine {
     this.renderer.reset();
     this.current = next;
     this.ctx.scene = name;
+    const mode = modeOf(name);
+    this.input.setSurfaceMode(mode);
+    if (mode !== 'air') {
+      this.lostShown = 0;
+      this.wasLost = false;
+    }
     // У меню одна тема на оба экрана, у каждой игры — своя.
-    this.ctx.audio.music(name === 'title' || name === 'hub' ? 'menu' : name);
-    this.ctx.audio.musicLevel(1);
+    const track = name === 'title' || name === 'hub'
+      ? 'menu'
+      : (GAMES.find((g) => g.id === name)?.music ?? name);
+    this.ctx.audio.music(track);
     this.acc = 0;
     next.enter(this.ctx, payload);
   }
@@ -261,11 +270,15 @@ export class Engine {
   }
 
   private started = false;
+  private rafId = 0;
+  private loopGen = 0;
 
   /** Свернули приложение: останавливаем цикл и ставим игру на паузу. */
   suspend() {
     if (!this.running) return;
     this.running = false;
+    this.loopGen++;
+    if (this.rafId) { cancelAnimationFrame(this.rafId); this.rafId = 0; }
     this.current?.suspend?.(this.ctx);
     persist(this.ctx.save);
     pushCloud(this.ctx.save, true);
@@ -280,12 +293,13 @@ export class Engine {
     this.running = true;
     this.last = performance.now();
     this.acc = 0;
-    requestAnimationFrame(this.frame);
+    const gen = ++this.loopGen;
+    this.rafId = requestAnimationFrame((now) => this.frame(now, gen));
   }
 
-  private frame = (now: number) => {
-    if (!this.running) return;
-    requestAnimationFrame(this.frame);
+  private frame = (now: number, gen: number) => {
+    if (!this.running || gen !== this.loopGen) return;
+    this.rafId = requestAnimationFrame((t) => this.frame(t, gen));
     (window as unknown as { __frames: number }).__frames = ((window as unknown as { __frames?: number }).__frames ?? 0) + 1;
 
     let elapsed = (now - this.last) / 1000;
@@ -339,7 +353,7 @@ export class Engine {
   /** Поверх любой сцены: «перо отключилось» и текст пойманной ошибки. */
   private overlay(dt: number) {
     const r = this.renderer;
-    const lost = this.ctx.pen.penLost;
+    const lost = this.ctx.pen.penLost && modeOf(this.ctx.scene) === 'air';
     if (lost && !this.wasLost) {
       // Перо пропало посреди игры — ставим паузу, иначе раунд проигран зря.
       this.current?.suspend?.(this.ctx);

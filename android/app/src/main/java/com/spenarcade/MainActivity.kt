@@ -13,7 +13,7 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var webView: WebView
     private lateinit var bridge: SPenBridge
-    private lateinit var games: PlayGamesBridge
+    private lateinit var hoverTracker: HoverTiltTracker
     private lateinit var nearby: NearbyBridge
     private lateinit var ruStore: RuStoreBridge
 
@@ -49,10 +49,10 @@ class MainActivity : ComponentActivity() {
         bridge = SPenBridge(this, webView)
         // Имя ровно "SPenNative" — под него написан web/src/input/PenInput.ts
         webView.addJavascriptInterface(bridge, "SPenNative")
-        HoverTiltTracker(bridge).attach(webView)
+        hoverTracker = HoverTiltTracker(bridge).apply { attach(webView) }
 
         // Лидеры и облачное сохранение — отдельным объектом в JS.
-        games = PlayGamesBridge(this, webView)
+        val games = PlayGamesBridge(this, webView)
         webView.addJavascriptInterface(games, "PlayGamesNative")
         games.start()
 
@@ -105,6 +105,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        hoverTracker.reset()
         webView.onPause()
         super.onPause()
     }

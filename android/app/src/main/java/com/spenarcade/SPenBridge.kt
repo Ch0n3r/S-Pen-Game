@@ -19,10 +19,10 @@ import kotlin.math.abs
  *
  * Два независимых канала ввода сводятся в один поток состояния пера:
  *
- *  1. AIR MOTION (перо в воздухе) — SDK отдаёт ТОЛЬКО дельты угловой скорости
- *     (deltaX/deltaY в градусах за тик). Абсолютного наклона в воздухе не
+ *  1. AIR MOTION (перо в воздухе) — SDK отдаёт ТОЛЬКО дельты углового движения
+ *     (deltaX/deltaY в условной доле [-1..1] за тик). Абсолютного наклона в воздухе не
  *     существует: гироскоп пера не знает, где «ноль». Поэтому дельты
- *     интегрируются с утечкой к нулю — см. integrateAirMotion.
+ *     интегрируются с утечкой к нулю — см. accumulateAirMotion.
  *
  *  2. HOVER TILT (перо над экраном, <~1.5 см) — MotionEvent.AXIS_TILT даёт
  *     честный АБСОЛЮТНЫЙ угол. Он же гасит накопленный дрейф первого канала.
@@ -62,10 +62,14 @@ class SPenBridge(
     }
 
     // ---- состояние, читаемое из JS ------------------------------------------
+    private val stateLock = Any()
     @Volatile private var tiltX = 0f
     @Volatile private var tiltY = 0f
     @Volatile private var buttonDown = false
+    private var buttonFromFallback = false
+    private var fallbackGraceUntilNs = 0L
     @Volatile private var hovering = false
+    @Volatile private var contact = false
     @Volatile private var hoverX = 0.5f
     @Volatile private var hoverY = 0.5f
     @Volatile private var hoverDistance = 1f
@@ -103,7 +107,6 @@ class SPenBridge(
 
     private var buttonDownAt = 0L
     private var lastPollNs = 0L
-
     private var unitManager: SpenUnitManager? = null
     private var airMotionUnit: SpenUnit? = null
     private var buttonUnit: SpenUnit? = null
@@ -227,18 +230,26 @@ class SPenBridge(
         val unit = manager.getUnit(SpenUnit.TYPE_BUTTON) ?: return
         buttonUnit = unit
         manager.registerSpenEventListener(SpenEventListener { event: SpenEvent ->
-            when (ButtonEvent(event).action) {
-                ButtonEvent.ACTION_DOWN -> {
-                    buttonDown = true
-                    buttonDownAt = System.currentTimeMillis()
-                    emitDiscrete("button_down", 0L)
-                }
-                ButtonEvent.ACTION_UP -> {
-                    buttonDown = false
-                    val held = System.currentTimeMillis() - buttonDownAt
-                    emitDiscrete(if (held >= LONG_PRESS_MS) "button_long" else "button_tap", held)
+            var discreteKind: String? = null
+            var discreteHeld = 0L
+            synchronized(stateLock) {
+                when (ButtonEvent(event).action) {
+                    ButtonEvent.ACTION_DOWN -> {
+                        buttonDown = true
+                        buttonFromFallback = false
+                        buttonDownAt = System.currentTimeMillis()
+                        discreteKind = "button_down"
+                    }
+                    ButtonEvent.ACTION_UP -> {
+                        buttonDown = false
+                        buttonFromFallback = false
+                        val held = System.currentTimeMillis() - buttonDownAt
+                        discreteKind = if (held >= LONG_PRESS_MS) "button_long" else "button_tap"
+                        discreteHeld = held
+                    }
                 }
             }
+            discreteKind?.let { emitDiscrete(it, discreteHeld) }
         }, unit)
     }
 
@@ -254,30 +265,30 @@ class SPenBridge(
      * и последнее отклонение застывает навсегда.
      */
     private fun accumulateAirMotion(deltaX: Float, deltaY: Float) {
-        airEvents++
-        lastDx = deltaX
-        lastDy = deltaY
-        val mag = maxOf(abs(deltaX), abs(deltaY))
-        if (mag > maxDelta) maxDelta = mag
+        synchronized(stateLock) {
+            airEvents++
+            lastDx = deltaX
+            lastDy = deltaY
+            val mag = maxOf(abs(deltaX), abs(deltaY))
+            if (mag > maxDelta) maxDelta = mag
 
-        // Дельты берём как есть: на устройстве их система координат совпадает
-        // с той, в которой игра ждёт наклон. Разворот по ориентации экрана
-        // здесь пробовали — он ломает оси в меню и настройках.
-        val dx = deltaX
-        val dy = deltaY
+            // Дельты берём как есть: на устройстве их система координат совпадает
+            // с той, в которой игра ждёт наклон. Разворот по ориентации экрана
+            // здесь пробовали — он ломает оси в меню и настройках.
+            val dx = deltaX
+            val dy = deltaY
 
-        synchronized(this) {
             pendingDx += dx
             pendingDy += dy
-        }
 
-        airX = (airX + dx * AIR_GAIN).coerceIn(-1.4f, 1.4f)
-        airY = (airY + dy * AIR_GAIN).coerceIn(-1.4f, 1.4f)
-        publish()
+            airX = (airX + dx * AIR_GAIN).coerceIn(-1.4f, 1.4f)
+            airY = (airY + dy * AIR_GAIN).coerceIn(-1.4f, 1.4f)
+            publishLocked()
+        }
     }
 
     /** Сводит оба канала в итоговый наклон. Hover, когда он есть, — истина. */
-    private fun publish() {
+    private fun publishLocked() {
         if (hovering) {
             val hx = ((absRollDeg - biasRollDeg) / FULL_TILT_DEG).coerceIn(-1f, 1f)
             val hy = ((absPitchDeg - biasPitchDeg) / FULL_TILT_DEG).coerceIn(-1f, 1f)
@@ -291,85 +302,160 @@ class SPenBridge(
             tiltX = airX.coerceIn(-1f, 1f)
             tiltY = airY.coerceIn(-1f, 1f)
         }
-        seq++
     }
 
     /**
-     * Вызывается из HoverTiltTracker, пока перо висит над экраном.
+     * Вызывается из HoverTiltTracker, пока перо висит над экраном или касается его.
      * Абсолютный наклон пересиливает накопленный дрейф гироскопа.
+     * hovering остаётся true и при контакте для совместимости с существующими играми.
      */
-    fun onHoverTilt(tiltRad: Float, orientationRad: Float, distance: Float,
-                    nx: Float, ny: Float, press: Float) {
-        hovering = true
-        hoverX = nx
-        hoverY = ny
-        hoverDistance = distance
-        pressure = press
+    fun onSurfaceSample(
+        isContact: Boolean,
+        tiltRad: Float,
+        orientationRad: Float,
+        distance: Float,
+        nx: Float,
+        ny: Float,
+        press: Float
+    ) {
+        synchronized(stateLock) {
+            fallbackGraceUntilNs = 0L
+            hovering = true
+            contact = isContact
+            hoverX = nx
+            hoverY = ny
+            hoverDistance = distance
+            pressure = press
 
-        // AXIS_TILT — угол от перпендикуляра к экрану, getOrientation() — куда наклонён.
-        // Раскладываем на две оси так же, как это делает PointerEvent в вебе.
-        val deg = Math.toDegrees(tiltRad.toDouble()).toFloat()
-        absRollDeg = (deg * Math.sin(orientationRad.toDouble())).toFloat()
-        absPitchDeg = (-deg * Math.cos(orientationRad.toDouble())).toFloat()
+            // AXIS_TILT — угол от перпендикуляра к экрану, getOrientation() — куда наклонён.
+            // Раскладываем на две оси так же, как это делает PointerEvent в вебе.
+            val deg = Math.toDegrees(tiltRad.toDouble()).toFloat()
+            absRollDeg = (deg * Math.sin(orientationRad.toDouble())).toFloat()
+            absPitchDeg = (-deg * Math.cos(orientationRad.toDouble())).toFloat()
 
-        // Первое же hover-событие задаёт нейтраль, если её ещё не брали:
-        // иначе игрок стартует с максимальным отклонением в одну сторону.
-        if (!hoverSeen) {
-            hoverSeen = true
-            biasRollDeg = absRollDeg
-            biasPitchDeg = absPitchDeg
+            // Первое же hover-событие задаёт нейтраль, если её ещё не брали:
+            // иначе игрок стартует с максимальным отклонением в одну сторону.
+            if (!hoverSeen) {
+                hoverSeen = true
+                biasRollDeg = absRollDeg
+                biasPitchDeg = absPitchDeg
+            }
+
+            publishLocked()
+            seq++ // Свежесть экранного ввода: дельты Air Motion этот счётчик не меняют.
         }
-
-        publish()
     }
 
-    fun onHoverExit() { hovering = false }
+    fun onHoverExit(buttonHeld: Boolean = false) {
+        synchronized(stateLock) {
+            hovering = false
+            contact = false
+            hoverDistance = 1f
+            pressure = 0f
+            if (buttonFromFallback) {
+                if (buttonHeld) {
+                    fallbackGraceUntilNs = System.nanoTime() + 120_000_000L
+                } else {
+                    buttonDown = false
+                    buttonFromFallback = false
+                    fallbackGraceUntilNs = 0L
+                }
+            }
+            seq++
+        }
+    }
+
+    fun onContactUp(buttonHeld: Boolean = false) {
+        synchronized(stateLock) {
+            hovering = false
+            contact = false
+            hoverDistance = 1f
+            pressure = 0f
+            if (buttonFromFallback) {
+                if (buttonHeld) {
+                    fallbackGraceUntilNs = System.nanoTime() + 120_000_000L
+                } else {
+                    buttonDown = false
+                    buttonFromFallback = false
+                    fallbackGraceUntilNs = 0L
+                }
+            }
+            seq++
+        }
+    }
+
+    fun clearSurface() {
+        synchronized(stateLock) {
+            hovering = false
+            contact = false
+            hoverDistance = 1f
+            pressure = 0f
+            fallbackGraceUntilNs = 0L
+            if (buttonFromFallback) {
+                buttonDown = false
+                buttonFromFallback = false
+            }
+            seq++
+        }
+    }
 
     /**
      * Боковая кнопка, пойманная как MotionEvent. Нужна, пока SDK не подключён:
      * на устройствах без Air Actions это единственный источник нажатий.
      */
     fun onStylusButton(down: Boolean) {
-        if (connected) return  // при живом SDK источник истины — он
-        if (down && !buttonDown) {
-            buttonDown = true
-            buttonDownAt = System.currentTimeMillis()
-            emitDiscrete("button_down", 0L)
-        } else if (!down && buttonDown) {
-            buttonDown = false
-            val held = System.currentTimeMillis() - buttonDownAt
-            emitDiscrete(if (held >= LONG_PRESS_MS) "button_long" else "button_tap", held)
+        var discreteKind: String? = null
+        var discreteHeld = 0L
+        synchronized(stateLock) {
+            if (connected) return  // при живом SDK источник истины — он
+            if (down && !buttonDown) {
+                buttonDown = true
+                buttonFromFallback = true
+                buttonDownAt = System.currentTimeMillis()
+                discreteKind = "button_down"
+            } else if (!down && buttonDown) {
+                buttonDown = false
+                buttonFromFallback = false
+                val held = System.currentTimeMillis() - buttonDownAt
+                discreteKind = if (held >= LONG_PRESS_MS) "button_long" else "button_tap"
+                discreteHeld = held
+            }
         }
+        discreteKind?.let { emitDiscrete(it, discreteHeld) }
     }
 
     /** Текущее положение пера принимается за нейтраль по обоим каналам. */
     @JavascriptInterface
     fun calibrate() {
-        airX = 0f; airY = 0f
-        tiltX = 0f; tiltY = 0f
-        if (hoverSeen) {
-            biasRollDeg = absRollDeg
-            biasPitchDeg = absPitchDeg
+        synchronized(stateLock) {
+            airX = 0f; airY = 0f
+            tiltX = 0f; tiltY = 0f
+            if (hoverSeen) {
+                biasRollDeg = absRollDeg
+                biasPitchDeg = absPitchDeg
+            }
         }
     }
 
     /** Сырые значения для экрана диагностики в игре. */
     @JavascriptInterface
-    fun debugState(): String = JSONObject().apply {
-        put("absRoll", absRollDeg)
-        put("absPitch", absPitchDeg)
-        put("biasRoll", biasRollDeg)
-        put("biasPitch", biasPitchDeg)
-        put("airX", airX)
-        put("airY", airY)
-        put("airEvents", airEvents)
-        put("lastDx", lastDx)
-        put("lastDy", lastDy)
-        put("maxDelta", maxDelta)
-        put("connected", connected)
-        put("airMotion", airMotionAvailable)
-        put("hoverSeen", hoverSeen)
-    }.toString()
+    fun debugState(): String = synchronized(stateLock) {
+        JSONObject().apply {
+            put("absRoll", absRollDeg)
+            put("absPitch", absPitchDeg)
+            put("biasRoll", biasRollDeg)
+            put("biasPitch", biasPitchDeg)
+            put("airX", airX)
+            put("airY", airY)
+            put("airEvents", airEvents)
+            put("lastDx", lastDx)
+            put("lastDy", lastDy)
+            put("maxDelta", maxDelta)
+            put("connected", connected)
+            put("airMotion", airMotionAvailable)
+            put("hoverSeen", hoverSeen)
+        }.toString()
+    }
 
     /**
      * Единственный метод, который JS дёргает каждый кадр.
@@ -383,7 +469,7 @@ class SPenBridge(
      * естественным движением, а не ищет точку калибровки. И заодно
      * не даёт отклонению застыть, когда события перестали приходить.
      */
-    private fun decay() {
+    private fun decayLocked() {
         val now = System.nanoTime()
         val dt = if (lastPollNs == 0L) 0f
                  else ((now - lastPollNs) / 1e9f).coerceIn(0f, 0.25f)
@@ -397,37 +483,42 @@ class SPenBridge(
         tiltY = airY.coerceIn(-1f, 1f)
     }
 
-    /** Забрать и обнулить накопленные дельты. Ровно один раз за кадр. */
-    @Synchronized
-    private fun takeDeltas(): Pair<Float, Float> {
-        val d = Pair(pendingDx, pendingDy)
-        pendingDx = 0f
-        pendingDy = 0f
-        return d
-    }
-
     @JavascriptInterface
-    fun pollState(): String = JSONObject().apply {
+    fun pollState(): String {
         watchdog()
-        decay()
-        val (dx, dy) = takeDeltas()
-        put("dx", dx)
-        put("dy", dy)
-        put("ok", true)
-        put("tiltX", tiltX)
-        put("tiltY", tiltY)
-        put("button", buttonDown)
-        put("hover", hovering)
-        put("hx", hoverX)
-        put("hy", hoverY)
-        put("hdist", hoverDistance)
-        put("pressure", pressure)
-        put("seq", seq)
-        // Игра показывает «перо отключилось», когда связь была и пропала.
-        put("connected", connected)
-        put("airMotion", airMotionAvailable && connected)
-    }.toString()
-
+        return synchronized(stateLock) {
+            decayLocked()
+            if (buttonFromFallback && !hovering && !contact &&
+                fallbackGraceUntilNs != 0L && System.nanoTime() > fallbackGraceUntilNs
+            ) {
+                buttonDown = false
+                buttonFromFallback = false
+                fallbackGraceUntilNs = 0L
+            }
+            val dx = pendingDx
+            val dy = pendingDy
+            pendingDx = 0f
+            pendingDy = 0f
+            JSONObject().apply {
+                put("dx", dx)
+                put("dy", dy)
+                put("ok", true)
+                put("tiltX", tiltX)
+                put("tiltY", tiltY)
+                put("button", buttonDown)
+                put("hover", hovering)
+                put("contact", contact)
+                put("hx", hoverX)
+                put("hy", hoverY)
+                put("hdist", hoverDistance)
+                put("pressure", pressure)
+                put("seq", seq)
+                // Игра показывает «перо отключилось», когда связь была и пропала.
+                put("connected", connected)
+                put("airMotion", airMotionAvailable && connected)
+            }.toString()
+        }
+    }
     @JavascriptInterface
     fun vibrate(ms: Int) = Haptics.buzz(activity, ms)
 

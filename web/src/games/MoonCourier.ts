@@ -2,7 +2,7 @@ import { duel } from '../core/Duel';
 import { Scene, SceneContext, owns } from '../core/Engine';
 import { drawGesture } from '../core/Gestures';
 import { Shell } from '../core/Shell';
-import { clamp, damp, fbm, lerp, makeNoise1D, makeRng, TAU } from '../core/math';
+import { clamp, damp, fbm, lerp, makeNoise1D, makeRng, mixHex, TAU } from '../core/math';
 
 interface Pad { x: number; w: number; y: number; }
 
@@ -82,6 +82,11 @@ export class MoonCourier implements Scene {
   private heights: number[] = [];
   private pads: Pad[] = [];
   private stars: { x: number; y: number; s: number }[] = [];
+  private craters: { x: number; y: number; rx: number; ry: number }[] = [];
+  private boulders: { x: number; y: number; r: number; tilt: number }[] = [];
+  private observatories: { u: number; kind: number; scale: number }[] = [];
+  private engineHeat = 0;
+  private rcsDir = 0;
 
   private x = 0; private y = 0;
   private px = 0; private py = 0;
@@ -193,6 +198,44 @@ export class MoonCourier implements Scene {
       this.fog.push({ x: this.rng() * MoonCourier.WORLD, w: 360 + this.rng() * 320, h: 300 + this.rng() * 160 });
     }
     this.putOnPad();
+    // Кэшированные детали рельефа и далёких обсерваторий (без мерцания в кадре).
+    const decorRng = makeRng(seed ^ 0x71b3);
+    this.craters = [];
+    for (let k = 0; k < 28; k++) {
+      const cx = 60 + decorRng() * (MoonCourier.WORLD - 120);
+      let onPad = false;
+      for (const p of this.pads) if (Math.abs(cx - p.x) < p.w * 0.65) { onPad = true; break; }
+      if (onPad) continue;
+      this.craters.push({
+        x: cx,
+        y: this.ground(cx) + 18 + decorRng() * 52,
+        rx: 12 + decorRng() * 20,
+        ry: 4 + decorRng() * 5,
+      });
+    }
+    this.boulders = [];
+    for (let k = 0; k < 34; k++) {
+      const bx = 50 + decorRng() * (MoonCourier.WORLD - 100);
+      let onPad = false;
+      for (const p of this.pads) if (Math.abs(bx - p.x) < p.w * 0.65) { onPad = true; break; }
+      if (onPad) continue;
+      this.boulders.push({
+        x: bx,
+        y: this.ground(bx),
+        r: 4 + decorRng() * 7,
+        tilt: (decorRng() - 0.5) * 0.6,
+      });
+    }
+    this.observatories = [];
+    for (let k = 0; k < 5; k++) {
+      this.observatories.push({
+        u: (k + 0.3 + decorRng() * 0.4) / 5,
+        kind: k % 3,
+        scale: 0.85 + decorRng() * 0.35,
+      });
+    }
+    this.engineHeat = 0;
+    this.rcsDir = 0;
   }
 
   private putOnPad() {
@@ -295,6 +338,8 @@ export class MoonCourier implements Scene {
       this.thrustR = false;
       wantThrust = this.thrusting;
     }
+    this.engineHeat = damp(this.engineHeat, wantThrust ? 1 : 0, wantThrust ? 0.12 : 0.45, dt);
+    this.rcsDir = 0;
 
     // --- ветер и буря ------------------------------------------------------------
     if (world.wind > 0) {
@@ -344,6 +389,7 @@ export class MoonCourier implements Scene {
       // Маневровые работают, когда меняют вращение, — за это и платим топливом.
       const push = Math.abs(this.angVel - prevVel) / dt;
       if (push > 0.25 && hasRcs) {
+        this.rcsDir = Math.sign(this.angVel - prevVel);
         this.fuel = Math.max(0, this.fuel - push * ship.rcs * 0.35 * dt);
         if (this.rng() < Math.min(1, push * 0.5)) {
           // струйка бьёт из носа в сторону, противоположную развороту
@@ -522,35 +568,83 @@ export class MoonCourier implements Scene {
       g.fillRect(sx, s.y * h * 0.85, s.s, s.s);
     }
     g.globalAlpha = 1;
-    // планета на горизонте
+    // планета на горизонте (с терминатором и кольцами)
     if (world.planet) {
       const ex = w * 0.8 - r.camX * 0.02, ey = h * 0.24;
-      r.glow(ex, ey, 110, world.planet[1], 0.35);
+      r.glow(ex, ey, 115, world.planet[1], 0.35);
+      if (world.name === 'ТИТАН') {
+        g.strokeStyle = 'rgba(240,220,160,0.45)'; g.lineWidth = 4;
+        g.beginPath(); g.ellipse(ex, ey, 62, 12, -0.3, Math.PI, TAU); g.stroke();
+      }
       const planet = g.createRadialGradient(ex - 12, ey - 12, 4, ex, ey, 38);
       planet.addColorStop(0, world.planet[0]);
       planet.addColorStop(0.6, world.planet[1]);
       planet.addColorStop(1, world.planet[2]);
       g.fillStyle = planet;
       g.beginPath(); g.arc(ex, ey, 36, 0, TAU); g.fill();
+      // Тень терминатора
+      g.fillStyle = 'rgba(4,6,18,0.34)';
+      g.beginPath(); g.arc(ex + 8, ey + 7, 31, -0.4, Math.PI * 0.85); g.fill();
       if (world.name === 'ТИТАН') {
-        // у гиганта над Титаном — кольца
-        g.strokeStyle = 'rgba(240,220,160,0.6)'; g.lineWidth = 4;
-        g.beginPath(); g.ellipse(ex, ey, 62, 12, -0.3, 0, TAU); g.stroke();
+        g.strokeStyle = 'rgba(240,220,160,0.68)'; g.lineWidth = 4;
+        g.beginPath(); g.ellipse(ex, ey, 62, 12, -0.3, 0, Math.PI); g.stroke();
+        g.strokeStyle = 'rgba(255,245,210,0.35)'; g.lineWidth = 1.5;
+        g.beginPath(); g.ellipse(ex, ey, 53, 10, -0.3, 0, Math.PI); g.stroke();
       }
     }
-    // дальние горы
+    // дальние горы и силуэты обсерваторий
     for (let layer = 0; layer < 2; layer++) {
       g.fillStyle = world.far[layer];
       const k = 0.12 + layer * 0.14;
+      const ridgeY = (x: number) => {
+        const u = (x + r.camX * k) * 0.006;
+        return h * (0.62 + layer * 0.1) - Math.sin(u) * 34 - Math.sin(u * 2.7 + layer) * 18 - (r.camY * k * 0.3);
+      };
       g.beginPath();
       g.moveTo(0, h);
-      for (let x = 0; x <= w + 24; x += 24) {
-        const u = (x + r.camX * k) * 0.006;
-        g.lineTo(x, h * (0.62 + layer * 0.1) - Math.sin(u) * 34 - Math.sin(u * 2.7 + layer) * 18
-          - (r.camY * k * 0.3));
-      }
+      for (let x = 0; x <= w + 24; x += 24) g.lineTo(x, ridgeY(x));
       g.lineTo(w, h);
       g.fill();
+
+      // Тонкий световой гребень дальней гряды
+      g.strokeStyle = world.rim;
+      g.globalAlpha = layer === 0 ? 0.14 : 0.22;
+      g.lineWidth = 1;
+      g.beginPath();
+      for (let x = 0; x <= w + 24; x += 24) x === 0 ? g.moveTo(x, ridgeY(x)) : g.lineTo(x, ridgeY(x));
+      g.stroke();
+      g.globalAlpha = 1;
+
+      // Далёкие обсерватории и радиомачты на заднем хребте
+      if (layer === 0) {
+        const span = 1800;
+        for (const obs of this.observatories) {
+          const ox = (((obs.u * span - r.camX * k) % span) + span) % span - 120;
+          if (ox < -40 || ox > w + 40) continue;
+          const oy = ridgeY(ox);
+          const sc = obs.scale;
+          g.fillStyle = world.far[0];
+          g.strokeStyle = world.rim;
+          g.lineWidth = 1;
+          if (obs.kind === 0) {
+            // Купол обсерватории
+            g.fillRect(ox - 10 * sc, oy - 7 * sc, 20 * sc, 9 * sc);
+            g.beginPath(); g.arc(ox, oy - 7 * sc, 9 * sc, Math.PI, TAU); g.fill();
+            g.globalAlpha = 0.28; g.stroke(); g.globalAlpha = 1;
+            g.fillStyle = world.rim;
+            g.fillRect(ox + 2 * sc, oy - 14 * sc, 2, 5 * sc);
+          } else if (obs.kind === 1) {
+            // Радиотелескоп
+            g.fillRect(ox - 3 * sc, oy - 9 * sc, 6 * sc, 11 * sc);
+            g.beginPath(); g.arc(ox, oy - 12 * sc, 8 * sc, 0.35, Math.PI - 0.35); g.fill();
+            g.globalAlpha = 0.3; g.stroke(); g.globalAlpha = 1;
+          } else {
+            // Маяк ретранслятора
+            g.fillRect(ox - 1.5, oy - 18 * sc, 3, 20 * sc);
+            r.circle(ox, oy - 19 * sc, 1.8, world.rim);
+          }
+        }
+      }
     }
     r.restore();
 
@@ -561,15 +655,27 @@ export class MoonCourier implements Scene {
     const i1 = Math.min(this.heights.length - 1, Math.ceil((r.camX + halfW) / STEP));
     const bottom = r.camY + h / r.camZoom + 200;
 
-    // луч над целью
+    // луч над целью и направляющие шевроны посадки
     const tp = this.pads[this.target];
     const beam = g.createLinearGradient(0, tp.y - 520, 0, tp.y);
     beam.addColorStop(0, 'rgba(125,255,176,0)');
     beam.addColorStop(1, `rgba(125,255,176,${0.2 + Math.sin(this.t * 4) * 0.07})`);
     g.fillStyle = beam;
     g.fillRect(tp.x - tp.w / 2, tp.y - 520, tp.w, 520);
+    g.strokeStyle = 'rgba(125,255,176,0.32)';
+    g.lineWidth = 1.5;
+    const cw = Math.min(18, tp.w * 0.22);
+    for (let c = 0; c < 4; c++) {
+      const phase = ((this.t * 0.55 + c * 0.25) % 1);
+      const cy = tp.y - 24 - phase * 220;
+      g.globalAlpha = (1 - phase) * 0.55;
+      g.beginPath();
+      g.moveTo(tp.x - cw, cy - 6); g.lineTo(tp.x, cy + 4); g.lineTo(tp.x + cw, cy - 6);
+      g.stroke();
+    }
+    g.globalAlpha = 1;
 
-    // грунт
+    // грунт и слоистые пласты реголита
     if (i1 > i0) {
       const soil = g.createLinearGradient(0, r.camY - 100, 0, bottom);
       soil.addColorStop(0, world.soil[0]);
@@ -583,20 +689,66 @@ export class MoonCourier implements Scene {
       g.lineTo(i1 * STEP + (i1 === this.heights.length - 1 ? 2000 : 0), bottom);
       g.closePath();
       g.fill();
+
+      // Подповерхностные пласты реголита (2 глубинных среза)
+      const strata1 = mixHex(world.soil[0], world.soil[1], 0.45);
+      const strata2 = mixHex(world.soil[0], world.soil[1], 0.78);
+      for (let s = 0; s < 2; s++) {
+        g.fillStyle = s === 0 ? strata1 : strata2;
+        g.beginPath();
+        g.moveTo(i0 * STEP - (i0 === 0 ? 2000 : 0), bottom);
+        for (let i = i0; i <= i1; i++) {
+          const off = s === 0 ? 28 + Math.sin(i * 0.35) * 6 : 72 + Math.cos(i * 0.22) * 10;
+          g.lineTo(i * STEP, this.heights[i] + off);
+        }
+        g.lineTo(i1 * STEP + (i1 === this.heights.length - 1 ? 2000 : 0), bottom);
+        g.closePath();
+        g.fill();
+      }
+
+      // Кэшированные кратеры со световой кромкой
+      for (const c of this.craters) {
+        if (c.x + c.rx < i0 * STEP || c.x - c.rx > i1 * STEP) continue;
+        g.fillStyle = 'rgba(0,0,0,0.22)';
+        g.beginPath(); g.ellipse(c.x, c.y, c.rx, c.ry, 0, 0, TAU); g.fill();
+        g.strokeStyle = world.rim;
+        g.globalAlpha = 0.22;
+        g.lineWidth = 1.2;
+        g.beginPath(); g.ellipse(c.x, c.y + 0.5, c.rx, c.ry, 0, Math.PI, TAU); g.stroke();
+        g.globalAlpha = 1;
+      }
+
+      // Кэшированные камни на рельефе
+      for (const b of this.boulders) {
+        if (b.x + b.r < i0 * STEP || b.x - b.r > i1 * STEP) continue;
+        g.save();
+        g.translate(b.x, b.y);
+        g.rotate(b.tilt);
+        g.fillStyle = world.soil[0];
+        g.beginPath();
+        g.moveTo(-b.r, 2); g.lineTo(-b.r * 0.6, -b.r * 0.8); g.lineTo(b.r * 0.3, -b.r); g.lineTo(b.r, 2);
+        g.closePath();
+        g.fill();
+        g.strokeStyle = world.rim;
+        g.lineWidth = 1;
+        g.globalAlpha = 0.5;
+        g.stroke();
+        g.globalAlpha = 1;
+        g.restore();
+      }
+
+      // Подсветка гребня реголита и основная кромка
+      g.strokeStyle = 'rgba(255,255,255,0.08)';
+      g.lineWidth = 5;
+      g.lineJoin = 'round';
+      g.beginPath();
+      for (let i = i0; i <= i1; i++) i === i0 ? g.moveTo(i * STEP, this.heights[i] + 3) : g.lineTo(i * STEP, this.heights[i] + 3);
+      g.stroke();
       g.strokeStyle = world.rim;
       g.lineWidth = 2.5;
-      g.lineJoin = 'round';
       g.beginPath();
       for (let i = i0; i <= i1; i++) i === i0 ? g.moveTo(i * STEP, this.heights[i]) : g.lineTo(i * STEP, this.heights[i]);
       g.stroke();
-      // кратеры и камни — чтобы грунт не был голым градиентом
-      g.fillStyle = 'rgba(0,0,0,0.16)';
-      for (let i = i0; i <= i1; i++) {
-        if ((i * 7) % 5 !== 0) continue;
-        g.beginPath();
-        g.ellipse(i * STEP + 6, this.heights[i] + 26 + (i * 13) % 40, 12 + (i * 3) % 9, 4, 0, 0, TAU);
-        g.fill();
-      }
     }
     // края мира
     g.fillStyle = 'rgba(255,90,90,0.12)';
@@ -608,19 +760,65 @@ export class MoonCourier implements Scene {
       const p = this.pads[i];
       if (Math.abs(p.x - r.camX) > halfW + 100) continue;
       const isTarget = i === this.target;
-      const col = isTarget ? '#7dffb0' : '#8fa5d8';
-      r.roundRect(p.x - p.w / 2, p.y - 4, p.w, 7, 3, col);
-      r.roundRect(p.x - p.w / 2 + 6, p.y + 3, 5, 10, 1, '#59607e');
-      r.roundRect(p.x + p.w / 2 - 11, p.y + 3, 5, 10, 1, '#59607e');
+      const isHome = i === this.homePad;
+      const col = isTarget ? '#7dffb0' : isHome ? '#ffb347' : '#8fa5d8';
+      const lx0 = p.x - p.w / 2, rx0 = p.x + p.w / 2;
+      // Ферменные опоры, уходящие в грунт
+      g.strokeStyle = '#4c5674';
+      g.lineWidth = 2;
+      g.beginPath();
+      g.moveTo(lx0 + 8, p.y + 3); g.lineTo(lx0 + 3, p.y + 18);
+      g.moveTo(lx0 + 16, p.y + 3); g.lineTo(lx0 + 8, p.y + 14);
+      g.moveTo(rx0 - 8, p.y + 3); g.lineTo(rx0 - 3, p.y + 18);
+      g.moveTo(rx0 - 16, p.y + 3); g.lineTo(rx0 - 8, p.y + 14);
+      g.stroke();
+      // Несущая платформа и палуба
+      r.roundRect(lx0 + 4, p.y + 2, p.w - 8, 5, 1.5, '#3b435e');
+      r.roundRect(lx0, p.y - 4, p.w, 7, 3, col);
+      // Внутренняя посадочная полоса и маркировка
+      r.roundRect(lx0 + 10, p.y - 2.5, p.w - 20, 3, 1, 'rgba(10,16,32,0.45)');
+      r.text(`P${i + 1}`, p.x, p.y + 11, 8.5, col, 'center', 700);
+      // Световые стойки по краям
       const blink = Math.sin(this.t * 6 + i) > 0;
       for (const sx of [-1, 1]) {
         const lx = p.x + sx * (p.w / 2 - 3);
-        if (isTarget && blink) r.glow(lx, p.y - 6, 16, '#7dffb0', 0.9);
-        r.circle(lx, p.y - 6, 2.5, isTarget ? (blink ? '#eafff3' : '#3f8a60') : '#59607e');
+        g.fillStyle = '#59607e';
+        g.fillRect(lx - 1, p.y - 9, 2, 5);
+        if (isTarget && blink) r.glow(lx, p.y - 10, 18, '#7dffb0', 0.9);
+        r.circle(lx, p.y - 10, 2.5, isTarget ? (blink ? '#eafff3' : '#3f8a60') : isHome ? '#ffb347' : '#59607e');
+      }
+      // Лазерный дальномер посадки при приближении к площадке
+      if (!this.landed && this.dead <= 0 && !this.over && Math.abs(this.x - p.x) < p.w * 0.8 && p.y - this.y > 0 && p.y - this.y < 230) {
+        const okAll = Math.abs(this.vy) < this.safeVy(ctx) && Math.abs(this.vx) < this.safeVx(ctx) && Math.abs(this.angle) < MoonCourier.SAFE_ANGLE;
+        const guideCol = okAll ? '#7dffb0' : '#ff9f6b';
+        const gx = clamp(this.x, lx0 + 8, rx0 - 8);
+        g.strokeStyle = guideCol;
+        g.globalAlpha = 0.28;
+        g.lineWidth = 1;
+        g.setLineDash([4, 4]);
+        g.beginPath(); g.moveTo(this.x, this.y + this.foot); g.lineTo(gx, p.y - 4); g.stroke();
+        g.setLineDash([]);
+        g.globalAlpha = 0.9;
+        r.roundRect(gx - 8, p.y - 5, 16, 2.5, 1, guideCol);
+        g.globalAlpha = 1;
       }
     }
 
     r.drawParticles();
+    // Эффект приземного выхлопа (пыль и поток вдоль реголита при малой высоте)
+    if (this.dead <= 0 && !this.over && this.thrusting) {
+      const alt = this.ground(this.x) - this.y;
+      if (alt > 0 && alt < 95 * ship.scale) {
+        const k = 1 - alt / (95 * ship.scale);
+        const gy = this.ground(this.x);
+        const spread = (18 + k * 42) * ship.scale;
+        g.fillStyle = world.dust;
+        g.globalAlpha = 0.22 * k;
+        g.beginPath(); g.ellipse(this.x - spread * 0.55, gy - 2, spread * 0.6, 3 + k * 4, 0, 0, TAU); g.fill();
+        g.beginPath(); g.ellipse(this.x + spread * 0.55, gy - 2, spread * 0.6, 3 + k * 4, 0, 0, TAU); g.fill();
+        g.globalAlpha = 1;
+      }
+    }
 
     // ---- корабль (СДВОЕННЫЙ КАТАМАРАН / ДУЭТ-КОРАБЛЬ) -------------------------
     if (this.dead <= 0 && !this.over) {
@@ -706,6 +904,9 @@ export class MoonCourier implements Scene {
         r.roundRect(-4, -3, 8, 2, 1, '#ff9900');
       } else {
         // --- Классический одиночный корабль ---
+        if (this.engineHeat > 0.05) {
+          r.glow(0, 12, 14, '#ff7a4a', this.engineHeat * 0.45);
+        }
         if (this.thrusting) {
           const fl = 16 + Math.sin(this.t * 50) * 5;
           r.glow(0, 16, 30, '#ffb347', 0.8);
@@ -713,6 +914,13 @@ export class MoonCourier implements Scene {
           g.beginPath(); g.moveTo(-5, 9); g.lineTo(0, 9 + fl); g.lineTo(5, 9); g.fill();
           g.fillStyle = '#fff3c4';
           g.beginPath(); g.moveTo(-2.5, 9); g.lineTo(0, 9 + fl * 0.55); g.lineTo(2.5, 9); g.fill();
+          // Диски Маха в факеле двигателя
+          g.strokeStyle = 'rgba(255,255,255,0.6)';
+          g.lineWidth = 1;
+          g.beginPath();
+          g.moveTo(-2.5, 13); g.lineTo(2.5, 13);
+          g.moveTo(-1.8, 17); g.lineTo(1.8, 17);
+          g.stroke();
         }
         // опоры
         g.strokeStyle = '#c9d6ff';
@@ -742,8 +950,18 @@ export class MoonCourier implements Scene {
         r.roundRect(-10, 1, 20, 6, 3, 'rgba(60,70,110,0.35)');
         r.circle(0, top + 9, 4.5, '#1b2a55');
         r.circle(-1.2, top + 7.8, 1.5, '#7fb6ff');
-        // сопла маневровых — точки у «плеч»
+        // сопла маневровых — точки у «плеч» + визуальные струйки RCS
         r.circle(-10, top + 3, 1.3, '#56607f'); r.circle(10, top + 3, 1.3, '#56607f');
+        if (this.rcsDir !== 0) {
+          const sx = -this.rcsDir * 10;
+          g.fillStyle = 'rgba(191,232,255,0.85)';
+          g.beginPath();
+          g.moveTo(sx, top + 2);
+          g.lineTo(sx - this.rcsDir * 11, top + 1);
+          g.lineTo(sx - this.rcsDir * 11, top + 4.5);
+          g.closePath();
+          g.fill();
+        }
         // посылка: на крыше у скаута, на борту у ракет
         if (ship.tall > 1) r.roundRect(-3.5, -6, 7, 6, 1.5, '#ffb347');
         else r.roundRect(-4, top - 5, 8, 6, 1.5, '#ffb347');
@@ -846,20 +1064,28 @@ export class MoonCourier implements Scene {
         r.roundRect(gx + gw / 2 - 3 + this.lever * (gw / 2 - 3), gy - 3, 6, 11, 3, '#5ad2ff');
       }
     } else {
-      // Классический одиночный приборный щиток
-      const bx = w / 2 - 80;
-      r.panel(bx - 10, 10, 180, 50, 10, 0.5);
-      r.bar(bx, 17, 160, 8, this.fuel / 100, this.fuel < 20 ? '#ff6b6b' : '#ffb347');
+      // Классический одиночный приборный щиток (адаптивный под портретный экран)
+      const pw = Math.min(180, w - 160);
+      const bx = w / 2 - pw / 2 + 10;
+      const by = w < 420 ? 54 : 10;
+      r.panel(w / 2 - pw / 2, by, pw, 52, 10, 0.55);
+      const fuelColor = this.fuel < 22
+        ? (Math.sin(this.t * 8) > 0 ? '#ff6b6b' : '#ff9f6b')
+        : '#ffb347';
+      r.bar(bx, by + 7, pw - 20, 8, this.fuel / 100, fuelColor);
       const okV = Math.abs(this.vy) < this.safeVy(ctx), okH = Math.abs(this.vx) < this.safeVx(ctx);
       const okA = Math.abs(this.angle) < MoonCourier.SAFE_ANGLE;
       const good = '#7dffb0', bad = '#ff8080';
-      r.text(`↓ ${Math.abs(this.vy).toFixed(0)}`, bx, 44, 12.5, okV ? good : bad, 'left', 700);
-      r.text(`↔ ${Math.abs(this.vx).toFixed(0)}`, bx + 58, 44, 12.5, okH ? good : bad, 'left', 700);
-      r.text(`∠ ${Math.abs(this.angle * 57.3).toFixed(0)}°`, bx + 116, 44, 12.5, okA ? good : bad, 'left', 700);
+      const colW = (pw - 20) / 3;
+      r.text(`↓${Math.abs(this.vy).toFixed(0)}`, bx, by + 29, 12.5, okV ? good : bad, 'left', 700);
+      r.text(`↔${Math.abs(this.vx).toFixed(0)}`, bx + colW, by + 29, 12.5, okH ? good : bad, 'left', 700);
+      r.text(`∠${Math.abs(this.angle * 57.3).toFixed(0)}°`, bx + colW * 2, by + 29, 12.5, okA ? good : bad, 'left', 700);
+      const altM = Math.max(0, Math.round((this.ground(this.x) - this.y - this.foot) / 10));
+      r.text(`ВЫС ${altM} м`, w / 2, by + 44, 10, '#a9bde8', 'center', 700);
 
       // рычаг крена: где он стоит и где сейчас корпус
       {
-        const gx = w / 2 - 60, gy = 68, gw = 120;
+        const gx = w / 2 - 60, gy = by + 60, gw = 120;
         r.roundRect(gx, gy, gw, 5, 2.5, 'rgba(255,255,255,0.16)');
         r.roundRect(gx + gw / 2 - 0.5, gy - 2, 1, 9, 0, 'rgba(255,255,255,0.4)');
         r.roundRect(gx + gw / 2 - 2 + (this.angle / MoonCourier.MAX_ANGLE) * (gw / 2 - 2), gy - 1, 4, 7, 2, 'rgba(255,255,255,0.55)');

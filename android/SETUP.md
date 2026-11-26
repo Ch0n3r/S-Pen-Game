@@ -32,19 +32,31 @@ Gradle сам копирует веб-сборку в assets и останови
 **Скачивать ничего не нужно** — SDK лежит в `app/libs/` (см. README там же).
 Samsung не публикует его в Maven, поэтому JAR-ы коммитятся вместе с проектом.
 
-Два режима наклона работают одновременно и дополняют друг друга:
+Три режима ввода в играх устроены по-разному:
 
-| Режим | Источник | Когда работает |
+| Режим | Источник на Android | Нужен ли BLE / SDK |
 |---|---|---|
-| **Air Actions** | `AirMotionEvent` из SDK | перо где угодно в воздухе; только дельты угла |
-| **Hover-наклон** | `MotionEvent.AXIS_TILT` | перо в пределах ~1.5 см над экраном; абсолютный угол |
+| **В воздухе** (`air`) | `AirMotionEvent` (нормир. дельты `[-1; 1]`, не градусы) + hover `MotionEvent.AXIS_TILT` | BLE нужен для `AirMotionEvent` и кнопки; без него `air` работает на hover-наклоне |
+| **Над экраном** (`hover`) | `MotionEvent` дигитайзера (`TOOL_TYPE_STYLUS`, `hover`/`contact`, `AXIS_DISTANCE`) | **Не нужен** |
+| **На стекле** (`ink`) | WebView DOM `PointerEvent` (нативные слушатели не перехватывают поток) | **Не нужен** |
 
-Второй заодно гасит дрейф первого: у гироскопа в пере нет понятия «ноль»,
-и без периодической коррекции виртуальный угол уплывает.
+В `air`-играх hover-наклон гасит дрейф гироскопа: у пера в воздухе нет
+«нуля», и без периодической коррекции виртуальный угол уплывает.
 
-Устройства с Air Actions: Galaxy Note10/20, S21 Ultra и новее, Z Fold3+,
-Tab S6+ и новее. На остальных `isFeatureEnabled` вернёт `false`, и игра
-сама останется на hover-наклоне — APK от этого не ломается.
+Поддержка Air Actions проверяется в рантайме через
+`SpenRemote.isFeatureEnabled(SpenRemote.FEATURE_TYPE_AIR_MOTION)` и
+результат `connect()`. Если Air Actions недоступны или перо не
+подключено по BLE, `air`-игры переходят на hover-наклон, а игры
+«Над экраном» и «На стекле» продолжают работать напрямую от дигитайзера.
+
+Факт касания (`ink`) определяется реальным контактом (`contact` /
+DOM-событием), а не боковой кнопкой, давлением или высотой над экраном:
+`pressure` и `AXIS_DISTANCE` никогда не используются как пороги и влияют
+только на визуал.
+
+Документация по используемым API:
+- [Samsung S Pen Remote SDK](https://developer.samsung.com/galaxy-spen-remote/s-pen-remote-sdk.html)
+- [Android: Advanced Stylus Features](https://developer.android.com/develop/ui/views/touch-and-input/stylus-input/advanced-stylus-features)
 
 ### Два подвоха SDK, на которые легко наступить
 

@@ -290,6 +290,13 @@ export class BirdHunt implements Scene {
   }
   private muzzle = 0;
   private clouds: { x: number; y: number; s: number; v: number }[] = [];
+  private bgCanvas: HTMLCanvasElement | null = null;
+  private bgW = 0;
+  private bgH = 0;
+  private bgFlock: { x: number; y: number; s: number; sp: number; ph: number }[] = [];
+  private glints: { x: number; y: number; len: number; ph: number; sp: number }[] = [];
+  private reeds: { x: number; h: number; lean: number; cattail: boolean; ph: number; layer: 0 | 1 }[] = [];
+  private motes: { x: number; y: number; ph: number; sp: number; r: number }[] = [];
   private shell = new Shell('hunt', () => this.restart(), () => { this.over = false; this.overTimer = 0; this.timeLeft = 25; this.wantShot = false; });
   private ctxRef: SceneContext | null = null;
 
@@ -313,6 +320,7 @@ export class BirdHunt implements Scene {
         s: 0.5 + this.rng(), v: 0.004 + this.rng() * 0.01,
       });
     }
+    this.initMarsh();
     this.mods = BirdHunt.baseMods(equipped(ctx.save, 'weapon')); this.taken = {};
     // Автомат уже умеет очередь — улучшение «Автомат» ему не предлагаем.
     if (this.mods.auto) this.taken.auto = 1;
@@ -346,6 +354,221 @@ export class BirdHunt implements Scene {
     this.shell.begin(ctx);
   }
 
+  private initMarsh() {
+    const mrng = makeRng(2026);
+    this.bgFlock.length = 0;
+    for (let i = 0; i < 6; i++) {
+      this.bgFlock.push({
+        x: 0.1 + i * 0.032 + mrng() * 0.012,
+        y: 0.22 + Math.abs(i - 2.5) * 0.018 + mrng() * 0.01,
+        s: 0.75 + mrng() * 0.35,
+        sp: 0.008 + mrng() * 0.003,
+        ph: mrng() * TAU,
+      });
+    }
+    this.glints.length = 0;
+    for (let i = 0; i < 24; i++) {
+      const nearSun = i < 14;
+      this.glints.push({
+        x: nearSun ? 0.62 + (mrng() - 0.5) * 0.24 : 0.06 + mrng() * 0.88,
+        y: 0.745 + mrng() * 0.16,
+        len: nearSun ? 10 + mrng() * 24 : 7 + mrng() * 16,
+        ph: mrng() * TAU,
+        sp: 1.6 + mrng() * 2.2,
+      });
+    }
+    this.reeds.length = 0;
+    for (let i = 0; i < 68; i++) {
+      const u = i / 67;
+      // Гуще по краям, ниже и реже в центре у ствола
+      const edge = Math.abs(u - 0.5) * 2;
+      const layer: 0 | 1 = i % 3 === 0 ? 1 : 0;
+      this.reeds.push({
+        x: u + (mrng() - 0.5) * 0.018,
+        h: (layer === 1 ? 26 : 18) + edge * 22 + mrng() * 14,
+        lean: (mrng() - 0.5) * 8,
+        cattail: mrng() < (edge > 0.35 ? 0.34 : 0.12),
+        ph: mrng() * TAU,
+        layer,
+      });
+    }
+    this.motes.length = 0;
+    for (let i = 0; i < 12; i++) {
+      this.motes.push({
+        x: 0.06 + mrng() * 0.88,
+        y: 0.76 + mrng() * 0.16,
+        ph: mrng() * TAU,
+        sp: 0.9 + mrng() * 1.1,
+        r: 1.1 + mrng() * 1.1,
+      });
+    }
+  }
+
+  private ensureMarshBackdrop(w: number, h: number) {
+    if (this.bgCanvas && this.bgW === w && this.bgH === h) return;
+    if (!this.bgCanvas) this.bgCanvas = document.createElement('canvas');
+    this.bgCanvas.width = Math.max(1, Math.round(w));
+    this.bgCanvas.height = Math.max(1, Math.round(h));
+    this.bgW = w;
+    this.bgH = h;
+    const g = this.bgCanvas.getContext('2d');
+    if (!g) return;
+
+    const srng = makeRng(7331);
+    const horizonY = h * 0.725;
+    const sunX = w * 0.76;
+    const sunY = h * 0.635;
+
+    // 1. Атмосферное небо рассветных плавней: глубокий прусский верх -> чистая бирюза -> тёплый горизонт
+    const sky = g.createLinearGradient(0, 0, 0, horizonY + 12);
+    sky.addColorStop(0, '#10283A');
+    sky.addColorStop(0.28, '#1E465A');
+    sky.addColorStop(0.56, '#3E7282');
+    sky.addColorStop(0.8, '#9AB6AA');
+    sky.addColorStop(0.93, '#E3AC72');
+    sky.addColorStop(1, '#F3CD92');
+    g.fillStyle = sky;
+    g.fillRect(0, 0, w, horizonY + 14);
+
+    // 2. Низкое солнце и мягкое свечение без попиксельного шума
+    const sunGlow = g.createRadialGradient(sunX, sunY, 8, sunX, sunY, Math.max(w, h) * 0.36);
+    sunGlow.addColorStop(0, 'rgba(255, 246, 214, 0.92)');
+    sunGlow.addColorStop(0.16, 'rgba(255, 214, 150, 0.52)');
+    sunGlow.addColorStop(0.45, 'rgba(255, 174, 115, 0.18)');
+    sunGlow.addColorStop(1, 'rgba(255, 174, 115, 0)');
+    g.fillStyle = sunGlow;
+    g.fillRect(0, 0, w, horizonY + 30);
+
+    // Мягкие рассветные лучи
+    g.save();
+    g.translate(sunX, sunY);
+    for (let i = 0; i < 5; i++) {
+      const ang = -Math.PI * 0.85 + i * 0.24;
+      const len = Math.max(w, h) * 0.48;
+      const ray = g.createLinearGradient(0, 0, Math.cos(ang) * len, Math.sin(ang) * len);
+      ray.addColorStop(0, 'rgba(255, 232, 184, 0.12)');
+      ray.addColorStop(1, 'rgba(255, 232, 184, 0)');
+      g.fillStyle = ray;
+      g.beginPath();
+      g.moveTo(0, 0);
+      g.lineTo(Math.cos(ang - 0.06) * len, Math.sin(ang - 0.06) * len);
+      g.lineTo(Math.cos(ang + 0.06) * len, Math.sin(ang + 0.06) * len);
+      g.closePath();
+      g.fill();
+    }
+    g.restore();
+
+    // Солнечный диск
+    g.fillStyle = '#FFF3D4';
+    g.beginPath();
+    g.arc(sunX, sunY, Math.min(24, Math.max(16, w * 0.032)), 0, TAU);
+    g.fill();
+
+    // 3. Дальний туманный гребень плавней
+    g.fillStyle = '#5B7C8B';
+    g.beginPath();
+    g.moveTo(0, horizonY + 12);
+    for (let x = 0; x <= w + 18; x += 18) {
+      const ridge = horizonY - 18 - Math.sin(x * 0.0065 + 0.9) * 14 - Math.sin(x * 0.017 + 2.1) * 6;
+      g.lineTo(x, ridge);
+    }
+    g.lineTo(w, horizonY + 12);
+    g.closePath();
+    g.fill();
+
+    // 4. Средний план: разнородные силуэты ив, ольхи и сосен на островах
+    const treeBase = horizonY - 2;
+    g.fillStyle = '#2B4C59';
+    g.beginPath();
+    g.moveTo(0, horizonY + 14);
+    for (let x = -10; x <= w + 20; x += 14) {
+      const u = x / Math.max(1, w);
+      const island = Math.sin(u * 9.5 + 0.6) * 5 + Math.sin(u * 21) * 2.5;
+      g.lineTo(x, treeBase - 4 + island);
+    }
+    g.lineTo(w, horizonY + 14);
+    g.closePath();
+    g.fill();
+
+    // Органичные кроны деревьев и кустарника
+    for (let x = 8; x < w; x += 18 + srng() * 14) {
+      const u = x / Math.max(1, w);
+      const base = treeBase + Math.sin(u * 9.5 + 0.6) * 5;
+      const kindRoll = srng();
+      g.fillStyle = kindRoll < 0.5 ? '#264653' : '#2E5260';
+      if (kindRoll < 0.55) {
+        // Плакучая ива / ольха
+        const rw = 10 + srng() * 12;
+        const rh = 11 + srng() * 12;
+        g.beginPath();
+        g.ellipse(x, base - rh * 0.55, rw, rh * 0.65, 0, 0, TAU);
+        g.ellipse(x - rw * 0.45, base - rh * 0.35, rw * 0.6, rh * 0.45, 0, 0, TAU);
+        g.ellipse(x + rw * 0.45, base - rh * 0.35, rw * 0.6, rh * 0.45, 0, 0, TAU);
+        g.fill();
+      } else if (kindRoll < 0.85) {
+        // Высокая болотная сосна / ель с неровной кроной
+        const th = 22 + srng() * 16;
+        const tw = 6 + srng() * 4;
+        g.beginPath();
+        g.moveTo(x - tw, base);
+        g.lineTo(x - tw * 0.55, base - th * 0.48);
+        g.lineTo(x - tw * 0.8, base - th * 0.44);
+        g.lineTo(x, base - th);
+        g.lineTo(x + tw * 0.8, base - th * 0.44);
+        g.lineTo(x + tw * 0.55, base - th * 0.48);
+        g.lineTo(x + tw, base);
+        g.closePath();
+        g.fill();
+      } else {
+        // Низкий кустарник
+        g.beginPath();
+        g.ellipse(x, base - 4, 14 + srng() * 8, 6 + srng() * 4, 0, Math.PI, TAU);
+        g.fill();
+      }
+    }
+
+    // 5. Водная гладь плавней
+    const water = g.createLinearGradient(0, horizonY, 0, h);
+    water.addColorStop(0, '#5E7B7F');
+    water.addColorStop(0.22, '#2B5361');
+    water.addColorStop(0.6, '#183746');
+    water.addColorStop(1, '#102532');
+    g.fillStyle = water;
+    g.fillRect(0, horizonY, w, h - horizonY);
+
+    // Тёплая солнечная дорожка на воде
+    const sunWater = g.createRadialGradient(sunX, horizonY + 8, 4, sunX, horizonY + 30, w * 0.24);
+    sunWater.addColorStop(0, 'rgba(255, 224, 160, 0.52)');
+    sunWater.addColorStop(0.45, 'rgba(240, 178, 110, 0.2)');
+    sunWater.addColorStop(1, 'rgba(240, 178, 110, 0)');
+    g.fillStyle = sunWater;
+    g.fillRect(0, horizonY, w, h - horizonY);
+
+    // Отражения дальних островов и полоса утреннего тумана у кромки
+    g.fillStyle = 'rgba(22, 46, 58, 0.38)';
+    for (let x = 0; x < w; x += 24) {
+      const rw = 14 + srng() * 20;
+      const ry = horizonY + 4 + srng() * 12;
+      g.fillRect(x, ry, rw, 2 + srng() * 2.5);
+    }
+    const mist = g.createLinearGradient(0, horizonY - 10, 0, horizonY + 14);
+    mist.addColorStop(0, 'rgba(218, 236, 228, 0)');
+    mist.addColorStop(0.5, 'rgba(218, 236, 228, 0.22)');
+    mist.addColorStop(1, 'rgba(218, 236, 228, 0)');
+    g.fillStyle = mist;
+    g.fillRect(0, horizonY - 10, w, 24);
+
+    // Дальняя полоска камыша у кромки воды
+    g.strokeStyle = '#1D3944';
+    g.lineWidth = 1.4;
+    g.beginPath();
+    for (let x = 4; x < w; x += 7 + srng() * 7) {
+      const rh = 6 + srng() * 11;
+      g.moveTo(x, horizonY + 4);
+      g.lineTo(x + (srng() - 0.5) * 4, horizonY + 4 - rh);
+    }
+    g.stroke();
+  }
   private spawnWave(ctx: SceneContext) {
     // Каждая пятая волна — босс: он один, но зовёт подмогу.
     if (this.wave % 5 === 0) { this.spawnBoss(ctx); return; }
@@ -967,46 +1190,79 @@ export class BirdHunt implements Scene {
     const g = r.ctx;
     const w = ctx.w, h = ctx.h;
 
-    r.gradient([[0, '#17356b'], [0.5, '#4a7fb5'], [0.8, '#e2a56c'], [1, '#f0c58a']]);
+    this.ensureMarshBackdrop(w, h);
     r.ui();
+    if (this.bgCanvas) g.drawImage(this.bgCanvas, 0, 0, w, h);
 
-    // солнце
-    const sunX = w * 0.78, sunY = h * 0.62;
-    r.glow(sunX, sunY, 210, '#ffd9a0', 0.55);
-    r.circle(sunX, sunY, 26, '#fff1d2');
+    const horizonY = h * 0.725;
 
-    // облака
+    // далёкая фоновая стайка (едва заметные силуэты на большой высоте)
+    g.strokeStyle = 'rgba(22, 46, 62, 0.34)';
+    g.lineWidth = 1.3;
+    g.lineCap = 'round';
+    g.beginPath();
+    for (const fb of this.bgFlock) {
+      const fx = ((fb.x + this.t * fb.sp) % 1.2 - 0.1) * w;
+      const fy = fb.y * h + Math.sin(this.t * 1.4 + fb.ph) * 3;
+      const fw = 4.2 * fb.s;
+      const flap = Math.sin(this.t * 5.2 + fb.ph) * 2.2 * fb.s;
+      g.moveTo(fx - fw, fy - flap);
+      g.quadraticCurveTo(fx - fw * 0.4, fy - flap * 0.4 - 1, fx, fy);
+      g.quadraticCurveTo(fx + fw * 0.4, fy - flap * 0.4 - 1, fx + fw, fy - flap);
+    }
+    g.stroke();
+    g.lineCap = 'butt';
+
+    // слоистые облака с тёплой рассветной кромкой
     for (const c of this.clouds) {
-      const cx = c.x * w, cy = c.y * h, s = 30 * c.s;
-      g.fillStyle = 'rgba(255,255,255,0.2)';
+      const cx = c.x * w, cy = c.y * h, s = 28 * c.s;
+      g.fillStyle = 'rgba(255, 206, 152, 0.18)';
       g.beginPath();
-      g.ellipse(cx, cy, s * 1.9, s * 0.55, 0, 0, TAU);
-      g.ellipse(cx - s * 0.6, cy - s * 0.3, s * 0.9, s * 0.5, 0, 0, TAU);
-      g.ellipse(cx + s * 0.6, cy - s * 0.38, s * 1.1, s * 0.6, 0, 0, TAU);
+      g.ellipse(cx, cy + 2.5, s * 1.9, s * 0.52, 0, 0, TAU);
+      g.fill();
+      g.fillStyle = 'rgba(235, 242, 234, 0.2)';
+      g.beginPath();
+      g.ellipse(cx, cy, s * 1.85, s * 0.48, 0, 0, TAU);
+      g.ellipse(cx - s * 0.58, cy - s * 0.28, s * 0.88, s * 0.46, 0, 0, TAU);
+      g.ellipse(cx + s * 0.56, cy - s * 0.34, s * 1.05, s * 0.54, 0, 0, TAU);
       g.fill();
     }
 
-    // дальние холмы и лес
-    const hill = (base: number, amp: number, f: number, ph: number, color: string) => {
-      g.fillStyle = color;
+    // медленная утренняя дымка над кромкой воды
+    for (let i = 0; i < 3; i++) {
+      const mx = ((i * 0.37 + this.t * (0.006 + i * 0.002)) % 1.3 - 0.15) * w;
+      const my = horizonY + (i - 1) * 7;
+      g.fillStyle = 'rgba(220, 238, 232, 0.09)';
       g.beginPath();
-      g.moveTo(0, h);
-      for (let x = 0; x <= w + 20; x += 20) {
-        g.lineTo(x, base - Math.sin(x * f + ph) * amp - Math.sin(x * f * 2.3 + ph * 2) * amp * 0.4);
-      }
-      g.lineTo(w, h);
+      g.ellipse(mx, my, w * 0.2, 6 + i * 2, 0, 0, TAU);
       g.fill();
-    };
-    hill(h * 0.74, 22, 0.006, 1.0, '#6f7fa6');
-    hill(h * 0.8, 18, 0.009, 3.0, '#4d6680');
-    // ёлки на гребне
-    g.fillStyle = '#2f4d52';
-    for (let x = 10; x < w; x += 26) {
-      const base = h * 0.84 - Math.sin(x * 0.012 + 0.5) * 12;
-      const th = 16 + ((x * 7) % 13);
-      g.beginPath(); g.moveTo(x - 7, base); g.lineTo(x, base - th); g.lineTo(x + 7, base); g.fill();
     }
-    hill(h * 0.86, 12, 0.012, 0.5, '#2f4d52');
+
+    // блики на воде и лёгкая рябь
+    g.lineCap = 'round';
+    for (const gl of this.glints) {
+      const pulse = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(this.t * gl.sp + gl.ph));
+      const gx = gl.x * w + Math.sin(this.t * 0.7 + gl.ph) * 2;
+      const gy = gl.y * h;
+      g.strokeStyle = `rgba(255, 234, 182, ${(0.14 + pulse * 0.28).toFixed(3)})`;
+      g.lineWidth = 1.4;
+      g.beginPath();
+      g.moveTo(gx - gl.len * 0.5 * pulse, gy);
+      g.lineTo(gx + gl.len * 0.5 * pulse, gy);
+      g.stroke();
+    }
+    // спокойные расходящиеся круги на воде у камыша
+    for (let i = 0; i < 3; i++) {
+      const prog = (this.t * 0.22 + i * 0.33) % 1;
+      const rx = w * (0.2 + i * 0.29);
+      const ry = horizonY + (h - 58 - horizonY) * (0.38 + (i % 2) * 0.28);
+      g.strokeStyle = `rgba(186, 224, 214, ${(1 - prog) * 0.22})`;
+      g.lineWidth = 1.1;
+      g.beginPath();
+      g.ellipse(rx, ry, 5 + prog * 22, 1.5 + prog * 5, 0, 0, TAU);
+      g.stroke();
+    }
+    g.lineCap = 'butt';
     r.restore();
 
     r.camera();
@@ -1040,31 +1296,96 @@ export class BirdHunt implements Scene {
 
     r.drawParticles();
 
-    // зерновое поле на переднем плане: за ним прилетают налётчики
-    g.fillStyle = '#b8862a';
+    // передний план плавней: топкий берег, камыш с рогозом и золотой рис (цель налётчиков у h - 58)
+    const worldW = duel.connected ? w * 1.5 : w;
+    const bankY = h - 42;
+    const grainY = h - 58;
+
+    // дальний ряд камыша и рогоза (на кромке берега)
+    g.lineCap = 'round';
+    for (const rd of this.reeds) {
+      if (rd.layer !== 0) continue;
+      const rx = rd.x * worldW;
+      const sway = Math.sin(this.t * 1.45 + rd.ph) * 3.8 + rd.lean * 0.3;
+      const topY = bankY - rd.h;
+      g.strokeStyle = '#1C3A3A';
+      g.lineWidth = 1.8;
+      g.beginPath();
+      g.moveTo(rx, bankY + 8);
+      g.quadraticCurveTo(rx + sway * 0.4, bankY - rd.h * 0.5, rx + sway, topY);
+      g.stroke();
+      if (rd.cattail) {
+        g.strokeStyle = '#4E311E';
+        g.lineWidth = 4.2;
+        g.beginPath();
+        g.moveTo(rx + sway * 0.78, topY + 10);
+        g.lineTo(rx + sway * 0.88, topY + 2);
+        g.stroke();
+      }
+    }
+
+    // золотой дикий рис / зерновое мелководье, за которым пикируют налётчики
+    g.fillStyle = '#9C7224';
     g.beginPath();
     g.moveTo(-20, h + 20);
-    for (let x = -20; x <= w + 20; x += 9) {
-      const sway = Math.sin(this.t * 1.8 + x * 0.045) * 4;
-      const top = h - 58 - Math.sin(x * 0.027) * 8 - ((x * 17) % 11);
+    for (let x = -20; x <= worldW + 20; x += 10) {
+      const sway = Math.sin(this.t * 1.7 + x * 0.04) * 3.5;
+      const top = grainY + 3 - Math.sin(x * 0.025) * 6 - ((x * 13) % 9);
       g.lineTo(x + sway, top);
-      g.lineTo(x + 4.5 + sway * 0.5, top + 12);
+      g.lineTo(x + 5 + sway * 0.5, top + 11);
     }
-    g.lineTo(w + 20, h + 20);
+    g.lineTo(worldW + 20, h + 20);
     g.fill();
-    // колосья — светлые штрихи поверх
-    g.strokeStyle = '#f0cf6a'; g.lineWidth = 2; g.lineCap = 'round';
+
+    // колосья — тёплые золотые штрихи поверх
+    g.strokeStyle = '#F2CE6B';
+    g.lineWidth = 2;
     g.beginPath();
-    for (let x = -10; x <= w + 10; x += 18) {
-      const sway = Math.sin(this.t * 1.8 + x * 0.045) * 4;
-      const top = h - 60 - Math.sin(x * 0.027) * 8 - ((x * 17) % 11);
-      g.moveTo(x + sway, top); g.lineTo(x + sway * 0.6, top + 9);
+    for (let x = -10; x <= worldW + 10; x += 18) {
+      const sway = Math.sin(this.t * 1.7 + x * 0.04) * 3.5;
+      const top = grainY + 1 - Math.sin(x * 0.025) * 6 - ((x * 13) % 9);
+      g.moveTo(x + sway, top);
+      g.lineTo(x + sway * 0.55, top + 9);
     }
     g.stroke();
-    g.lineCap = 'butt';
-    g.fillStyle = '#7a561a';
-    g.fillRect(-20, h - 24, w + 40, 46);
 
+    // ближний камыш по краям и низкая осока
+    for (const rd of this.reeds) {
+      if (rd.layer !== 1) continue;
+      const rx = rd.x * worldW;
+      const sway = Math.sin(this.t * 1.7 + rd.ph) * 4.5 + rd.lean * 0.35;
+      const topY = bankY + 6 - rd.h * 0.85;
+      g.strokeStyle = '#14292B';
+      g.lineWidth = 2.2;
+      g.beginPath();
+      g.moveTo(rx, h + 4);
+      g.quadraticCurveTo(rx + sway * 0.45, h - rd.h * 0.45, rx + sway, topY);
+      g.stroke();
+      if (rd.cattail) {
+        g.strokeStyle = '#3C2314';
+        g.lineWidth = 4.8;
+        g.beginPath();
+        g.moveTo(rx + sway * 0.8, topY + 11);
+        g.lineTo(rx + sway * 0.9, topY + 2);
+        g.stroke();
+      }
+    }
+    g.lineCap = 'butt';
+
+    // тёмная кромка берега у самого низа экрана
+    g.fillStyle = '#102226';
+    g.fillRect(-20, h - 22, worldW + 40, 44);
+
+    // крошечные болотные светлячки/пыльца над камышом
+    for (const m of this.motes) {
+      const mx = m.x * worldW + Math.sin(this.t * m.sp + m.ph) * 8;
+      const my = m.y * h + Math.cos(this.t * m.sp * 1.3 + m.ph) * 5;
+      const a = 0.25 + 0.45 * (0.5 + 0.5 * Math.sin(this.t * 2.4 + m.ph));
+      g.fillStyle = `rgba(210, 245, 190, ${a.toFixed(3)})`;
+      g.beginPath();
+      g.arc(mx, my, m.r, 0, TAU);
+      g.fill();
+    }
     // ружьё: ствол из-под нижнего края, смотрит на прицел
     const pivot = this.gunPivot(ctx);
     const ax = this.aim.x, ay = this.aim.y + this.kick;
@@ -1101,32 +1422,51 @@ export class BirdHunt implements Scene {
     if (this.choosing) this.drawChoice(ctx);
     const reloading = this.reloading > 0;
     const spread = 13 + this.recoil * 16;
-    const col = reloading ? '#ff8f8f' : this.hitMark > 0 ? '#ffd166' : '#ffffff';
-    g.lineWidth = 4;
-    g.strokeStyle = 'rgba(0,0,0,0.35)';
-    g.beginPath(); g.arc(ax, ay, spread + 5, 0, TAU); g.stroke();
-    g.strokeStyle = col;
-    g.lineWidth = 2;
-    g.beginPath(); g.arc(ax, ay, spread + 5, 0, TAU); g.stroke();
+    const col = reloading ? '#ff8f8f' : this.hitMark > 0 ? '#ffd166' : '#EBF2EA';
+
+    // тёмная подложка под всем прицелом для чёткости на телефоне
+    g.lineCap = 'round';
+    g.lineWidth = 4.6;
+    g.strokeStyle = 'rgba(8, 18, 28, 0.62)';
     g.beginPath();
+    g.arc(ax, ay, spread + 5, 0, TAU);
     for (let i = 0; i < 4; i++) {
       const a = (i / 4) * TAU;
-      g.moveTo(ax + Math.cos(a) * (spread - 2), ay + Math.sin(a) * (spread - 2));
-      g.lineTo(ax + Math.cos(a) * (spread + 12), ay + Math.sin(a) * (spread + 12));
+      g.moveTo(ax + Math.cos(a) * (spread - 1), ay + Math.sin(a) * (spread - 1));
+      g.lineTo(ax + Math.cos(a) * (spread + 13), ay + Math.sin(a) * (spread + 13));
     }
     g.stroke();
-    r.circle(ax, ay, 2.2, col);
+
+    // основной оптический прицел
+    g.strokeStyle = col;
+    g.lineWidth = 2.1;
+    g.beginPath();
+    g.arc(ax, ay, spread + 5, 0, TAU);
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * TAU;
+      g.moveTo(ax + Math.cos(a) * (spread - 1), ay + Math.sin(a) * (spread - 1));
+      g.lineTo(ax + Math.cos(a) * (spread + 13), ay + Math.sin(a) * (spread + 13));
+    }
+    g.stroke();
+
+    r.circle(ax, ay, 3.6, 'rgba(8, 18, 28, 0.7)');
+    r.circle(ax, ay, 2.3, col);
+
     if (this.hitMark > 0) {
-      g.strokeStyle = '#ffd166';
-      g.lineWidth = 2.5;
+      g.strokeStyle = 'rgba(8, 18, 28, 0.65)';
+      g.lineWidth = 4.5;
       g.beginPath();
       for (let i = 0; i < 4; i++) {
         const a = (i / 4) * TAU + Math.PI / 4;
         g.moveTo(ax + Math.cos(a) * 6, ay + Math.sin(a) * 6);
-        g.lineTo(ax + Math.cos(a) * 13, ay + Math.sin(a) * 13);
+        g.lineTo(ax + Math.cos(a) * 14, ay + Math.sin(a) * 14);
       }
       g.stroke();
+      g.strokeStyle = '#ffd166';
+      g.lineWidth = 2.6;
+      g.stroke();
     }
+    g.lineCap = 'butt';
     // прицел напарника (только в дуэли)
     if (duel.connected) {
       const pax = this.partnerAim.x - (r.camX - w / 2);
@@ -1142,9 +1482,14 @@ export class BirdHunt implements Scene {
 
     if (reloading) {
       const t = 1 - this.reloading / this.mods.reload;
+      g.strokeStyle = 'rgba(8, 18, 28, 0.55)';
+      g.lineWidth = 5;
+      g.beginPath(); g.arc(ax, ay, spread + 11, 0, TAU); g.stroke();
       g.strokeStyle = '#7dffb0';
-      g.lineWidth = 3;
+      g.lineWidth = 3.2;
+      g.lineCap = 'round';
       g.beginPath(); g.arc(ax, ay, spread + 11, -Math.PI / 2, -Math.PI / 2 + TAU * t); g.stroke();
+      g.lineCap = 'butt';
     }
 
     // боезапас: гильзы у дробовиков, патроны у пулевого оружия, лента у минигана
@@ -1246,56 +1591,186 @@ export class BirdHunt implements Scene {
     const g = ctx.r.ctx;
     const k = KINDS[b.kind];
     const s = b.r / 16;
-    const wing = b.falling ? 0.3 : Math.sin(b.flap);
-    if (b.kind === 3 && b.alive) ctx.r.glow(b.x, b.y, 44, '#ffd166', 0.7);
+    const wing = b.falling ? 0.35 : Math.sin(b.flap);
+    const hurt = b.hurt > 0;
+
+    if (b.kind === 3 && b.alive) ctx.r.glow(b.x, b.y, 44, '#ffd166', 0.65);
     if (b.alive && b.raid === 1) {
       // налётчик: красная метка и пунктир до точки, куда он пикирует
       ctx.r.glow(b.x, b.y, 40, '#ff5a5a', 0.5 + Math.sin(this.t * 14) * 0.3);
       ctx.r.label('!', b.x, b.y - b.r - 14, 18, '#ff5a5a', 'center', 800);
-      g.strokeStyle = 'rgba(255,90,90,0.45)'; g.lineWidth = 1.5; g.setLineDash([5, 7]);
+      g.strokeStyle = 'rgba(255,90,90,0.5)'; g.lineWidth = 1.6; g.setLineDash([5, 7]);
       g.beginPath(); g.moveTo(b.x, b.y); g.lineTo(b.tx, ctx.h - 58); g.stroke();
       g.setLineDash([]);
     }
-    if (b.alive && b.raid === 2) ctx.r.circle(b.x + (b.vx >= 0 ? 1 : -1) * b.r * 1.5, b.y - 2, 4, '#f0c84a');
     if (b.kind === 4 && b.alive) ctx.r.glow(b.x, b.y, 110, '#ff3a4a', 0.35);
+
     g.save();
     g.translate(b.x, b.y);
     if (b.falling) g.rotate(b.flap);
     else g.rotate(clamp(b.vy / 500, -0.5, 0.5) * (b.vx >= 0 ? 1 : -1));
     g.scale((b.vx >= 0 ? 1 : -1) * s, s);
 
-    // дальнее крыло
-    g.fillStyle = k.wing;
-    g.beginPath();
-    g.moveTo(4, -2); g.quadraticCurveTo(-4, -8 - 20 * wing, -18, -4 - 22 * wing); g.quadraticCurveTo(-8, -2, -6, 2);
-    g.fill();
-    // хвост
-    g.fillStyle = k.wing;
-    g.beginPath(); g.moveTo(-12, -2); g.lineTo(-26, -6); g.lineTo(-24, 4); g.lineTo(-12, 4); g.fill();
-    // тело
-    g.fillStyle = b.hurt > 0 ? '#ffffff' : k.body;
-    g.beginPath(); g.ellipse(0, 0, 16, 9.5, 0, 0, TAU); g.fill();
-    g.fillStyle = b.hurt > 0 ? '#ffffff' : k.belly;
-    g.beginPath(); g.ellipse(1, 3.5, 12, 5, 0, 0, Math.PI); g.fill();
-    // голова
-    g.fillStyle = b.hurt > 0 ? '#ffffff' : k.body;
-    g.beginPath(); g.arc(14, -5, 7, 0, TAU); g.fill();
-    g.fillStyle = '#f2a23a';
-    g.beginPath(); g.moveTo(19.5, -7); g.lineTo(28, -4); g.lineTo(19.5, -2); g.fill();
-    g.fillStyle = '#ffffff';
-    g.beginPath(); g.arc(15.5, -6.5, 2.4, 0, TAU); g.fill();
-    g.fillStyle = '#10131c';
-    g.beginPath(); g.arc(16.2, -6.5, 1.2, 0, TAU); g.fill();
-    if (b.kind === 4) {
-      // корона вожака
-      g.fillStyle = '#ffd166';
-      g.beginPath(); g.moveTo(8, -11); g.lineTo(9, -18); g.lineTo(12, -13); g.lineTo(14.5, -19); g.lineTo(17, -13); g.lineTo(20, -18); g.lineTo(20, -11); g.fill();
+    const outline = hurt ? '#ffffff' : 'rgba(10, 20, 32, 0.72)';
+    g.lineJoin = 'round';
+    g.lineWidth = 1.4;
+
+    if (b.kind === 1) {
+      // СТРИЖ: стремительный силуэт, серповидные крылья, вилочковый хвост
+      g.fillStyle = hurt ? '#ffffff' : k.wing;
+      g.beginPath();
+      g.moveTo(3, -1);
+      g.quadraticCurveTo(-4, -10 - 22 * wing, -22, -6 - 24 * wing);
+      g.quadraticCurveTo(-10, -2, -5, 2);
+      g.fill();
+      // вилочковый хвост
+      g.beginPath();
+      g.moveTo(-12, -1); g.lineTo(-28, -7); g.lineTo(-20, 0); g.lineTo(-28, 7); g.lineTo(-12, 2);
+      g.closePath(); g.fill();
+      // обтекаемое тело
+      g.fillStyle = hurt ? '#ffffff' : k.body;
+      g.strokeStyle = outline;
+      g.beginPath(); g.ellipse(1, 0, 15, 7, 0, 0, TAU); g.fill(); g.stroke();
+      g.fillStyle = hurt ? '#ffffff' : k.belly;
+      g.beginPath(); g.ellipse(4, 2.5, 10, 3.8, 0, 0, Math.PI); g.fill();
+      // голова и острый клюв
+      g.fillStyle = hurt ? '#ffffff' : k.body;
+      g.beginPath(); g.arc(14, -2.5, 5.8, 0, TAU); g.fill();
+      g.fillStyle = '#f2a23a';
+      g.beginPath(); g.moveTo(19, -4); g.lineTo(26, -2); g.lineTo(19, 0); g.fill();
+      g.fillStyle = '#ffffff'; g.beginPath(); g.arc(15.5, -3.8, 2, 0, TAU); g.fill();
+      g.fillStyle = '#10131c'; g.beginPath(); g.arc(16.2, -3.8, 1, 0, TAU); g.fill();
+      // ближнее серповидное крыло
+      g.fillStyle = hurt ? '#ffffff' : k.wing;
+      g.beginPath();
+      g.moveTo(6, 0);
+      g.quadraticCurveTo(-2, -6 - 26 * wing, -24, -4 - 28 * wing);
+      g.quadraticCurveTo(-11, 2, -5, 3);
+      g.fill();
+    } else if (b.kind === 2) {
+      // ГУСЬ: крупная птица с вытянутой шеей, широкими крыльями и светлой щёчкой
+      g.fillStyle = hurt ? '#ffffff' : k.wing;
+      g.beginPath();
+      g.moveTo(4, -2); g.quadraticCurveTo(-5, -10 - 22 * wing, -22, -4 - 24 * wing); g.quadraticCurveTo(-10, -2, -6, 3);
+      g.fill();
+      // короткий округлый хвост
+      g.beginPath(); g.moveTo(-13, -3); g.lineTo(-24, -5); g.lineTo(-23, 4); g.lineTo(-13, 4); g.fill();
+      // массивное тело
+      g.fillStyle = hurt ? '#ffffff' : k.body;
+      g.strokeStyle = outline;
+      g.beginPath(); g.ellipse(-1, 1, 17, 10.5, 0, 0, TAU); g.fill(); g.stroke();
+      g.fillStyle = hurt ? '#ffffff' : k.belly;
+      g.beginPath(); g.ellipse(0, 4.5, 13, 5.5, 0, 0, Math.PI); g.fill();
+      // вытянутая шея и голова
+      g.fillStyle = hurt ? '#ffffff' : '#252b38';
+      g.beginPath();
+      g.moveTo(10, -3); g.quadraticCurveTo(16, -9, 20, -10);
+      g.lineTo(23, -5); g.quadraticCurveTo(17, -1, 12, 3);
+      g.closePath(); g.fill();
+      g.beginPath(); g.arc(21, -9, 6.2, 0, TAU); g.fill();
+      // белая щёчка гуся
+      g.fillStyle = '#ebf2ea';
+      g.beginPath(); g.ellipse(20.5, -7.8, 3.2, 2, -0.2, 0, TAU); g.fill();
+      g.fillStyle = '#f2a23a';
+      g.beginPath(); g.moveTo(26, -10.5); g.lineTo(33.5, -8); g.lineTo(26, -6); g.fill();
+      g.fillStyle = '#ffffff'; g.beginPath(); g.arc(22.2, -10.4, 2, 0, TAU); g.fill();
+      g.fillStyle = '#10131c'; g.beginPath(); g.arc(22.8, -10.4, 1, 0, TAU); g.fill();
+      // широкое крыло
+      g.fillStyle = hurt ? '#ffffff' : k.wing;
+      g.beginPath();
+      g.moveTo(6, 0); g.quadraticCurveTo(-3, -6 - 25 * wing, -23, -2 - 27 * wing); g.quadraticCurveTo(-11, 3, -6, 5);
+      g.fill();
+    } else {
+      // ОБЫЧНАЯ УТКА (0), ЗОЛОТАЯ (3), ВОЖАК (4), БРОНЕНОСЕЦ (5)
+      // дальнее крыло
+      g.fillStyle = hurt ? '#ffffff' : k.wing;
+      g.beginPath();
+      g.moveTo(4, -2); g.quadraticCurveTo(-4, -8 - 20 * wing, -19, -4 - 22 * wing); g.quadraticCurveTo(-8, -2, -6, 2);
+      g.fill();
+      // хвост (у золотой — длинные ленты, у босса — веер)
+      g.fillStyle = hurt ? '#ffffff' : k.wing;
+      if (b.kind === 3) {
+        g.beginPath(); g.moveTo(-12, -2); g.lineTo(-31, -8); g.lineTo(-22, 0); g.lineTo(-30, 7); g.lineTo(-12, 4); g.fill();
+      } else {
+        g.beginPath(); g.moveTo(-12, -2); g.lineTo(-26, -6); g.lineTo(-24, 4); g.lineTo(-12, 4); g.fill();
+      }
+      // тело с контуром
+      g.fillStyle = hurt ? '#ffffff' : k.body;
+      g.strokeStyle = outline;
+      g.beginPath(); g.ellipse(0, 0, 16, 9.5, 0, 0, TAU); g.fill(); g.stroke();
+      g.fillStyle = hurt ? '#ffffff' : k.belly;
+      g.beginPath(); g.ellipse(1, 3.5, 12, 5, 0, 0, Math.PI); g.fill();
+      // голова
+      g.fillStyle = hurt ? '#ffffff' : k.body;
+      g.beginPath(); g.arc(14, -5, 7, 0, TAU); g.fill(); g.stroke();
+      // клюв (у босса хищный крючковатый)
+      g.fillStyle = b.kind === 4 ? '#ffbe4a' : '#f2a23a';
+      g.beginPath();
+      if (b.kind === 4) {
+        g.moveTo(19.5, -7); g.lineTo(29, -4.5); g.lineTo(27.5, -1); g.lineTo(24.5, -2.5); g.lineTo(19.5, -2);
+      } else {
+        g.moveTo(19.5, -7); g.lineTo(28, -4); g.lineTo(19.5, -2);
+      }
+      g.fill();
+      // глаз
+      g.fillStyle = b.kind === 4 ? '#ffd166' : '#ffffff';
+      g.beginPath(); g.arc(15.5, -6.5, 2.4, 0, TAU); g.fill();
+      g.fillStyle = '#10131c';
+      g.beginPath(); g.arc(16.2, -6.5, 1.2, 0, TAU); g.fill();
+
+      if (b.kind === 3) {
+        // хохолок золотой птицы
+        g.fillStyle = '#fff2b0';
+        g.beginPath(); g.moveTo(11, -11); g.lineTo(5, -17); g.lineTo(14, -12); g.fill();
+      }
+      if (b.kind === 4) {
+        // корона вожака
+        g.fillStyle = '#ffd166';
+        g.beginPath(); g.moveTo(8, -11); g.lineTo(9, -18); g.lineTo(12, -13); g.lineTo(14.5, -19); g.lineTo(17, -13); g.lineTo(20, -18); g.lineTo(20, -11); g.fill();
+      }
+      // ближнее крыло
+      g.fillStyle = hurt ? '#ffffff' : k.wing;
+      g.beginPath();
+      g.moveTo(6, 0); g.quadraticCurveTo(-2, -4 - 24 * wing, -20, -2 - 26 * wing); g.quadraticCurveTo(-10, 2, -6, 4);
+      g.fill();
+      if (b.kind === 0 && !hurt) {
+        // бирюзовое «зеркальце» на крыле утки
+        g.fillStyle = '#5da89d';
+        g.beginPath(); g.ellipse(-4, -2 - 8 * wing, 5, 1.8, -0.2, 0, TAU); g.fill();
+      }
+      if (b.kind === 5 && (b.armor ?? 0) > 0 && !hurt) {
+        // стальные бронепластины броненосца: число полос отражает остаток брони
+        const plates = Math.min(3, b.armor ?? 0);
+        g.fillStyle = '#b9c7d8';
+        g.strokeStyle = '#1c2633';
+        g.lineWidth = 1;
+        for (let i = 0; i < plates; i++) {
+          const px = -7 + i * 5.2;
+          g.fillRect(px, -3.5, 4.2, 7.5);
+          g.strokeRect(px, -3.5, 4.2, 7.5);
+        }
+      }
     }
-    // ближнее крыло
-    g.fillStyle = k.wing;
-    g.beginPath();
-    g.moveTo(6, 0); g.quadraticCurveTo(-2, -4 - 24 * wing, -20, -2 - 26 * wing); g.quadraticCurveTo(-10, 2, -6, 4);
-    g.fill();
+
+    // сноп зерна в клюве, если налётчик уносит добычу
+    if (b.alive && b.raid === 2) {
+      g.fillStyle = '#f2cf66';
+      g.beginPath();
+      g.ellipse(27, -2, 5.5, 2.4, 0.3, 0, TAU);
+      g.fill();
+    }
+
     g.restore();
+
+    // тонкая полоска остатка прочности у раненых крепких птиц (кроме босса, у него своя шкала)
+    if (b.alive && b.kind !== 4 && b.maxHp > 1 && b.hp < b.maxHp) {
+      const bw = Math.max(18, b.r * 1.15);
+      const bx = b.x - bw / 2;
+      const by = b.y - b.r - 9;
+      g.fillStyle = 'rgba(10, 20, 32, 0.65)';
+      g.fillRect(bx - 1, by - 1, bw + 2, 4);
+      g.fillStyle = b.kind === 3 ? '#ffd166' : '#a0f2db';
+      g.fillRect(bx, by, bw * clamp(b.hp / b.maxHp, 0, 1), 2);
+    }
   }
 }

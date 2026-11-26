@@ -2,6 +2,7 @@ import { SceneContext, persist } from './Engine';
 import { clamp, TAU } from './math';
 import { duel } from './Duel';
 import { drawGesture, drawHelpRow, GameHelp, HELP } from './Gestures';
+import { ArcadeMode, GAMES, MODE_LABEL, modeOf } from './ArcadeCatalog';
 
 export type Phase = 'countdown' | 'playing' | 'paused' | 'over';
 
@@ -11,6 +12,10 @@ interface Box { x: number; y: number; w: number; h: number; }
 const inside = (b: Box, x: number, y: number, pad = 0) =>
   x >= b.x - pad && x <= b.x + b.w + pad && y >= b.y - pad && y <= b.y + b.h + pad;
 
+const INK = '#10283A';
+const SEA_GLASS = '#A0F2DB';
+const PAPER = '#EBF2EA';
+const COPPER = '#FFAE73';
 /**
  * Общая обвязка мини-игры: отсчёт, пауза, кнопка «назад», экран итога.
  *
@@ -37,15 +42,19 @@ export class Shell {
 
   /** Кнопки держим в полях, чтобы попадание считалось по тем же
    *  координатам, по которым они нарисованы. */
-  private pauseBox: Box = { x: 0, y: 0, w: 46, h: 46 };
+  private pauseBox: Box = { x: 0, y: 0, w: 44, h: 44 };
   private leftBox: Box = { x: 0, y: 0, w: 0, h: 0 };
   private reviveBox: Box = { x: 0, y: 0, w: 0, h: 0 };
   /** Возродиться можно один раз за раунд. */
   private revived = false;
   private waitingAd = false;
-  /** Пауза поставлена потому, что перо перестало отвечать. */
+  /** Пауза поставлена потому, что перо перестало отвечать (только режим air). */
   private penQuiet = false;
   private rightBox: Box = { x: 0, y: 0, w: 0, h: 0 };
+
+  private mode: ArcadeMode;
+  private info: GameHelp;
+  private promptText: string;
 
   constructor(
     private sceneName: string,
@@ -53,12 +62,19 @@ export class Shell {
     /** Вернуть игру в строй после проигрыша. Нет — возрождения в этой игре нет. */
     private onRevive?: () => void
   ) {
-    this.info = HELP[sceneName] ?? { title: sceneName.toUpperCase(), color: '#5ad2ff', rows: [] };
+    this.mode = modeOf(sceneName);
+    const cat = GAMES.find(g => g.id === sceneName);
+    this.info = HELP[sceneName] ?? {
+      title: cat?.title ?? sceneName.toUpperCase(),
+      color: cat?.color ?? SEA_GLASS,
+      rows: [],
+    };
+    this.promptText = cat?.prompt ?? '';
   }
-  private info: GameHelp;
 
   /** Вызывается из enter() сцены. */
   begin(ctx: SceneContext, seconds = 3) {
+    this.mode = modeOf(this.sceneName);
     this.phase = 'countdown';
     this.countdown = seconds;
     this.countdownTotal = seconds;
@@ -68,8 +84,10 @@ export class Shell {
     this.newRecord = false;
     this.revived = false;
     this.waitingAd = false;
+    this.penQuiet = false;
     this.coinsAtStart = ctx.save.coins;
     ctx.r.frozen = false;
+    this.syncPauseBox(ctx.w);
 
     if (!this.bound) {
       this.bound = true;
@@ -97,6 +115,42 @@ export class Shell {
 
   private isActive(ctx: SceneContext) { return ctx.scene === this.sceneName; }
 
+  private syncPauseBox(w: number) {
+    this.pauseBox.w = 44;
+    this.pauseBox.h = 44;
+    this.pauseBox.x = w - 44 - 12;
+    this.pauseBox.y = 12;
+  }
+
+  /** Единый расчёт координат карточки паузы/итога и её кнопок. */
+  private computeOverlayLayout(w: number, h: number, paused: boolean, revive: boolean) {
+    const compact = h <= 360;
+    const pw = Math.min(w - 24, 430);
+    const ph = Math.min(
+      h - 16,
+      paused
+        ? (this.penQuiet && this.mode === 'air' ? (compact ? 228 : 254) : (compact ? 182 : 210))
+        : revive
+          ? (compact ? 278 : 344)
+          : (compact ? 224 : 280)
+    );
+    const px = (w - pw) / 2;
+    const py = (h - ph) / 2;
+    const bh = compact ? 42 : 48;
+    const reviveH = compact ? 42 : 48;
+    const gap = 10;
+    const padX = 18;
+    const botPad = compact ? 14 : 18;
+    const bw = (pw - padX * 2 - gap) / 2;
+    const by = py + ph - bh - botPad;
+    const left: Box = { x: px + padX, y: by, w: bw, h: bh };
+    const right: Box = { x: px + padX + bw + gap, y: by, w: bw, h: bh };
+    const rev: Box = revive
+      ? { x: px + padX, y: by - reviveH - 8, w: pw - padX * 2, h: reviveH }
+      : { x: 0, y: 0, w: 0, h: 0 };
+    return { compact, pw, ph, px, py, bh, left, right, rev };
+  }
+
   /** true — можно считать физику. */
   update(ctx: SceneContext, dt: number): boolean {
     this.t += dt;
@@ -114,8 +168,8 @@ export class Shell {
       if (n < this.lastBeep && n > 0) { this.lastBeep = n; ctx.audio.beep(false); }
       if (this.countdown <= 0) {
         this.phase = 'playing';
-        // Нейтраль берём в момент старта: игрок уже держит перо как ему удобно.
-        ctx.input.calibrate();
+        // Нейтраль берём только для воздушного режима (air).
+        if (this.mode === 'air') ctx.input.calibrate();
         ctx.input.consumeDelta();
         ctx.input.penPing();
         ctx.audio.beep(true);
@@ -123,10 +177,10 @@ export class Shell {
       return false;
     }
     if (this.phase === 'over') this.overT += dt;
-    if (this.phase === 'playing' && duel.connected) duel.reportScore(this.liveScore());
-    // Перо молчит три секунды посреди раунда — скорее всего, разрядилось.
-    // Процент заряда SDK не отдаёт, так что судим по тишине: пауза и подсказка.
-    if (this.phase === 'playing' && ctx.input.penSilentFor() > 3) {
+    if (this.phase === 'playing' && duel.connected) duel.reportScore(this.score());
+    // В воздушном режиме перо молчит 3с — возможно, разрядилось: пауза и подсказка.
+    // В hover и ink режимах тайм-аута тишины нет.
+    if (this.mode === 'air' && this.phase === 'playing' && ctx.input.penSilentFor() > 3) {
       this.penQuiet = true;
       this.pause(ctx);
     }
@@ -175,13 +229,14 @@ export class Shell {
     return true;
   }
 
-  /** true — тап ушёл в интерфейс и кнопкой стилуса не считается. */
+  /** true — тап ушёл в интерфейс и кнопкой стилуса/штрихом не считается. */
   private handleTap(ctx: SceneContext, x: number, y: number): boolean {
     const px = x * ctx.w;
     const py = y * ctx.h;
 
     if (this.phase === 'playing') {
-      // Зона попадания щедрее рисунка: на ходу целиться в 46 px неудобно.
+      this.syncPauseBox(ctx.w);
+      // Зона попадания щедрее рисунка: на ходу целиться в 44 px неудобно.
       if (inside(this.pauseBox, px, py, 14)) { this.pause(ctx); return true; }
       return false;
     }
@@ -191,6 +246,15 @@ export class Shell {
       // которым только что играли, мгновенно жмёт «ещё раз».
       if (this.phase === 'over' && this.overT < 0.45) return true;
       if (this.waitingAd) return true;
+
+      if (this.leftBox.w <= 0) {
+        const paused = this.phase === 'paused';
+        const L = this.computeOverlayLayout(ctx.w, ctx.h, paused, !paused && this.canRevive());
+        this.leftBox = L.left;
+        this.rightBox = L.right;
+        this.reviveBox = L.rev;
+      }
+
       if (this.phase === 'over' && this.canRevive() && inside(this.reviveBox, px, py, 6)) {
         this.requestRevive(ctx);
         return true;
@@ -206,10 +270,8 @@ export class Shell {
   }
 
   private canRevive() { return !!this.onRevive && !this.revived && !duel.connected; }
-
   /** Текущий счёт игры — для дуэли. Игры держат его в поле score. */
   score: () => number = () => 0;
-  private liveScore() { return this.score(); }
 
   /**
    * Возрождение за рекламу. Если рекламы нет или она не загрузилась —
@@ -233,6 +295,43 @@ export class Shell {
     });
   }
 
+  /** Угловые метки оптического стола вокруг карточки/билета. */
+  private drawRegistrationTicks(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, len = 8, alpha = 0.42) {
+    g.save();
+    g.strokeStyle = PAPER;
+    g.globalAlpha = alpha;
+    g.lineWidth = 1.25;
+    g.beginPath();
+    // левый верх
+    g.moveTo(x + 4, y + 4 + len); g.lineTo(x + 4, y + 4); g.lineTo(x + 4 + len, y + 4);
+    // правый верх
+    g.moveTo(x + w - 4 - len, y + 4); g.lineTo(x + w - 4, y + 4); g.lineTo(x + w - 4, y + 4 + len);
+    // левый низ
+    g.moveTo(x + 4, y + h - 4 - len); g.lineTo(x + 4, y + h - 4); g.lineTo(x + 4 + len, y + h - 4);
+    // правый низ
+    g.moveTo(x + w - 4 - len, y + h - 4); g.lineTo(x + w - 4, y + h - 4); g.lineTo(x + w - 4, y + h - 4 - len);
+    g.stroke();
+    g.restore();
+  }
+
+  /** Плашка режима (В воздухе / Над экраном / На стекле). */
+  private drawModeBadge(ctx: SceneContext, rightX: number, cy: number) {
+    const { r } = ctx;
+    const g = r.ctx;
+    const label = MODE_LABEL[this.mode];
+    const bw = r.textWidth(label, 10, 700) + 16;
+    const bh = 20;
+    const bx = rightX - bw;
+    const by = cy - bh / 2;
+    r.roundRect(bx, by, bw, bh, 6, 'rgba(36, 85, 104, 0.55)');
+    g.strokeStyle = SEA_GLASS;
+    g.globalAlpha = 0.4;
+    g.lineWidth = 1;
+    g.stroke();
+    g.globalAlpha = 1;
+    r.text(label, bx + bw / 2, cy + 0.5, 10, SEA_GLASS, 'center', 700);
+  }
+
   /** Рисуется поверх игры, последним. */
   render(ctx: SceneContext) {
     const { r } = ctx;
@@ -241,20 +340,32 @@ export class Shell {
     const w = ctx.w, h = ctx.h;
 
     if (this.phase === 'playing') {
+      this.syncPauseBox(w);
       const b = this.pauseBox;
-      b.x = w - b.w - 12;
-      b.y = 12;
-      r.panel(b.x, b.y, b.w, b.h, 13, 0.5);
-      g.fillStyle = 'rgba(226,236,255,0.92)';
-      r.roundRect(b.x + 15, b.y + 13, 5, 20, 2, 'rgba(226,236,255,0.92)');
-      r.roundRect(b.x + 26, b.y + 13, 5, 20, 2, 'rgba(226,236,255,0.92)');
+      r.roundRect(b.x, b.y, b.w, b.h, 12, 'rgba(16, 40, 58, 0.80)');
+      g.strokeStyle = 'rgba(160, 242, 219, 0.34)';
+      g.lineWidth = 1.25;
+      g.stroke();
+      // Маленькая акцентная точка режима в углу кнопки
+      r.circle(b.x + 7, b.y + 7, 2, this.info.color);
+      r.roundRect(b.x + 15, b.y + 13, 4.5, 18, 2, PAPER);
+      r.roundRect(b.x + 24.5, b.y + 13, 4.5, 18, 2, PAPER);
+
       if (duel.connected) {
-        // счёт соперника — маленькой плашкой, чтобы видеть, кто впереди
+        // Счёт соперника — компактной плашкой оптического стола слева от кнопки паузы.
         const label = `${duel.peerName}: ${duel.oppScore}${duel.oppDone ? ' ✓' : ''}`;
-        const tw = r.textWidth(label, 12, 700) + 22;
-        const ahead = this.liveScore() >= duel.oppScore;
-        r.panel(w - tw - 66, 62, tw, 24, 12, 0.6);
-        r.text(label, w - 66 - tw / 2, 74.5, 12, ahead ? '#7dffb0' : '#ff9a9a', 'center', 700);
+        const tw = r.textWidth(label, 12, 700) + 20;
+        const ahead = this.score() >= duel.oppScore;
+        const dc = ahead ? SEA_GLASS : COPPER;
+        const dx = b.x - tw - 10;
+        const dy = b.y + 8;
+        r.roundRect(dx, dy, tw, 28, 10, 'rgba(16, 40, 58, 0.86)');
+        g.strokeStyle = dc;
+        g.globalAlpha = 0.55;
+        g.lineWidth = 1.25;
+        g.stroke();
+        g.globalAlpha = 1;
+        r.text(label, dx + tw / 2, dy + 14.5, 12, dc, 'center', 700);
       }
       r.restore();
       return;
@@ -263,86 +374,142 @@ export class Shell {
     if (this.phase === 'countdown') {
       const n = Math.ceil(this.countdown);
       const frac = 1 - (this.countdown % 1);
-      r.roundRect(0, 0, w, h, 0, 'rgba(5,7,16,0.5)');
+      r.roundRect(0, 0, w, h, 0, 'rgba(8, 20, 30, 0.64)');
+      r.vignette(0.45);
 
-      const hints = this.firstCountdown;
+      const compact = h <= 360;
+      const hasHints = this.firstCountdown && (this.info.rows.length > 0 || this.promptText.length > 0);
       const cx = w / 2;
-      const cy = hints ? h * 0.33 : h / 2;
+      const rad = compact && hasHints ? 36 : 48;
+      const cy = hasHints ? (compact ? 58 : Math.min(h * 0.28, 130)) : h / 2;
 
-      r.glow(cx, cy, 120, this.info.color, 0.25);
-      g.strokeStyle = 'rgba(255,255,255,0.12)';
+      r.glow(cx, cy, rad * 2.2, this.info.color, 0.22);
+      // Внешний тонкий контур оптической шкалы
+      g.strokeStyle = 'rgba(235, 242, 234, 0.16)';
+      g.lineWidth = 1;
+      g.beginPath(); g.arc(cx, cy, rad + 7, 0, TAU); g.stroke();
+      // Дорожка прогресса
+      g.strokeStyle = 'rgba(36, 85, 104, 0.72)';
       g.lineWidth = 4;
-      g.beginPath(); g.arc(cx, cy, 50, 0, TAU); g.stroke();
+      g.beginPath(); g.arc(cx, cy, rad, 0, TAU); g.stroke();
+      // Активная дуга отсчёта
       g.strokeStyle = this.info.color;
+      g.lineWidth = 4.5;
       g.lineCap = 'round';
       const total = 1 - clamp(this.countdown / this.countdownTotal, 0, 1);
       g.beginPath();
-      g.arc(cx, cy, 50, -Math.PI / 2, -Math.PI / 2 + TAU * total);
+      g.arc(cx, cy, rad, -Math.PI / 2, -Math.PI / 2 + TAU * total);
       g.stroke();
       g.lineCap = 'butt';
-      r.label(String(Math.max(1, n)), cx, cy + 2, 52 + (1 - frac) * 12, '#ffffff', 'center', 800);
+      r.label(String(Math.max(1, n)), cx, cy + 2, rad * 0.96 + (1 - frac) * 8, PAPER, 'center', 800);
 
-      if (hints && this.info.rows.length) {
-        // Шпаргалка картинками: жест пером и одно слово, без абзацев текста.
-        const cell = Math.min(118, (w - 40) / this.info.rows.length);
-        const pw = Math.min(w - 24, this.info.rows.length * cell + 28);
-        const ph = 118;
+      if (hasHints) {
+        // Компактный инструктажный билет: название, режим и анимированные жесты.
+        const pw = Math.min(w - 24, 460);
+        const headH = 34;
+        const icon = compact ? 42 : 50;
+        const bodyH = this.info.rows.length > 0 ? icon * 1.3 + (compact ? 38 : 44) : 56;
+        const ph = Math.min(h - (cy + rad + 16) - 10, headH + bodyH);
         const px = cx - pw / 2;
-        const py = Math.min(h - ph - 10, cy + 66);
-        r.panel(px, py, pw, ph, 16, 0.78);
-        drawHelpRow(r, this.info, cx, py + 46, this.t, cell, 54);
+        const py = Math.min(h - ph - 10, cy + rad + 18);
+
+        r.roundRect(px, py, pw, ph, 14, 'rgba(16, 40, 58, 0.92)');
+        g.strokeStyle = this.info.color;
+        g.globalAlpha = 0.52;
+        g.lineWidth = 1.5;
+        g.stroke();
+        g.globalAlpha = 1;
+
+        // Внутренний тонкий контур и угловые метки
+        r.roundRect(px + 4, py + 4, pw - 8, ph - 8, 10, 'rgba(235, 242, 234, 0.12)', true);
+        this.drawRegistrationTicks(g, px, py, pw, ph, 7, 0.35);
+
+        // Заголовок билета: игра слева, режим справа
+        r.text(this.info.title, px + 14, py + 19, 12.5, PAPER, 'left', 800);
+        this.drawModeBadge(ctx, px + pw - 14, py + 19);
+
+        // Разделительная линия
+        g.strokeStyle = 'rgba(235, 242, 234, 0.14)';
+        g.lineWidth = 1;
+        g.beginPath(); g.moveTo(px + 12, py + headH); g.lineTo(px + pw - 12, py + headH); g.stroke();
+
+        if (this.info.rows.length > 0) {
+          const cell = Math.min(130, (pw - 24) / this.info.rows.length);
+          const rowY = py + headH + (ph - headH) * 0.44;
+          drawHelpRow(r, this.info, cx, rowY, this.t, cell, icon);
+        } else if (this.promptText) {
+          r.text(this.promptText, cx, py + headH + (ph - headH) / 2, 12.5, SEA_GLASS, 'center', 600);
+        }
       }
       r.restore();
       return;
     }
 
-    // ---- пауза и итог: одна раскладка кнопок --------------------------------
-    r.roundRect(0, 0, w, h, 0, 'rgba(5,7,16,0.78)');
-    r.vignette(0.6);
+    // ---- пауза и итог: единая карточка оптического стола -------------------
+    r.roundRect(0, 0, w, h, 0, 'rgba(8, 20, 30, 0.80)');
+    r.vignette(0.58);
 
     const paused = this.phase === 'paused';
-    const pw = Math.min(w - 32, 420);
     const revive = !paused && this.canRevive();
-    const ph = Math.min(h - 24, paused ? (this.penQuiet ? 236 : 200) : revive ? 332 : 276);
-    const px = (w - pw) / 2;
-    const py = (h - ph) / 2;
+    const L = this.computeOverlayLayout(w, h, paused, revive);
+    const { compact, pw, ph, px, py, bh } = L;
     const cx = w / 2;
 
-    r.glow(cx, py + 20, pw * 0.6, this.info.color, 0.16);
-    r.panel(px, py, pw, ph, 20, 0.9);
+    r.glow(cx, py + 24, pw * 0.55, this.info.color, 0.15);
+    r.roundRect(px, py, pw, ph, 18, 'rgba(16, 40, 58, 0.94)');
     g.strokeStyle = this.info.color;
-    g.globalAlpha = 0.5;
-    g.lineWidth = 2;
+    g.globalAlpha = 0.54;
+    g.lineWidth = 1.5;
     g.stroke();
     g.globalAlpha = 1;
+    r.roundRect(px + 5, py + 5, pw - 10, ph - 10, 14, 'rgba(235, 242, 234, 0.10)', true);
+    this.drawRegistrationTicks(g, px, py, pw, ph, 8, 0.38);
 
-    let y = py + 34;
-    r.text(this.info.title, cx, y, 12, this.info.color, 'center', 700);
-    y += 30;
+    // Верхняя строка карточки: название игры и плашка режима
+    const headY = py + (compact ? 22 : 26);
+    r.text(this.info.title, px + 18, headY, 12, this.info.color, 'left', 800);
+    this.drawModeBadge(ctx, px + pw - 18, headY);
+
+    const divY = py + (compact ? 38 : 44);
+    g.strokeStyle = 'rgba(235, 242, 234, 0.12)';
+    g.lineWidth = 1;
+    g.beginPath(); g.moveTo(px + 14, divY); g.lineTo(px + pw - 14, divY); g.stroke();
+
+    let y = divY + (compact ? 22 : 28);
 
     if (paused) {
-      r.text('ПАУЗА', cx, y + 14, 32, '#ffffff', 'center', 800);
-      if (this.penQuiet) {
-        r.text('перо не отвечает — возможно, село', cx, y + 46, 12.5, '#ffb38a', 'center', 700);
-        r.text('вставь его в телефон на минуту', cx, y + 63, 11, '#c9a48f', 'center', 500);
+      r.text('ПАУЗА', cx, y + (compact ? 8 : 14), compact ? 26 : 32, PAPER, 'center', 800);
+      if (this.mode === 'air' && this.penQuiet) {
+        const qw = pw - 36;
+        const qx = cx - qw / 2;
+        const qy = y + (compact ? 30 : 42);
+        const qh = compact ? 42 : 46;
+        r.roundRect(qx, qy, qw, qh, 10, 'rgba(255, 174, 115, 0.10)');
+        g.strokeStyle = 'rgba(255, 174, 115, 0.45)';
+        g.lineWidth = 1;
+        g.stroke();
+        r.text('перо не отвечает — возможно, село', cx, qy + qh * 0.36, 12, COPPER, 'center', 700);
+        r.text('вставь его в телефон на минуту', cx, qy + qh * 0.72, 10.5, 'rgba(235, 242, 234, 0.78)', 'center', 500);
       }
     } else if (this.over) {
       const o = this.over;
-      r.text(o.title, cx, y, 24, o.win ? '#7dffb0' : '#ffd166', 'center', 800);
-      y += 44;
-      const pop = 1 + Math.max(0, 0.35 - this.overT) * 0.9;
-      r.text(String(Math.floor(o.score)), cx, y, 44 * pop, '#ffffff', 'center', 800);
-      y += 36;
+      r.text(o.title, cx, y, compact ? 18 : 22, o.win ? SEA_GLASS : COPPER, 'center', 800);
+      y += compact ? 32 : 42;
+      const pop = 1 + Math.max(0, 0.35 - this.overT) * 0.75;
+      r.label(String(Math.floor(o.score)), cx, y, (compact ? 38 : 46) * pop, PAPER, 'center', 800);
+      y += compact ? 28 : 34;
+
       const best = ctx.save.best[this.sceneName] ?? 0;
       if (this.newRecord) {
-        const blink = 0.75 + Math.sin(this.t * 7) * 0.25;
+        const blink = 0.78 + Math.sin(this.t * 7) * 0.22;
         g.globalAlpha = blink;
-        r.text('★ НОВЫЙ РЕКОРД ★', cx, y, 14, '#ffd166', 'center', 800);
+        r.text('★ НОВЫЙ РЕКОРД ★', cx, y, 13.5, '#ffd166', 'center', 800);
         g.globalAlpha = 1;
       } else {
-        r.text(`рекорд ${best}`, cx, y, 13, '#7f93b8', 'center');
+        r.text(`рекорд ${best}`, cx, y, 12.5, 'rgba(235, 242, 234, 0.62)', 'center', 600);
       }
-      y += 22;
+      y += compact ? 18 : 22;
+
       const earned = ctx.save.coins - this.coinsAtStart;
       const mine = Math.floor(o.score);
       const verdict = !duel.connected ? ''
@@ -351,43 +518,52 @@ export class Shell {
         : mine < duel.oppScore ? `${duel.peerName} победил: ${duel.oppScore}`
         : `ничья с ${duel.peerName}`;
       const note = [verdict || o.note, earned > 0 ? `+${earned} монет` : ''].filter(Boolean).join('  ·  ');
-      if (note) r.text(note, cx, y, 12, '#a5b6da', 'center', 500);
+      if (note) {
+        const nSize = r.textWidth(note, 11.5, 600) > pw - 32 ? 10 : 11.5;
+        r.text(note, cx, y, nSize, SEA_GLASS, 'center', 600);
+      }
     }
 
-    const bh = 50;
-    const gap = 12;
-    const bw = (pw - 40 - gap) / 2;
-    const by = py + ph - bh - 20;
-    this.leftBox = { x: px + 20, y: by, w: bw, h: bh };
-    this.rightBox = { x: px + 20 + bw + gap, y: by, w: bw, h: bh };
+    this.leftBox = L.left;
+    this.rightBox = L.right;
+    this.reviveBox = L.rev;
+
     if (revive) {
-      // «Возродиться» — над основными кнопками, золотая: это шанс продолжить счёт.
-      const rb = { x: px + 20, y: by - bh - 8, w: pw - 40, h: bh - 4 };
-      this.reviveBox = rb;
-      r.glow(rb.x + rb.w / 2, rb.y + rb.h / 2, rb.w * 0.6, '#ffd166', 0.18 + Math.sin(this.t * 4) * 0.06);
-      r.roundRect(rb.x, rb.y, rb.w, rb.h, 14, this.waitingAd ? 'rgba(255,209,102,0.35)' : '#ffd166');
-      g.fillStyle = '#231a04';
-      g.beginPath(); g.moveTo(rb.x + 22, rb.y + rb.h / 2 - 8); g.lineTo(rb.x + 36, rb.y + rb.h / 2); g.lineTo(rb.x + 22, rb.y + rb.h / 2 + 8); g.fill();
-      r.text(this.waitingAd ? 'РЕКЛАМА…' : 'ВОЗРОДИТЬСЯ', rb.x + rb.w / 2, rb.y + rb.h / 2 - 5, 14.5, '#231a04', 'center', 800);
-      r.text('продолжить с этим счётом · за рекламу', rb.x + rb.w / 2, rb.y + rb.h / 2 + 11, 9.5, '#4a3a10', 'center', 600);
+      const rb = this.reviveBox;
+      r.glow(rb.x + rb.w / 2, rb.y + rb.h / 2, rb.w * 0.55, COPPER, 0.16 + Math.sin(this.t * 4) * 0.05);
+      r.roundRect(rb.x, rb.y, rb.w, rb.h, 12, this.waitingAd ? 'rgba(255, 174, 115, 0.35)' : COPPER);
+      g.fillStyle = INK;
+      g.beginPath();
+      g.moveTo(rb.x + 18, rb.y + rb.h / 2 - 7);
+      g.lineTo(rb.x + 30, rb.y + rb.h / 2);
+      g.lineTo(rb.x + 18, rb.y + rb.h / 2 + 7);
+      g.fill();
+      r.text(this.waitingAd ? 'РЕКЛАМА…' : 'ВОЗРОДИТЬСЯ', rb.x + rb.w / 2 + 6, rb.y + rb.h / 2 - 6, 14, INK, 'center', 800);
+      r.text('продолжить с этим счётом · за рекламу', rb.x + rb.w / 2 + 6, rb.y + rb.h / 2 + 10, 9.5, 'rgba(16, 40, 58, 0.80)', 'center', 600);
     }
-    this.button(ctx, this.leftBox, paused ? 'ПРОДОЛЖИТЬ' : 'ЕЩЁ РАЗ', this.info.color, true);
-    this.button(ctx, this.rightBox, 'В МЕНЮ', '#8fa5d8', false);
 
-    // Кнопка стилуса жмёт основную кнопку — подсказка значком, без текста.
-    drawGesture(r, 'press', this.leftBox.x + 22, this.leftBox.y + bh / 2 - 2, 26, '#06101c', this.t);
+    this.button(ctx, this.leftBox, paused ? 'ПРОДОЛЖИТЬ' : 'ЕЩЁ РАЗ', this.info.color, true);
+    this.button(ctx, this.rightBox, 'В МЕНЮ', PAPER, false);
+
+    // В воздушном режиме (air) показываем значок кнопки стилуса, если хватает ширины кнопки.
+    if (this.mode === 'air' && this.leftBox.w >= 165) {
+      drawGesture(r, 'press', this.leftBox.x + 20, this.leftBox.y + bh / 2 - 2, 22, INK, this.t);
+    }
     r.restore();
   }
 
   private button(ctx: SceneContext, b: Box, label: string, color: string, primary: boolean) {
     const { r } = ctx;
+    const g = r.ctx;
     if (primary) {
-      r.roundRect(b.x, b.y, b.w, b.h, 14, color);
-      r.text(label, b.x + b.w / 2, b.y + b.h / 2 + 1, 15, '#06101c', 'center', 800);
+      r.roundRect(b.x, b.y, b.w, b.h, 12, color);
+      r.text(label, b.x + b.w / 2, b.y + b.h / 2 + 1, 14.5, INK, 'center', 800);
     } else {
-      r.roundRect(b.x, b.y, b.w, b.h, 14, 'rgba(22,30,58,0.95)');
-      r.roundRect(b.x, b.y, b.w, b.h, 14, color, true);
-      r.text(label, b.x + b.w / 2, b.y + b.h / 2 + 1, 15, color, 'center', 800);
+      r.roundRect(b.x, b.y, b.w, b.h, 12, 'rgba(36, 85, 104, 0.45)');
+      g.strokeStyle = 'rgba(235, 242, 234, 0.34)';
+      g.lineWidth = 1.5;
+      g.stroke();
+      r.text(label, b.x + b.w / 2, b.y + b.h / 2 + 1, 14.5, color, 'center', 700);
     }
   }
 

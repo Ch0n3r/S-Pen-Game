@@ -122,6 +122,8 @@ export class InkRunes implements Scene {
   private ghostT = 0;
   private ghostColor = '#8fd6ff';
 
+  private bgCanvas: HTMLCanvasElement | null = null;
+  private bgKey = '';
   private foes: Foe[] = [];
   private bolts: Bolt[] = [];
   private fx: Fx[] = [];
@@ -962,41 +964,79 @@ export class InkRunes implements Scene {
   // Отрисовка
   // ===========================================================================
 
-  render(ctx: SceneContext, _alpha: number) {
-    const { r } = ctx;
-    const g = r.ctx;
-    const w = ctx.w, h = ctx.h;
-    const hall = HALLS[this.hall()];
-    r.gradient([[0, hall.sky[0]], [0.55, hall.sky[1]], [1, hall.sky[2]]]);
+  private ensureBg(ctx: SceneContext, hallIdx: number) {
+    const w = ctx.w, h = ctx.h, dpr = ctx.r.dpr;
+    const mir = this.mirror() ? 1 : 0;
+    const key = `${w}x${h}x${dpr.toFixed(2)}x${hallIdx}x${mir}`;
+    if (this.bgCanvas && this.bgKey === key) return;
+    if (!this.bgCanvas) this.bgCanvas = document.createElement('canvas');
+    this.bgCanvas.width = Math.max(1, Math.round(w * dpr));
+    this.bgCanvas.height = Math.max(1, Math.round(h * dpr));
+    this.bgKey = key;
+    const g = this.bgCanvas.getContext('2d');
+    if (!g) return;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    r.camera();
+    const hall = HALLS[hallIdx];
     const core = this.core(ctx);
 
-    // ---- зал: арка в глубине, колонны с факелами, плиты пола ----------------
+    // Небо / свод скрипториума
+    const grad = g.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, hall.sky[0]);
+    grad.addColorStop(0.55, hall.sky[1]);
+    grad.addColorStop(1, hall.sky[2]);
+    g.fillStyle = grad;
+    g.fillRect(0, 0, w, h);
+
+    // Тонкая гравировка оптической сетки скрипториума
+    g.strokeStyle = 'rgba(160, 242, 219, 0.045)';
+    g.lineWidth = 1;
+    g.beginPath();
+    const step = 48;
+    for (let x = (w % step) * 0.5; x < w; x += step) {
+      g.moveTo(x, 0); g.lineTo(x, h);
+    }
+    for (let y = (h % step) * 0.5; y < h; y += step) {
+      g.moveTo(0, y); g.lineTo(w, y);
+    }
+    g.stroke();
+
+    // Арка в глубине с резным контуром
     g.fillStyle = hall.arch;
     g.beginPath();
     g.moveTo(0, 0); g.lineTo(w, 0); g.lineTo(w, h * 0.2);
     g.quadraticCurveTo(w / 2, -h * 0.12, 0, h * 0.2);
     g.fill();
+    g.strokeStyle = 'rgba(235, 242, 234, 0.08)';
+    g.lineWidth = 1.5;
+    g.beginPath();
+    g.moveTo(0, h * 0.2);
+    g.quadraticCurveTo(w / 2, -h * 0.12, w, h * 0.2);
+    g.stroke();
+
+    // Колонны и кронштейны факелов
     for (const side of [-1, 1]) {
       for (let k = 0; k < 2; k++) {
         const px = w / 2 + side * (w * 0.47 - k * w * 0.11);
         const top = h * (0.02 + k * 0.05), bot = h * (0.74 - k * 0.2), pw = 22 - k * 7;
         g.fillStyle = hall.col[k];
         g.fillRect(px - pw / 2, top, pw, bot - top);
+        // Каннелюры
+        g.fillStyle = 'rgba(0,0,0,0.22)';
+        g.fillRect(px - pw * 0.22, top + 7, 1.5, bot - top - 15);
+        g.fillRect(px + pw * 0.18, top + 7, 1.5, bot - top - 15);
         g.fillStyle = hall.cap[k];
         g.fillRect(px - pw / 2 - 4, bot - 8, pw + 8, 8);
         g.fillRect(px - pw / 2 - 4, top, pw + 8, 7);
-        // факел
+        g.fillStyle = 'rgba(235,242,234,0.12)';
+        g.fillRect(px - pw / 2 - 4, top, pw + 8, 1.5);
         const fy = top + (bot - top) * 0.42;
-        const fl = 1 + Math.sin(this.t * 11 + k * 3 + side) * 0.18;
-        r.glow(px, fy, (60 - k * 20) * fl, hall.torch, 0.5);
-        g.fillStyle = hall.torch;
-        g.beginPath(); g.moveTo(px - 4, fy + 5); g.quadraticCurveTo(px, fy - 14 * fl, px + 4, fy + 5); g.fill();
-        g.fillStyle = '#3a2a1a'; g.fillRect(px - 2.5, fy + 5, 5, 11);
+        g.fillStyle = '#3a2a1a';
+        g.fillRect(px - 2.5, fy + 5, 5, 11);
       }
     }
-    // пол: кольца плит и лучи швов в перспективе
+
+    // Пол: каменные кольца, радиальные швы и гравированная астролябия
     g.save();
     g.translate(core.x, core.y);
     g.scale(1, 0.42);
@@ -1014,15 +1054,80 @@ export class InkRunes implements Scene {
       g.lineTo(Math.cos(a) * 620, Math.sin(a) * 620);
     }
     g.stroke();
-    // рунный круг
+    // Гравированные деления на внешнем кольце
+    g.strokeStyle = 'rgba(235, 242, 234, 0.1)';
+    g.lineWidth = 1.5;
+    g.beginPath();
+    g.arc(0, 0, 250, 0, TAU);
+    for (let k = 0; k < 24; k++) {
+      const a = (k / 24) * TAU;
+      const r0 = k % 2 === 0 ? 238 : 244;
+      g.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
+      g.lineTo(Math.cos(a) * 254, Math.sin(a) * 254);
+    }
+    g.stroke();
+    g.restore();
+
+    // Стены лабиринта (резные каменные уступы)
+    for (const [a, b, y] of this.wallsOf()) {
+      const x0 = a * w, x1 = b * w, wy = y * h;
+      g.fillStyle = 'rgba(0,0,0,0.38)';
+      g.fillRect(x0, wy + 6, x1 - x0, 12);
+      g.fillStyle = hall.wall;
+      g.fillRect(x0, wy - 9, x1 - x0, 18);
+      g.fillStyle = hall.wallTop;
+      g.fillRect(x0, wy - 9, x1 - x0, 5);
+      g.fillStyle = 'rgba(235,242,234,0.18)';
+      g.fillRect(x0, wy - 9, x1 - x0, 1.5);
+      g.fillStyle = 'rgba(0,0,0,0.28)';
+      for (let x = x0 + 24; x < x1 - 6; x += 34) g.fillRect(x, wy - 4, 2, 13);
+    }
+    // Ворота входа пеших
+    {
+      const ex = (mir ? 0.86 : 0.14) * w;
+      g.fillStyle = hall.wall;
+      g.fillRect(ex - 34, 0, 8, h * 0.1); g.fillRect(ex + 26, 0, 8, h * 0.1);
+      g.fillStyle = hall.wallTop;
+      g.fillRect(ex - 38, h * 0.1 - 4, 16, 5); g.fillRect(ex + 22, h * 0.1 - 4, 16, 5);
+    }
+  }
+
+  render(ctx: SceneContext, _alpha: number) {
+    const { r } = ctx;
+    const g = r.ctx;
+    const w = ctx.w, h = ctx.h;
+    const hallIdx = this.hall();
+    const hall = HALLS[hallIdx];
+    this.ensureBg(ctx, hallIdx);
+
+    r.camera();
+    const core = this.core(ctx);
+    if (this.bgCanvas) g.drawImage(this.bgCanvas, 0, 0, w, h);
+
+    // Живые факелы на колоннах
+    for (const side of [-1, 1]) {
+      for (let k = 0; k < 2; k++) {
+        const px = w / 2 + side * (w * 0.47 - k * w * 0.11);
+        const top = h * (0.02 + k * 0.05), bot = h * (0.74 - k * 0.2);
+        const fy = top + (bot - top) * 0.42;
+        const fl = 1 + Math.sin(this.t * 11 + k * 3 + side) * 0.18;
+        r.glow(px, fy, (56 - k * 18) * fl, hall.torch, 0.48);
+        g.fillStyle = hall.torch;
+        g.beginPath(); g.moveTo(px - 4, fy + 5); g.quadraticCurveTo(px, fy - 14 * fl, px + 4, fy + 5); g.fill();
+      }
+    }
+
+    // Вращающийся рунный круг вокруг ядра
+    g.save();
+    g.translate(core.x, core.y);
+    g.scale(1, 0.42);
     g.rotate(this.t * 0.08);
     g.setLineDash([14, 22]);
-    g.strokeStyle = 'rgba(179,136,255,0.4)';
+    g.strokeStyle = 'rgba(179,136,255,0.45)';
     g.lineWidth = 2.5;
     g.beginPath(); g.arc(0, 0, 165, 0, TAU); g.stroke();
     g.setLineDash([]);
     g.restore();
-
     // огненное кольцо
     if (this.fireRing > 0) {
       const k = clamp(this.fireRing, 0, 1);
@@ -1087,24 +1192,8 @@ export class InkRunes implements Scene {
       g.globalAlpha = 1;
     }
 
-    // стены лабиринта и ворота, через которые входят пешие
-    for (const [a, b, y] of this.wallsOf()) {
-      const x0 = a * w, x1 = b * w, wy = y * h;
-      g.fillStyle = 'rgba(0,0,0,0.35)';
-      g.fillRect(x0, wy + 6, x1 - x0, 12);
-      g.fillStyle = hall.wall;
-      g.fillRect(x0, wy - 9, x1 - x0, 18);
-      g.fillStyle = hall.wallTop;
-      g.fillRect(x0, wy - 9, x1 - x0, 5);
-      g.fillStyle = 'rgba(0,0,0,0.25)';
-      for (let x = x0 + 24; x < x1 - 6; x += 34) g.fillRect(x, wy - 4, 2, 13);
-    }
     {
       const ex = (this.mirror() ? 0.86 : 0.14) * w;
-      g.fillStyle = hall.wall;
-      g.fillRect(ex - 34, 0, 8, h * 0.1); g.fillRect(ex + 26, 0, 8, h * 0.1);
-      g.fillStyle = hall.wallTop;
-      g.fillRect(ex - 38, h * 0.1 - 4, 16, 5); g.fillRect(ex + 22, h * 0.1 - 4, 16, 5);
       r.glow(ex, h * 0.03, 50, hall.torch, 0.35);
     }
 
@@ -1152,8 +1241,10 @@ export class InkRunes implements Scene {
     r.drawParticles();
 
     // чернильный след: текущий росчерк и догорающий прошлый
-    if (this.ghostT > 0 && this.ghost.length > 1) this.drawStroke(g, this.ghost, this.ghostColor, this.ghostT / 0.5);
-    if (this.stroke.length > 1) this.drawStroke(g, this.stroke, '#8fd6ff', 1);
+    if (this.ghostT > 0 && this.ghost.length > 1) {
+      this.drawStroke(g, this.ghost, this.ghostColor, this.ghostT / 0.5, false);
+    }
+    if (this.stroke.length > 1) this.drawStroke(g, this.stroke, '#8fd6ff', 1, true);
 
     // курсор союзного мага (только в дуэли)
     if (duel.connected) {
@@ -1167,11 +1258,12 @@ export class InkRunes implements Scene {
       }
     }
 
-    // курсор пера
+    // курсор пера — оптический наконечник S Pen
     const cx = this.cursor.x, cy = this.cursor.y;
-    r.glow(cx, cy, this.drawing ? 26 : 16, '#8fd6ff', this.drawing ? 0.8 : 0.4);
-    r.ring(cx, cy, this.drawing ? 8 : 6, this.drawing ? '#d8f2ff' : 'rgba(255,255,255,0.8)', 2);
-    r.circle(cx, cy, 1.8, '#ffffff');
+    r.glow(cx, cy, this.drawing ? 28 : 16, this.drawing ? '#A0F2DB' : '#8fd6ff', this.drawing ? 0.75 : 0.35);
+    r.ring(cx, cy, this.drawing ? 9 : 6.5, this.drawing ? '#A0F2DB' : 'rgba(235,242,234,0.85)', 1.8);
+    if (this.drawing) r.ring(cx, cy, 4.5, '#EBF2EA', 1.2);
+    r.circle(cx, cy, 1.8, '#EBF2EA');
 
     r.drawPopups();
     r.restore();
@@ -1179,22 +1271,41 @@ export class InkRunes implements Scene {
     this.hud(ctx);
   }
 
-  private drawStroke(g: CanvasRenderingContext2D, pts: Pt[], color: string, alpha: number) {
+  private drawStroke(g: CanvasRenderingContext2D, pts: Pt[], color: string, alpha: number, active: boolean) {
     g.lineJoin = 'round';
     g.lineCap = 'round';
-    // два прохода: широкий светящийся и тонкий яркий поверх
+    // 1. Внешнее свечение чернил
     g.globalCompositeOperation = 'lighter';
-    for (const [lw, a] of [[14, 0.2], [4, 0.95]] as const) {
-      g.globalAlpha = a * alpha;
-      g.strokeStyle = color;
-      g.lineWidth = lw;
-      g.beginPath();
-      g.moveTo(pts[0].x, pts[0].y);
-      for (let i = 1; i < pts.length; i++) g.lineTo(pts[i].x, pts[i].y);
-      g.stroke();
+    g.globalAlpha = 0.22 * alpha;
+    g.strokeStyle = color;
+    g.lineWidth = 13;
+    g.beginPath();
+    g.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) g.lineTo(pts[i].x, pts[i].y);
+    g.stroke();
+
+    // 2. Основной чернильный контур
+    g.globalAlpha = 0.95 * alpha;
+    g.lineWidth = 4.6;
+    g.stroke();
+
+    // 3. Яркая сердцевина пера для мгновенной читаемости поверх врагов и фона
+    g.globalCompositeOperation = 'source-over';
+    g.globalAlpha = 0.85 * alpha;
+    g.strokeStyle = '#EBF2EA';
+    g.lineWidth = 1.6;
+    g.stroke();
+
+    // Начальная точка печати
+    g.globalAlpha = 0.9 * alpha;
+    g.fillStyle = color;
+    g.beginPath(); g.arc(pts[0].x, pts[0].y, 3.2, 0, TAU); g.fill();
+    if (active) {
+      const last = pts[pts.length - 1];
+      g.fillStyle = '#EBF2EA';
+      g.beginPath(); g.arc(last.x, last.y, 2.6, 0, TAU); g.fill();
     }
     g.globalAlpha = 1;
-    g.globalCompositeOperation = 'source-over';
     g.lineCap = 'butt';
   }
 
@@ -1496,16 +1607,21 @@ export class InkRunes implements Scene {
   }
 
   /** Маленький контур руны — для подсказок и списка комбо. */
-  private glyph(g: CanvasRenderingContext2D, rn: Rune, x: number, y: number, s: number, color: string, lw = 2) {
+  private glyph(g: CanvasRenderingContext2D, rn: Rune, x: number, y: number, s: number, color: string, lw = 2, engraved = false) {
     const pts = this.glyphs[rn];
-    g.strokeStyle = color;
-    g.lineWidth = lw;
     g.lineJoin = 'round'; g.lineCap = 'round';
     g.beginPath();
     for (let k = 0; k < pts.length; k++) {
       const px = x + pts[k].x * s, py = y + pts[k].y * s;
       k === 0 ? g.moveTo(px, py) : g.lineTo(px, py);
     }
+    if (engraved) {
+      g.strokeStyle = 'rgba(4, 8, 18, 0.72)';
+      g.lineWidth = lw + 2.4;
+      g.stroke();
+    }
+    g.strokeStyle = color;
+    g.lineWidth = lw;
     g.stroke();
     g.lineCap = 'butt';
   }
@@ -1538,7 +1654,7 @@ export class InkRunes implements Scene {
       r.bar(w / 2 - bw / 2, 29, bw, 9, boss.hp / boss.maxHp, '#ff4d5e', 'rgba(8,12,26,0.6)');
     }
 
-    // руны столбиком слева: внизу по центру стоит ядро
+    // руны столбиком слева: тактильные гравированные таблички скрипториума
     const top = this.shield > 0 ? 74 : 62;
     const cell = Math.min(54, (h - top - 10) / RUNES.length - 5);
     RUNES.forEach((rn, i) => {
@@ -1548,20 +1664,49 @@ export class InkRunes implements Scene {
       const cd = this.cooldowns[rn];
       const ready = cd <= 0 && this.mana >= info.cost;
       const first = this.lastCast?.rune === rn;
-      r.panel(x, y0, cell, cell, 10, 0.6);
-      if (first) { g.strokeStyle = info.color; g.lineWidth = 2; g.stroke(); }
-      g.globalAlpha = ready ? 1 : 0.35;
-      const gx = x + cell / 2, gy = y0 + cell * 0.42, s = cell * 0.27;
-      this.glyph(g, rn, gx, gy, s, info.color, 2.2);
-      // точка — откуда удобно начать
-      r.circle(gx + this.glyphs[rn][0].x * s, gy + this.glyphs[rn][0].y * s, 2.2, '#ffffff');
-      r.text(info.name, gx, y0 + cell - 9, Math.min(9.5, cell * 0.17), info.color, 'center', 700);
+
+      // Основа таблички: тёмный сланец с фаской
+      r.roundRect(x, y0, cell, cell, 9, '#0b1626');
+      r.roundRect(x + 1, y0 + 1, cell - 2, cell - 2, 8, first ? info.color : 'rgba(160, 242, 219, 0.16)', true);
+      if (first) {
+        r.roundRect(x - 1.5, y0 - 1.5, cell + 3, cell + 3, 10.5, info.color, true);
+      }
+
+      g.globalAlpha = ready ? 1 : 0.4;
+      const gx = x + cell / 2, gy = y0 + cell * 0.41, s = cell * 0.26;
+      this.glyph(g, rn, gx, gy, s, info.color, 2.3, true);
+
+      // Начальная точка и стрелка направления росчерка для читаемости
+      const pts = this.glyphs[rn];
+      const sx = gx + pts[0].x * s, sy = gy + pts[0].y * s;
+      if (pts.length > 1) {
+        const dx = (pts[1].x - pts[0].x) * s;
+        const dy = (pts[1].y - pts[0].y) * s;
+        const dl = Math.hypot(dx, dy) || 1;
+        const ux = dx / dl, uy = dy / dl;
+        const ax = sx + ux * 6.5, ay = sy + uy * 6.5;
+        g.strokeStyle = '#EBF2EA';
+        g.lineWidth = 1.4;
+        g.beginPath();
+        g.moveTo(ax - ux * 3 - uy * 2.3, ay - uy * 3 + ux * 2.3);
+        g.lineTo(ax, ay);
+        g.lineTo(ax - ux * 3 + uy * 2.3, ay - uy * 3 - ux * 2.3);
+        g.stroke();
+      }
+      r.circle(sx, sy, 2.8, '#EBF2EA');
+      r.circle(sx, sy, 1.4, info.color);
+
+      r.text(info.name, gx, y0 + cell - 9, Math.min(9.5, cell * 0.17), ready ? '#EBF2EA' : info.color, 'center', 700);
       g.globalAlpha = 1;
-      if (cd > 0) r.roundRect(x, y0 + cell - 3, cell * clamp(cd / info.cd, 0, 1), 3, 1.5, info.color);
+
+      if (cd > 0) {
+        const ratio = clamp(cd / info.cd, 0, 1);
+        r.roundRect(x + 2, y0 + cell - 4, (cell - 4) * ratio, 2.5, 1.2, info.color);
+      }
     });
 
     // комбо столбиком справа: открытые — парой рун, следующее — с номером волны
-    const rowH = 25, colW = 150;
+    const rowH = 25, colW = Math.min(150, Math.max(118, Math.floor(w * 0.34)));
     const cx0 = w - colW - 12;
     let cy = 74;
     for (const c of COMBOS) {
@@ -1570,19 +1715,20 @@ export class InkRunes implements Scene {
       if (cy + rowH > h - 8) break;
       const armed = open && !!this.lastCast && (this.lastCast.rune === c.a || this.lastCast.rune === c.b);
       const fresh = open && this.unlockFlash > 0 && this.unlocked[this.unlocked.length - 1] === c.id;
-      r.panel(cx0, cy, colW, rowH - 3, 8, armed ? 0.85 : 0.5);
-      if (armed || fresh) {
-        g.globalAlpha = fresh ? 0.5 + Math.sin(this.t * 10) * 0.5 : 1;
-        g.strokeStyle = c.color; g.lineWidth = 1.5; g.stroke();
+      r.roundRect(cx0, cy, colW, rowH - 3, 7, armed ? 'rgba(18, 36, 56, 0.9)' : 'rgba(11, 22, 38, 0.72)');
+      r.roundRect(cx0, cy, colW, rowH - 3, 7, (armed || fresh) ? c.color : 'rgba(160, 242, 219, 0.14)', true);
+      if (fresh) {
+        g.globalAlpha = 0.5 + Math.sin(this.t * 10) * 0.5;
+        r.roundRect(cx0 - 1, cy - 1, colW + 2, rowH - 1, 8, c.color, true);
         g.globalAlpha = 1;
       }
       if (open) {
-        this.glyph(g, c.a, cx0 + 14, cy + 11, 6.5, RUNE_INFO[c.a].color, 1.6);
-        r.text('+', cx0 + 27, cy + 11, 10, '#8fa3cc', 'center', 700);
-        this.glyph(g, c.b, cx0 + 40, cy + 11, 6.5, RUNE_INFO[c.b].color, 1.6);
-        r.text(c.name, cx0 + 54, cy + 11.5, 8.5, armed ? '#ffffff' : c.color, 'left', 700);
+        this.glyph(g, c.a, cx0 + 13, cy + 11, 6.2, RUNE_INFO[c.a].color, 1.6, true);
+        r.text('+', cx0 + 25, cy + 11, 9.5, '#8fa3cc', 'center', 700);
+        this.glyph(g, c.b, cx0 + 37, cy + 11, 6.2, RUNE_INFO[c.b].color, 1.6, true);
+        r.text(c.name, cx0 + 50, cy + 11.5, colW < 136 ? 7.8 : 8.5, armed ? '#EBF2EA' : c.color, 'left', 700);
       } else {
-        r.text(`🔒 комбо · волна ${c.wave}`, cx0 + 12, cy + 11.5, 9, '#6f7ea6', 'left', 600);
+        r.text(`🔒 комбо · волна ${c.wave}`, cx0 + 10, cy + 11.5, 8.8, '#7a8cb2', 'left', 600);
       }
       cy += rowH;
     }
@@ -1591,17 +1737,18 @@ export class InkRunes implements Scene {
     if (this.wave >= HEAL_WAVE - 1 && cy + rowH <= h - 8) {
       const open = this.wave >= HEAL_WAVE;
       const ready = open && this.healCd <= 0;
-      r.panel(cx0, cy, colW, rowH - 3, 8, 0.5);
+      r.roundRect(cx0, cy, colW, rowH - 3, 7, 'rgba(11, 22, 38, 0.72)');
+      r.roundRect(cx0, cy, colW, rowH - 3, 7, ready ? 'rgba(125, 255, 176, 0.32)' : 'rgba(160, 242, 219, 0.14)', true);
       if (open) {
         HEAL_RUNES.forEach((rn, i) => {
           const done = this.history.some(x => x.rune === rn && this.t - x.t < HEAL_WINDOW);
           g.globalAlpha = ready ? 1 : 0.35;
-          this.glyph(g, rn, cx0 + 13 + i * 18, cy + 11, 6, done ? '#7dffb0' : RUNE_INFO[rn].color, 1.6);
+          this.glyph(g, rn, cx0 + 12 + i * 17, cy + 11, 5.8, done ? '#7dffb0' : RUNE_INFO[rn].color, 1.6, true);
         });
         g.globalAlpha = 1;
-        r.text(ready ? 'ИСЦЕЛЕНИЕ' : `лечение ${Math.ceil(this.healCd)} с`, cx0 + 68, cy + 11.5, 8.5, ready ? '#7dffb0' : '#6f7ea6', 'left', 700);
+        r.text(ready ? 'ИСЦЕЛЕНИЕ' : `лечение ${Math.ceil(this.healCd)} с`, cx0 + 64, cy + 11.5, colW < 136 ? 7.8 : 8.5, ready ? '#7dffb0' : '#7a8cb2', 'left', 700);
       } else {
-        r.text(`🔒 лечение · волна ${HEAL_WAVE}`, cx0 + 12, cy + 11.5, 9, '#6f7ea6', 'left', 600);
+        r.text(`🔒 лечение · волна ${HEAL_WAVE}`, cx0 + 10, cy + 11.5, 8.8, '#7a8cb2', 'left', 600);
       }
     }
 

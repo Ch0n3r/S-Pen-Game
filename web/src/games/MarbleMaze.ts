@@ -77,6 +77,11 @@ export class MarbleMaze implements Scene {
   private static readonly WALL = 0.06;     // полутолщина стены
 
   private shell = new Shell('maze', () => this.restart(), () => { this.over = false; this.overT = 0; this.timeLeft = 25; });
+  private boardCache: HTMLCanvasElement | null = null;
+  private boardKey = '';
+  private holeSprite: HTMLCanvasElement | null = null;
+  private holeSpriteSize = 0;
+  private marbleShade: HTMLCanvasElement | null = null;
   private ctxRef: SceneContext | null = null;
 
   enter(ctx: SceneContext) {
@@ -523,159 +528,209 @@ export class MarbleMaze implements Scene {
     };
   }
 
-  render(ctx: SceneContext, alpha: number) {
-    const { r } = ctx;
-    const pen = { tiltX: this.leverX, tiltY: this.leverY };
-    const g = r.ctx;
-    const w = ctx.w;
-    r.gradient([[0, '#12100f'], [1, '#261a14']]);
+  private getMarbleShade(): HTMLCanvasElement {
+    if (this.marbleShade) return this.marbleShade;
+    const S = 96, c = S / 2;
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = S;
+    const g = cv.getContext('2d')!;
+    // Limb darkening for spherical volume
+    const limb = g.createRadialGradient(c * 0.82, c * 0.78, c * 0.15, c, c, c);
+    limb.addColorStop(0, 'rgba(255,255,255,0.16)');
+    limb.addColorStop(0.52, 'rgba(0,0,0,0)');
+    limb.addColorStop(0.84, 'rgba(6,14,24,0.42)');
+    limb.addColorStop(1, 'rgba(4,10,18,0.82)');
+    g.fillStyle = limb;
+    g.beginPath(); g.arc(c, c, c, 0, TAU); g.fill();
+    // Glancing top-left specular crescent
+    g.save();
+    g.beginPath(); g.arc(c, c, c - 1, 0, TAU); g.clip();
+    g.fillStyle = 'rgba(255,250,240,0.62)';
+    g.beginPath();
+    g.ellipse(c * 0.68, c * 0.62, c * 0.28, c * 0.14, -0.65, 0, TAU);
+    g.fill();
+    g.fillStyle = 'rgba(255,255,255,0.92)';
+    g.beginPath();
+    g.ellipse(c * 0.62, c * 0.56, c * 0.11, c * 0.055, -0.65, 0, TAU);
+    g.fill();
+    // Secondary glancing rim bounce light on lower-right
+    g.strokeStyle = 'rgba(160,242,219,0.42)';
+    g.lineWidth = 3.2;
+    g.lineCap = 'round';
+    g.beginPath();
+    g.arc(c, c, c * 0.86, 0.25, 1.35);
+    g.stroke();
+    g.restore();
+    this.marbleShade = cv;
+    return cv;
+  }
 
-    r.camera();
-    const { cs, ox, oy } = this.layout(ctx);
+  private getHoleSprite(cs: number): HTMLCanvasElement {
+    const sz = Math.max(16, Math.ceil(cs * 0.56));
+    if (this.holeSprite && this.holeSpriteSize === sz) return this.holeSprite;
+    const S = sz * 2;
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = S;
+    const g = cv.getContext('2d')!;
+    g.scale(2, 2);
+    const c = sz / 2;
+    const rHole = cs * 0.19;
+    // Hazard collar
+    g.strokeStyle = 'rgba(255,140,105,0.45)';
+    g.lineWidth = Math.max(1.2, cs * 0.025);
+    g.beginPath(); g.arc(c, c, rHole + cs * 0.035, 0, TAU); g.stroke();
+    // Concave bevel: top-left shadow, bottom-right catchlight
+    g.strokeStyle = 'rgba(165,205,220,0.34)';
+    g.lineWidth = Math.max(1.5, cs * 0.03);
+    g.beginPath(); g.arc(c, c, rHole + 0.5, -0.2, Math.PI * 0.72); g.stroke();
+    // Deep cavity gradient
+    const grad = g.createRadialGradient(c, c + cs * 0.025, cs * 0.03, c, c, rHole);
+    grad.addColorStop(0, '#020407');
+    grad.addColorStop(0.68, '#081018');
+    grad.addColorStop(0.92, '#13222d');
+    grad.addColorStop(1, '#1e3545');
+    g.fillStyle = grad;
+    g.beginPath(); g.arc(c, c, rHole, 0, TAU); g.fill();
+    // Inner depth ring
+    g.strokeStyle = 'rgba(0,0,0,0.65)';
+    g.lineWidth = Math.max(1, cs * 0.02);
+    g.beginPath(); g.arc(c, c, rHole * 0.7, 0, TAU); g.stroke();
+    this.holeSprite = cv;
+    this.holeSpriteSize = sz;
+    return cv;
+  }
+
+  private ensureBoardCache(ctx: SceneContext, cs: number, ox: number, oy: number) {
+    const w = ctx.w, h = ctx.h;
+    const key = `${this.level}:${this.cols}x${this.rows}:${Math.round(cs * 10)}:${Math.round(ox * 10)}:${Math.round(oy * 10)}:${Math.round(w)}x${Math.round(h)}:${this.segs.length}`;
+    if (this.boardCache && this.boardKey === key) return this.boardCache;
+    const scale = 2;
+    const cv = this.boardCache ?? document.createElement('canvas');
+    cv.width = Math.max(2, Math.ceil(w * scale));
+    cv.height = Math.max(2, Math.ceil(h * scale));
+    const g = cv.getContext('2d')!;
+    g.setTransform(scale, 0, 0, scale, 0, 0);
+
+    // 1. Optical print table backdrop
+    const bg = g.createLinearGradient(0, 0, 0, h);
+    bg.addColorStop(0, '#0c1c28');
+    bg.addColorStop(1, '#132b3c');
+    g.fillStyle = bg;
+    g.fillRect(0, 0, w, h);
+
+    // Subtle drafting grid on table
+    g.strokeStyle = 'rgba(160,242,219,0.035)';
+    g.lineWidth = 1;
+    g.beginPath();
+    const step = 36;
+    for (let gx = (ox % step); gx < w; gx += step) { g.moveTo(gx, 0); g.lineTo(gx, h); }
+    for (let gy = (oy % step); gy < h; gy += step) { g.moveTo(0, gy); g.lineTo(w, gy); }
+    g.stroke();
+
     const bw = cs * this.cols, bh = cs * this.rows;
+    const fx = ox - 12, fy = oy - 12, fw = bw + 24, fh = bh + 24, fr = 15;
 
-    // доска: тень, поле, клетки
-    r.roundRect(ox - 10 + pen.tiltX * 5, oy - 10 + pen.tiltY * 5 + 6, bw + 20, bh + 20, 14, 'rgba(0,0,0,0.45)');
-    const board = g.createLinearGradient(ox, oy, ox + bw, oy + bh);
-    board.addColorStop(0, '#3a2a20');
-    board.addColorStop(1, '#2a1d16');
-    r.roundRect(ox - 10, oy - 10, bw + 20, bh + 20, 14, '#5a4030');
-    g.fillStyle = board;
-    g.fillRect(ox, oy, bw, bh);
-    g.fillStyle = 'rgba(255,255,255,0.025)';
-    for (let rr = 0; rr < this.rows; rr++) {
-      for (let c = (rr % 2); c < this.cols; c += 2) g.fillRect(ox + c * cs, oy + rr * cs, cs, cs);
-    }
-
-    // старт
-    r.ring(ox + cs * 0.5, oy + cs * 0.5, cs * 0.34, 'rgba(255,255,255,0.16)', 2);
-
-    // выход
-    const ex = ox + (this.cols - 0.5) * cs, ey = oy + (this.rows - 0.5) * cs;
-    const pulse = 1 + Math.sin(this.t * 4) * 0.1;
-    r.glow(ex, ey, cs * 0.9 * pulse, '#7dffb0', 0.5);
-    r.circle(ex, ey, cs * 0.3, '#10301f');
-    r.ring(ex, ey, cs * 0.3 * pulse, '#7dffb0', 3);
-    r.ring(ex, ey, cs * 0.16, 'rgba(125,255,176,0.6)', 2);
-
-    // ямы
-    for (const hl of this.holes) {
-      const hx = ox + hl.x * cs, hy = oy + hl.y * cs;
-      const grad = g.createRadialGradient(hx, hy + cs * 0.03, cs * 0.04, hx, hy, cs * 0.19);
-      grad.addColorStop(0, '#000000');
-      grad.addColorStop(0.75, '#0b0705');
-      grad.addColorStop(1, '#6a4a36');
-      g.fillStyle = grad;
-      g.beginPath(); g.arc(hx, hy, cs * 0.19, 0, TAU); g.fill();
-    }
-
-    // грязь
-    for (const i of this.mud) {
-      const mx = ox + (i % this.cols) * cs, my = oy + Math.floor(i / this.cols) * cs;
-      r.roundRect(mx + cs * 0.1, my + cs * 0.1, cs * 0.8, cs * 0.8, cs * 0.3, 'rgba(70,46,24,0.75)');
-      g.fillStyle = 'rgba(110,78,44,0.6)';
-      g.beginPath(); g.ellipse(mx + cs * 0.4, my + cs * 0.45, cs * 0.16, cs * 0.09, 0.3, 0, TAU);
-      g.ellipse(mx + cs * 0.64, my + cs * 0.62, cs * 0.1, cs * 0.06, -0.2, 0, TAU); g.fill();
-    }
-
-    // звёзды
-    for (const s of this.stars) {
-      if (s.taken) continue;
-      const sx = ox + (s.c + 0.5) * cs, sy = oy + (s.r + 0.5) * cs + Math.sin(this.t * 3 + s.c) * 2;
-      r.glow(sx, sy, cs * 0.5, '#ffd166', 0.45);
-      g.fillStyle = '#ffd166';
+    // 2. Machined outer board frame with bevel
+    const frameGrad = g.createLinearGradient(fx, fy, fx + fw, fy + fh);
+    frameGrad.addColorStop(0, '#4d372a');
+    frameGrad.addColorStop(0.5, '#38271e');
+    frameGrad.addColorStop(1, '#261a14');
+    const roundPath = (x: number, y: number, rw: number, rh: number, rad: number) => {
+      const rr = Math.min(rad, rw / 2, rh / 2);
       g.beginPath();
-      for (let k = 0; k < 10; k++) {
-        const a = (k / 10) * TAU - Math.PI / 2 + this.t * 0.8;
-        const rad = cs * (k % 2 === 0 ? 0.2 : 0.09);
-        g.lineTo(sx + Math.cos(a) * rad, sy + Math.sin(a) * rad);
-      }
-      g.closePath(); g.fill();
+      g.moveTo(x + rr, y);
+      g.arcTo(x + rw, y, x + rw, y + rh, rr);
+      g.arcTo(x + rw, y + rh, x, y + rh, rr);
+      g.arcTo(x, y + rh, x, y, rr);
+      g.arcTo(x, y, x + rw, y, rr);
+      g.closePath();
+    };
+    g.fillStyle = frameGrad;
+    roundPath(fx, fy, fw, fh, fr);
+    g.fill();
+
+    // Outer bevel highlight (top-left) & dark chamfer (bottom-right)
+    g.strokeStyle = 'rgba(235,242,234,0.22)';
+    g.lineWidth = 1.5;
+    roundPath(fx + 1, fy + 1, fw - 2, fh - 2, fr - 1);
+    g.stroke();
+    g.strokeStyle = 'rgba(0,0,0,0.45)';
+    g.lineWidth = 2;
+    roundPath(fx, fy, fw, fh, fr);
+    g.stroke();
+
+    // Corner brass/copper alignment screws
+    for (const [sx, sy] of [
+      [fx + 7, fy + 7], [fx + fw - 7, fy + 7],
+      [fx + 7, fy + fh - 7], [fx + fw - 7, fy + fh - 7],
+    ]) {
+      g.fillStyle = '#1b120d';
+      g.beginPath(); g.arc(sx, sy, 3.3, 0, TAU); g.fill();
+      g.fillStyle = '#c88c5c';
+      g.beginPath(); g.arc(sx, sy, 2.3, 0, TAU); g.fill();
+      g.strokeStyle = '#3b2416';
+      g.lineWidth = 0.9;
+      g.beginPath(); g.moveTo(sx - 1.5, sy - 1); g.lineTo(sx + 1.5, sy + 1); g.stroke();
     }
 
-    // энергетические линии, нажимные плиты и лазерные двери (только в мультиплеере)
-    if (duel.connected) {
-      for (const btn of this.buttons) {
-        const gate = this.laserGates.find(lg => lg.id === btn.id);
-        if (!gate) continue;
-        const bx = ox + (btn.c + 0.5) * cs, by = oy + (btn.r + 0.5) * cs;
-        const gx = ox + (gate.x0 + gate.x1) * 0.5 * cs, gy = oy + (gate.y0 + gate.y1) * 0.5 * cs;
-        g.strokeStyle = btn.pressed ? btn.color : 'rgba(255,255,255,0.12)';
-        g.lineWidth = btn.pressed ? 2.5 : 1.2;
-        g.setLineDash([4, 6]);
-        g.beginPath(); g.moveTo(bx, by); g.lineTo(gx, gy); g.stroke();
-        g.setLineDash([]);
-        if (btn.pressed) r.glow((bx + gx) / 2, (by + gy) / 2, 24, btn.color, 0.3);
-      }
+    // 3. Recessed playing surface
+    const floorGrad = g.createLinearGradient(ox, oy, ox + bw, oy + bh);
+    floorGrad.addColorStop(0, '#182d3a');
+    floorGrad.addColorStop(1, '#12232e');
+    g.fillStyle = floorGrad;
+    g.fillRect(ox, oy, bw, bh);
 
-      // нажимные плиты / кнопки [A] и [B]
-      for (const btn of this.buttons) {
-        const bx = ox + (btn.c + 0.5) * cs, by = oy + (btn.r + 0.5) * cs;
-        const brad = cs * 0.32;
-        r.roundRect(bx - brad, by - brad, brad * 2, brad * 2, 6, btn.pressed ? btn.color : 'rgba(30,24,20,0.85)');
-        r.roundRect(bx - brad, by - brad, brad * 2, brad * 2, 6, btn.color, true);
-        r.glow(bx, by, brad * 1.5, btn.color, btn.pressed ? 0.7 : 0.25);
-        r.text(btn.id, bx, by + 1, cs * 0.24, btn.pressed ? '#101524' : btn.color, 'center', 800);
-      }
-
-      // лазерные двери союзников
-      for (const lg of this.laserGates) {
-        const btn = this.buttons.find(b => b.id === lg.id);
-        const open = btn?.pressed ?? false;
-        const x0 = ox + lg.x0 * cs, y0 = oy + lg.y0 * cs, x1 = ox + lg.x1 * cs, y1 = oy + lg.y1 * cs;
-        g.lineCap = 'round';
-        if (!open) {
-          r.glow((x0 + x1) / 2, (y0 + y1) / 2, cs * 0.8, lg.color, 0.7);
-          g.strokeStyle = lg.color; g.lineWidth = cs * 0.12;
-          g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
-          g.strokeStyle = '#ffffff'; g.lineWidth = cs * 0.04;
-          g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
-        } else {
-          g.strokeStyle = 'rgba(255,255,255,0.2)'; g.lineWidth = cs * 0.03; g.setLineDash([4, 6]);
-          g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
-          g.setLineDash([]);
-        }
-        g.lineCap = 'butt';
+    // Alternating inlaid tiles for distinct cell & safe-path readability
+    g.fillStyle = 'rgba(160,242,219,0.032)';
+    for (let rr = 0; rr < this.rows; rr++) {
+      for (let c = (rr % 2); c < this.cols; c += 2) {
+        g.fillRect(ox + c * cs, oy + rr * cs, cs, cs);
       }
     }
 
-    // след шарика
-    const tr = this.trail;
-    for (let i = 0; i + 1 < tr.length; i += 2) {
-      const k = i / tr.length;
-      g.globalAlpha = k * 0.25;
-      r.circle(ox + tr[i] * cs, oy + tr[i + 1] * cs, cs * MarbleMaze.BALL * (0.4 + k * 0.5), '#ff9f6b');
-    }
-    g.globalAlpha = 1;
+    // Subtle milled tile seams & center registration dots
+    g.strokeStyle = 'rgba(235,242,234,0.045)';
+    g.lineWidth = 1;
+    g.beginPath();
+    for (let c = 1; c < this.cols; c++) { g.moveTo(ox + c * cs, oy); g.lineTo(ox + c * cs, oy + bh); }
+    for (let rr = 1; rr < this.rows; rr++) { g.moveTo(ox, oy + rr * cs); g.lineTo(ox + bw, oy + rr * cs); }
+    g.stroke();
 
-    // ворота: закрытые — красная балка; открытые — пунктир, мигающий перед закрытием
-    for (const gt of this.gates) {
-      const closed = this.gateClosed(gt);
-      const ph = ((this.t + gt.phase) % gt.period) / gt.period;
-      const x0 = ox + gt.x0 * cs, y0 = oy + gt.y0 * cs, x1 = ox + gt.x1 * cs, y1 = oy + gt.y1 * cs;
-      g.lineCap = 'round';
-      if (closed) {
-        r.glow((x0 + x1) / 2, (y0 + y1) / 2, cs * 0.6, '#ff5a5a', 0.35);
-        g.strokeStyle = '#ff5a5a'; g.lineWidth = cs * 0.1;
-        g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
-      } else {
-        const warn = ph > 0.86 && Math.sin(this.t * 22) > 0;
-        g.strokeStyle = warn ? '#ff5a5a' : 'rgba(255,120,120,0.35)';
-        g.lineWidth = cs * 0.04; g.setLineDash([cs * 0.08, cs * 0.1]);
-        g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
-        g.setLineDash([]);
+    g.fillStyle = 'rgba(160,242,219,0.07)';
+    for (let rr = 0; rr < this.rows; rr++) {
+      for (let c = 0; c < this.cols; c++) {
+        g.fillRect(ox + (c + 0.5) * cs - 1, oy + (rr + 0.5) * cs - 1, 2, 2);
       }
-      g.lineCap = 'butt';
     }
 
-    // стены: тень, тело, блик
+    // Inner recessed lip shadow (top & left walls cast shadow onto recessed floor)
+    g.fillStyle = 'rgba(0,0,0,0.38)';
+    g.fillRect(ox, oy, bw, 4);
+    g.fillRect(ox, oy, 4, bh);
+    g.strokeStyle = 'rgba(255,174,115,0.22)';
+    g.lineWidth = 1;
+    g.strokeRect(ox - 0.5, oy - 0.5, bw + 1, bh + 1);
+
+    // Start pad reticle
+    {
+      const sx = ox + cs * 0.5, sy = oy + cs * 0.5;
+      g.strokeStyle = 'rgba(160,242,219,0.28)';
+      g.lineWidth = 1.6;
+      g.beginPath(); g.arc(sx, sy, cs * 0.32, 0, TAU); g.stroke();
+      g.strokeStyle = 'rgba(255,174,115,0.32)';
+      g.lineWidth = 1.2;
+      g.beginPath(); g.arc(sx, sy, cs * 0.2, 0, TAU); g.stroke();
+    }
+
+    // 4. Walls with multi-pass bevel & relief
     const segs = this.segs;
     const lw = cs * MarbleMaze.WALL * 2;
     g.lineCap = 'round';
     for (const [dx, dy, color, width] of [
-      [3, 5, 'rgba(0,0,0,0.4)', lw],
-      [0, 0, '#d9c3a0', lw],
-      [-0.5, -1, '#fff1d6', lw * 0.35],
+      [2.8, 4.2, 'rgba(0,0,0,0.48)', lw + 1],
+      [0.7, 1.0, '#6c5643', lw],
+      [0, 0, '#dfd0b8', lw * 0.92],
+      [-0.7, -1.0, '#fff7e8', lw * 0.34],
     ] as const) {
       g.strokeStyle = color;
       g.lineWidth = width;
@@ -688,9 +743,161 @@ export class MarbleMaze implements Scene {
     }
     g.lineCap = 'butt';
 
+    this.boardCache = cv;
+    this.boardKey = key;
+    return cv;
+  }
+
+  render(ctx: SceneContext, alpha: number) {
+    const { r } = ctx;
+    const pen = { tiltX: this.leverX, tiltY: this.leverY };
+    const g = r.ctx;
+    const w = ctx.w;
+
+    r.camera();
+    const { cs, ox, oy } = this.layout(ctx);
+    const bw = cs * this.cols, bh = cs * this.rows;
+
+    // Cached backdrop + tactile beveled board + walls
+    const boardCv = this.ensureBoardCache(ctx, cs, ox, oy);
+    g.drawImage(boardCv, 0, 0, w, ctx.h);
+    // Dynamic board drop-shadow shift with tilt
+    g.strokeStyle = 'rgba(0,0,0,0.34)';
+    g.lineWidth = 6;
+    const rr = Math.min(15, (bw + 24) / 2, (bh + 24) / 2);
+    const sx0 = ox - 12 + pen.tiltX * 5, sy0 = oy - 12 + pen.tiltY * 5 + 5;
+    const sw = bw + 24, sh = bh + 24;
+    g.beginPath();
+    g.moveTo(sx0 + rr, sy0);
+    g.arcTo(sx0 + sw, sy0, sx0 + sw, sy0 + sh, rr);
+    g.arcTo(sx0 + sw, sy0 + sh, sx0, sy0 + sh, rr);
+    g.arcTo(sx0, sy0 + sh, sx0, sy0, rr);
+    g.arcTo(sx0, sy0, sx0 + sw, sy0, rr);
+    g.closePath();
+    g.stroke();
+
+    // Finish socket (precision sea-glass aperture)
+    const ex = ox + (this.cols - 0.5) * cs, ey = oy + (this.rows - 0.5) * cs;
+    const pulse = 1 + Math.sin(this.t * 4) * 0.08;
+    r.glow(ex, ey, cs * 0.85 * pulse, '#A0F2DB', 0.45);
+    r.circle(ex, ey, cs * 0.32, '#0a221d');
+    r.ring(ex, ey, cs * 0.32, 'rgba(160,242,219,0.35)', 2);
+    r.ring(ex, ey, cs * 0.28 * pulse, '#7dffb0', 2.5);
+    r.ring(ex, ey, cs * 0.14, 'rgba(235,242,234,0.65)', 1.5);
+
+    // Cavities (cached sprite, skip bridged holes)
+    const holeSp = this.getHoleSprite(cs);
+    const holeHalf = this.holeSpriteSize * 0.5;
+    for (const hl of this.holes) {
+      if (hl.x < 0) continue;
+      const hx = ox + hl.x * cs, hy = oy + hl.y * cs;
+      g.drawImage(holeSp, hx - holeHalf, hy - holeHalf, this.holeSpriteSize, this.holeSpriteSize);
+    }
+
+    // Mud / resin pools
+    for (const i of this.mud) {
+      const mx = ox + (i % this.cols) * cs, my = oy + Math.floor(i / this.cols) * cs;
+      r.roundRect(mx + cs * 0.1, my + cs * 0.1, cs * 0.8, cs * 0.8, cs * 0.28, 'rgba(68,42,20,0.85)');
+      r.roundRect(mx + cs * 0.1, my + cs * 0.1, cs * 0.8, cs * 0.8, cs * 0.28, 'rgba(255,174,115,0.22)', true);
+      g.fillStyle = 'rgba(128,88,48,0.55)';
+      g.beginPath(); g.ellipse(mx + cs * 0.4, my + cs * 0.44, cs * 0.16, cs * 0.09, 0.3, 0, TAU);
+      g.ellipse(mx + cs * 0.64, my + cs * 0.62, cs * 0.1, cs * 0.06, -0.2, 0, TAU); g.fill();
+    }
+
+    // Stars
+    for (const s of this.stars) {
+      if (s.taken) continue;
+      const sx = ox + (s.c + 0.5) * cs, sy = oy + (s.r + 0.5) * cs + Math.sin(this.t * 3 + s.c) * 2;
+      r.glow(sx, sy, cs * 0.48, '#ffd166', 0.42);
+      g.fillStyle = '#ffd166';
+      g.beginPath();
+      for (let k = 0; k < 10; k++) {
+        const a = (k / 10) * TAU - Math.PI / 2 + this.t * 0.8;
+        const rad = cs * (k % 2 === 0 ? 0.2 : 0.09);
+        g.lineTo(sx + Math.cos(a) * rad, sy + Math.sin(a) * rad);
+      }
+      g.closePath(); g.fill();
+      r.circle(sx, sy, cs * 0.055, '#fff7d6');
+    }
+
+    // Coop energy lines, buttons & laser gates
+    if (duel.connected) {
+      for (const btn of this.buttons) {
+        const gate = this.laserGates.find(lg => lg.id === btn.id);
+        if (!gate) continue;
+        const bx = ox + (btn.c + 0.5) * cs, by = oy + (btn.r + 0.5) * cs;
+        const gx = ox + (gate.x0 + gate.x1) * 0.5 * cs, gy = oy + (gate.y0 + gate.y1) * 0.5 * cs;
+        g.strokeStyle = btn.pressed ? btn.color : 'rgba(255,255,255,0.14)';
+        g.lineWidth = btn.pressed ? 2.5 : 1.2;
+        g.setLineDash([4, 6]);
+        g.beginPath(); g.moveTo(bx, by); g.lineTo(gx, gy); g.stroke();
+        g.setLineDash([]);
+        if (btn.pressed) r.glow((bx + gx) / 2, (by + gy) / 2, 24, btn.color, 0.3);
+      }
+
+      for (const btn of this.buttons) {
+        const bx = ox + (btn.c + 0.5) * cs, by = oy + (btn.r + 0.5) * cs;
+        const brad = cs * 0.32;
+        r.roundRect(bx - brad, by - brad, brad * 2, brad * 2, 6, btn.pressed ? btn.color : 'rgba(18,30,40,0.9)');
+        r.roundRect(bx - brad, by - brad, brad * 2, brad * 2, 6, btn.color, true);
+        r.glow(bx, by, brad * 1.5, btn.color, btn.pressed ? 0.7 : 0.25);
+        r.text(btn.id, bx, by + 1, cs * 0.24, btn.pressed ? '#101524' : btn.color, 'center', 800);
+      }
+
+      for (const lg of this.laserGates) {
+        const btn = this.buttons.find(b => b.id === lg.id);
+        const open = btn?.pressed ?? false;
+        const x0 = ox + lg.x0 * cs, y0 = oy + lg.y0 * cs, x1 = ox + lg.x1 * cs, y1 = oy + lg.y1 * cs;
+        g.lineCap = 'round';
+        if (!open) {
+          r.glow((x0 + x1) / 2, (y0 + y1) / 2, cs * 0.8, lg.color, 0.7);
+          g.strokeStyle = lg.color; g.lineWidth = cs * 0.12;
+          g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+          g.strokeStyle = '#ffffff'; g.lineWidth = cs * 0.04;
+          g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+        } else {
+          g.strokeStyle = 'rgba(255,255,255,0.22)'; g.lineWidth = cs * 0.03; g.setLineDash([4, 6]);
+          g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+          g.setLineDash([]);
+        }
+        g.lineCap = 'butt';
+      }
+    }
+
+    // Marble trail
+    const tr = this.trail;
+    for (let i = 0; i + 1 < tr.length; i += 2) {
+      const k = i / tr.length;
+      g.globalAlpha = k * 0.22;
+      r.circle(ox + tr[i] * cs, oy + tr[i + 1] * cs, cs * MarbleMaze.BALL * (0.35 + k * 0.45), '#FFAE73');
+    }
+    g.globalAlpha = 1;
+
+    // Timed gates
+    for (const gt of this.gates) {
+      const closed = this.gateClosed(gt);
+      const ph = ((this.t + gt.phase) % gt.period) / gt.period;
+      const x0 = ox + gt.x0 * cs, y0 = oy + gt.y0 * cs, x1 = ox + gt.x1 * cs, y1 = oy + gt.y1 * cs;
+      g.lineCap = 'round';
+      if (closed) {
+        r.glow((x0 + x1) / 2, (y0 + y1) / 2, cs * 0.55, '#ff5a5a', 0.35);
+        g.strokeStyle = '#ff5a5a'; g.lineWidth = cs * 0.1;
+        g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+        g.strokeStyle = 'rgba(255,230,230,0.6)'; g.lineWidth = cs * 0.03;
+        g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+      } else {
+        const warn = ph > 0.86 && Math.sin(this.t * 22) > 0;
+        g.strokeStyle = warn ? '#ff5a5a' : 'rgba(255,120,120,0.35)';
+        g.lineWidth = cs * 0.04; g.setLineDash([cs * 0.08, cs * 0.1]);
+        g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+        g.setLineDash([]);
+      }
+      g.lineCap = 'butt';
+    }
+
     r.drawParticles();
 
-    // шарик
+    // Player marble with cached glancing light
     const ix = this.pbx + (this.bx - this.pbx) * alpha, iy = this.pby + (this.by - this.pby) * alpha;
     let scale = 1;
     if (this.state === 'fall') scale = clamp(1 - this.stateT / 0.6, 0, 1);
@@ -698,40 +905,34 @@ export class MarbleMaze implements Scene {
     const px = ox + ix * cs, py = oy + iy * cs;
     const br = cs * MarbleMaze.BALL * scale;
     if (br > 0.5) {
-      r.circle(px + 3 + pen.tiltX * 4, py + 5 + pen.tiltY * 4, br, 'rgba(0,0,0,0.4)');
-      const ball = g.createRadialGradient(px - br * 0.35, py - br * 0.4, br * 0.1, px, py, br);
-      ball.addColorStop(0, '#fff2e0');
-      ball.addColorStop(0.35, skinColor(ctx.save, 'ball', '#ffa56b'));
-      ball.addColorStop(1, 'rgba(60,20,5,0.9)');
+      const shade = this.getMarbleShade();
+      r.circle(px + 3 + pen.tiltX * 5, py + 5 + pen.tiltY * 5, br, 'rgba(0,0,0,0.44)');
       r.circle(px, py, br, skinColor(ctx.save, 'ball', '#ffa56b'));
-      g.fillStyle = ball;
-      g.beginPath(); g.arc(px, py, br, 0, TAU); g.fill();
-      // полоска на шарике — видно, что он именно катится
+      // Rolling meridian bands
       g.save();
       g.beginPath(); g.arc(px, py, br, 0, TAU); g.clip();
-      g.strokeStyle = 'rgba(120,40,10,0.5)';
-      g.lineWidth = br * 0.28;
+      g.strokeStyle = 'rgba(18,24,34,0.34)';
+      g.lineWidth = br * 0.24;
       const off = ((this.rollX * cs) % (br * 4) + br * 4) % (br * 4) - br * 2;
       const offY = ((this.rollY * cs) % (br * 4) + br * 4) % (br * 4) - br * 2;
       g.beginPath(); g.moveTo(px + off, py - br); g.lineTo(px + off, py + br); g.stroke();
       g.beginPath(); g.moveTo(px - br, py + offY); g.lineTo(px + br, py + offY); g.stroke();
       g.restore();
+      g.drawImage(shade, px - br, py - br, br * 2, br * 2);
+      // Tilt-reactive glancing glint
+      r.circle(px - br * (0.32 - pen.tiltX * 0.12), py - br * (0.34 - pen.tiltY * 0.12), Math.max(1.2, br * 0.13), 'rgba(255,255,255,0.85)');
     }
 
-    // шарик напарника (золотой) — только в мультиплеере
+    // Partner marble (multiplayer)
     if (duel.connected) {
       const ip2x = this.pp2x + (this.p2x - this.pp2x) * alpha;
       const ip2y = this.pp2y + (this.p2y - this.pp2y) * alpha;
       const p2x = ox + ip2x * cs, p2y = oy + ip2y * cs;
       const p2br = cs * MarbleMaze.BALL;
-      r.circle(p2x + 3 + pen.tiltX * 4, p2y + 5 + pen.tiltY * 4, p2br, 'rgba(0,0,0,0.4)');
-      const p2Grad = g.createRadialGradient(p2x - p2br * 0.35, p2y - p2br * 0.4, p2br * 0.1, p2x, p2y, p2br);
-      p2Grad.addColorStop(0, '#fffbe6');
-      p2Grad.addColorStop(0.35, '#ffd166');
-      p2Grad.addColorStop(1, '#8a5e12');
+      const shade = this.getMarbleShade();
+      r.circle(p2x + 3 + pen.tiltX * 5, p2y + 5 + pen.tiltY * 5, p2br, 'rgba(0,0,0,0.44)');
       r.circle(p2x, p2y, p2br, '#ffd166');
-      g.fillStyle = p2Grad;
-      g.beginPath(); g.arc(p2x, p2y, p2br, 0, TAU); g.fill();
+      g.drawImage(shade, p2x - p2br, p2y - p2br, p2br * 2, p2br * 2);
       r.glow(p2x, p2y, p2br * 1.4, '#ffd166', 0.35);
     }
 
@@ -740,23 +941,24 @@ export class MarbleMaze implements Scene {
 
     // ---- HUD ---------------------------------------------------------------
     r.ui();
-    r.label(`${Math.floor(this.score)}`, 18, 28, 26, '#ffffff', 'left', 800);
-    r.label(`${this.level}`, 18 + r.textWidth(`${Math.floor(this.score)}`, 26, 800) + 26, 29, 13, '#ffc9a6');
-    r.ring(18 + r.textWidth(`${Math.floor(this.score)}`, 26, 800) + 26, 28.5, 11, 'rgba(255,201,166,0.6)', 1.5);
+    r.label(`${Math.floor(this.score)}`, 18, 28, 26, '#EBF2EA', 'left', 800);
+    r.label(`${this.level}`, 18 + r.textWidth(`${Math.floor(this.score)}`, 26, 800) + 26, 29, 13, '#FFAE73');
+    r.ring(18 + r.textWidth(`${Math.floor(this.score)}`, 26, 800) + 26, 28.5, 11, 'rgba(255,174,115,0.65)', 1.5);
     const low = this.timeLeft < 10;
     const tw = 150;
-    r.bar(w / 2 - tw / 2, 14, tw, 7, this.timeLeft / 99, low ? '#ff6b6b' : '#ff9f6b', 'rgba(8,12,26,0.55)');
-    r.label(`${this.timeLeft.toFixed(1)}`, w / 2, 36, low ? 22 : 18, low ? '#ff6b6b' : '#ffffff', 'center', 800);
+    r.bar(w / 2 - tw / 2, 14, tw, 7, this.timeLeft / 99, low ? '#ff6b6b' : '#FFAE73', 'rgba(8,12,26,0.55)');
+    r.label(`${this.timeLeft.toFixed(1)}`, w / 2, 36, low ? 22 : 18, low ? '#ff6b6b' : '#EBF2EA', 'center', 800);
     const left = this.stars.reduce((n, s) => n + (s.taken ? 0 : 1), 0);
     r.label(`★ ${this.stars.length - left}/${this.stars.length}`, w - 70, 28, 15, '#ffd166', 'right');
-    // наклон доски: кружок с точкой — видно, где сейчас «ноль»
+    // Spirit-level inclinometer
     {
       const cx = 34, cy = ctx.h - 34, R = 20;
-      r.circle(cx, cy, R, 'rgba(8,12,26,0.6)');
-      r.ring(cx, cy, R, 'rgba(255,201,166,0.5)', 1.5);
-      g.strokeStyle = 'rgba(255,201,166,0.25)'; g.lineWidth = 1;
+      r.circle(cx, cy, R, 'rgba(16,40,58,0.72)');
+      r.ring(cx, cy, R, 'rgba(255,174,115,0.55)', 1.5);
+      r.ring(cx, cy, R * 0.45, 'rgba(160,242,219,0.22)', 1);
+      g.strokeStyle = 'rgba(235,242,234,0.22)'; g.lineWidth = 1;
       g.beginPath(); g.moveTo(cx - R, cy); g.lineTo(cx + R, cy); g.moveTo(cx, cy - R); g.lineTo(cx, cy + R); g.stroke();
-      r.circle(cx + this.leverX * (R - 5), cy + this.leverY * (R - 5), 5, ctx.pen.button ? '#ffd166' : '#ff9f6b');
+      r.circle(cx + this.leverX * (R - 5), cy + this.leverY * (R - 5), 5, ctx.pen.button ? '#ffd166' : '#FFAE73');
     }
     r.restore();
     this.shell.render(ctx);

@@ -1,7 +1,8 @@
 import { Scene, SceneContext, applySettings, persist } from '../core/Engine';
-import { HELP } from '../core/Gestures';
+import { ArcadeMode, GAMES, MODE_LABEL } from '../core/ArcadeCatalog';
+import { drawCabinetPlate } from '../art/CabinetPlate';
 import { DONATE_URL, VERSION } from '../core/version';
-import { clamp, damp, makeRng, TAU } from '../core/math';
+import { clamp, damp, TAU } from '../core/math';
 
 type Panel = 'settings' | 'records' | 'about' | 'donate' | null;
 type G = CanvasRenderingContext2D;
@@ -20,12 +21,21 @@ const TOGGLES: { key: 'music' | 'sound' | 'haptics'; label: string }[] = [
   { key: 'haptics', label: 'Вибрация' },
 ];
 
+const MODES: readonly ArcadeMode[] = ['air', 'hover', 'ink'];
+
+const INK_BG = '#10283A';
+const INK_DEEP = '#0B1D2B';
+const SEA_GLASS = '#A0F2DB';
+const PAPER_WHITE = '#EBF2EA';
+const APRICOT = '#FFAE73';
+const MUTED = '#8DB3C2';
+
 /**
  * ГЛАВНЫЙ ЭКРАН.
  *
- * Анимированная заставка, «Играть» и ряд круглых кнопок: настройки, рекорды
- * (и таблицы лидеров Google Play Игр), магазин, звук, «об игре».
- * Всё здесь рассчитано на палец; кнопка стилуса делает одно — «Играть».
+ * Титульная обложка оптического стола: асимметричный набор S Pen / Arcade,
+ * гравированная пластина справа, кнопка «Играть», ряд действий и баланс монет.
+ * Кнопка стилуса или Space/Enter запускают игру.
  */
 export class Title implements Scene {
   name = 'title';
@@ -39,13 +49,12 @@ export class Title implements Scene {
   private noteT = 0;
   private bound = false;
   private ctxRef: SceneContext | null = null;
-  private stars: { x: number; y: number; z: number; tw: number }[] = [];
-  private trail: number[] = [];
   private leaving = 0;
   private coinTaps = 0;
   private coinTapAt = 0;
 
   private playBox: Box = { x: 0, y: 0, w: 0, h: 0 };
+  private coinBox: Box = { x: 0, y: 0, w: 0, h: 0 };
   private icons: { id: string; label: string; box: Box }[] = [
     { id: 'settings', label: 'настройки', box: { x: 0, y: 0, w: 0, h: 0 } },
     { id: 'records', label: 'лидеры', box: { x: 0, y: 0, w: 0, h: 0 } },
@@ -87,11 +96,15 @@ export class Title implements Scene {
     ctx.input.vibrate(15);
   }
 
-  private onPointer = (kind: 'down' | 'move' | 'up', nx: number, ny: number) => {
+  private onPointer = (kind: 'down' | 'move' | 'up' | 'cancel', nx: number, ny: number) => {
     const ctx = this.ctxRef;
     if (!ctx || ctx.scene !== this.name || this.leaving > 0) return;
     const px = nx * ctx.w, py = ny * ctx.h;
 
+    if (kind === 'cancel') {
+      if (this.dragSlider >= 0) { this.dragSlider = -1; persist(ctx.save); }
+      return;
+    }
     if (kind === 'move') {
       if (this.dragSlider >= 0) this.setSlider(ctx, this.dragSlider, px);
       return;
@@ -103,7 +116,11 @@ export class Title implements Scene {
 
     // ---- нажатие -------------------------------------------------------------
     if (this.panel) {
-      if (hit(this.closeBox, px, py, 10) || !hit(this.panelBox, px, py, 0)) { this.panel = null; ctx.audio.tick(); return; }
+      if (hit(this.closeBox, px, py, 10) || !hit(this.panelBox, px, py, 0)) {
+        this.panel = null;
+        ctx.audio.tick();
+        return;
+      }
       if (this.panel === 'settings') {
         for (let i = 0; i < this.rowBoxes.length; i++) {
           if (!hit(this.rowBoxes[i], px, py, 0)) continue;
@@ -131,7 +148,7 @@ export class Title implements Scene {
     }
 
     // Десять быстрых тапов по балансу — безлимит монет (для тестов).
-    if (px > ctx.w - 130 && py < 50) {
+    if (hit(this.coinBox, px, py, 10)) {
       const now = performance.now();
       this.coinTaps = now - this.coinTapAt < 1500 ? this.coinTaps + 1 : 1;
       this.coinTapAt = now;
@@ -150,14 +167,14 @@ export class Title implements Scene {
       ctx.audio.tick();
       if (ic.id === 'donate') {
         this.panel = 'donate';
-      }
-      else if (ic.id === 'sound') {
+      } else if (ic.id === 'sound') {
         // быстрый выключатель: глушит и музыку, и звуки разом
         const on = !(ctx.save.sound || ctx.save.music);
         ctx.save.sound = on; ctx.save.music = on;
         applySettings(ctx); persist(ctx.save);
+      } else {
+        this.panel = ic.id as Panel;
       }
-      else this.panel = ic.id as Panel;
       return;
     }
   };
@@ -178,12 +195,9 @@ export class Title implements Scene {
         return false; // с главного экрана «назад» закрывает приложение
       });
       this.bound = true;
-      const rng = makeRng(21);
-      for (let i = 0; i < 110; i++) this.stars.push({ x: rng(), y: rng(), z: 0.2 + rng() * 0.8, tw: rng() * TAU });
     }
     this.sinceEnter = 0;
     this.panel = null; this.panelK = 0; this.dragSlider = -1; this.leaving = 0;
-    this.trail.length = 0;
   }
 
   update(ctx: SceneContext, dt: number) {
@@ -195,14 +209,9 @@ export class Title implements Scene {
     ctx.input.consumeDelta();
     ctx.input.consumeNav();
 
-    // перо-«комета» чертит петлю за логотипом
-    const a = this.t * 0.9;
-    this.trail.push(ctx.w * (0.5 + Math.sin(a) * 0.36), ctx.h * (0.36 + Math.sin(a * 2) * 0.17));
-    if (this.trail.length > 150) this.trail.splice(0, 2);
-
     if (this.leaving > 0) {
       this.leaving -= dt;
-      ctx.r.camZoom = damp(ctx.r.camZoom, 1.4, 0.1, dt);
+      ctx.r.camZoom = damp(ctx.r.camZoom, 1.32, 0.1, dt);
       if (this.leaving <= 0) ctx.go('hub');
     }
   }
@@ -211,116 +220,244 @@ export class Title implements Scene {
     const { r } = ctx;
     const g = r.ctx;
     const w = ctx.w, h = ctx.h;
+    const portrait = w < h || w < 520;
 
-    r.gradient([[0, '#060818'], [0.55, '#10163c'], [1, '#2a1250']]);
-    r.ui();
-    for (const s of this.stars) {
-      g.globalAlpha = (0.2 + 0.6 * s.z) * (0.65 + 0.35 * Math.sin(this.t * 1.5 + s.tw));
-      g.fillStyle = '#d6e2ff';
-      g.fillRect(((s.x * w + this.t * 4 * s.z) % w + w) % w, s.y * h, 1 + s.z, 1 + s.z);
-    }
-    g.globalAlpha = 1;
-    r.restore();
+    r.gradient([[0, INK_DEEP], [0.58, INK_BG], [1, '#153447']]);
+    this.drawTableBackdrop(g, w, h);
 
     r.camera();
     g.translate(-w / 2 + r.camX, -h / 2 + r.camY);
     r.camX = 0; r.camY = 0;
 
-    // светящийся росчерк и перо на его конце
-    const tr = this.trail;
-    if (tr.length >= 4) {
-      g.lineCap = 'round'; g.lineJoin = 'round';
-      for (let i = 2; i < tr.length; i += 2) {
-        const k = i / tr.length;
-        g.globalAlpha = k * 0.75;
-        g.strokeStyle = k > 0.66 ? '#5ad2ff' : k > 0.33 ? '#b388ff' : '#ff7ab8';
-        g.lineWidth = 1 + k * 7;
-        g.beginPath(); g.moveTo(tr[i - 2], tr[i - 1]); g.lineTo(tr[i], tr[i + 1]); g.stroke();
-      }
-      g.globalAlpha = 1; g.lineCap = 'butt';
-      const hx = tr[tr.length - 2], hy = tr[tr.length - 1];
-      r.glow(hx, hy, 46, '#5ad2ff', 0.8);
-      g.save();
-      g.translate(hx, hy);
-      g.rotate(0.6);
-      g.fillStyle = '#eef4ff';
-      g.beginPath(); g.moveTo(0, 0); g.lineTo(-4, -9); g.lineTo(-4, -46); g.lineTo(4, -46); g.lineTo(4, -9); g.closePath(); g.fill();
-      g.fillStyle = '#5ad2ff'; g.fillRect(-2, -30, 4, 9);
-      g.fillStyle = '#20284a';
-      g.beginPath(); g.moveTo(0, 0); g.lineTo(-2.2, -5); g.lineTo(2.2, -5); g.closePath(); g.fill();
-      g.restore();
-    }
-
-    // логотип
-    const ly = h * 0.29;
-    const ls = Math.min(58, w * 0.085, h * 0.16);
-    r.glow(w / 2, ly, ls * 4.2, '#5ad2ff', 0.22);
-    g.font = `800 ${ls}px "Inter", "Segoe UI", system-ui, sans-serif`;
-    g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.lineJoin = 'round';
-    g.lineWidth = ls * 0.16; g.strokeStyle = 'rgba(8,10,30,0.85)';
-    g.strokeText('S PEN ARCADE', w / 2, ly);
-    const lg = g.createLinearGradient(0, ly - ls / 2, 0, ly + ls / 2);
-    lg.addColorStop(0, '#ffffff'); lg.addColorStop(0.55, '#bfe9ff'); lg.addColorStop(1, '#7aa8ff');
-    g.fillStyle = lg;
-    g.fillText('S PEN ARCADE', w / 2, ly);
-
-    g.globalAlpha = 0.6 + Math.sin(this.t * 3) * 0.4;
-    r.text('ПРИГОТОВЬТЕ СТИЛУС', w / 2, ly + ls * 0.82, Math.min(14, ls * 0.28), '#bcd0ff', 'center', 700);
-    g.globalAlpha = 1;
-
-    // «Играть»
-    const pw = Math.min(250, w * 0.5), ph = Math.min(62, h * 0.16);
-    const pulse = 1 + Math.sin(this.t * 3) * 0.025;
-    const py = h * 0.6;
-    this.playBox = { x: w / 2 - pw / 2, y: py - ph / 2, w: pw, h: ph };
-    g.save();
-    g.translate(w / 2, py);
-    g.scale(pulse, pulse);
-    r.glow(0, 0, pw * 0.8, '#5ad2ff', 0.35);
-    const bg = g.createLinearGradient(0, -ph / 2, 0, ph / 2);
-    bg.addColorStop(0, '#8fe3ff'); bg.addColorStop(1, '#3aa8f0');
-    r.roundRect(-pw / 2, -ph / 2, pw, ph, ph / 2, '#3aa8f0');
-    g.fillStyle = bg; g.fill();
-    r.roundRect(-pw / 2 + 6, -ph / 2 + 5, pw - 12, ph * 0.38, ph * 0.2, 'rgba(255,255,255,0.28)');
-    g.fillStyle = '#06203a';
-    g.beginPath(); g.moveTo(-pw * 0.27, -ph * 0.2); g.lineTo(-pw * 0.27 + ph * 0.34, 0); g.lineTo(-pw * 0.27, ph * 0.2); g.fill();
-    r.text('ИГРАТЬ', pw * 0.04, 1, ph * 0.36, '#06203a', 'center', 800);
-    g.restore();
-
-    // круглые кнопки
-    const n = this.icons.length;
-    const is = Math.min(46, h * 0.115);
-    const gap = Math.min(92, (w - 40) / n);
-    const iy = h - is * 0.5 - 30;
-    this.icons.forEach((ic, i) => {
-      const cx = w / 2 + (i - (n - 1) / 2) * gap;
-      ic.box = { x: cx - is / 2, y: iy - is / 2, w: is, h: is + 18 };
-      r.circle(cx, iy, is / 2, 'rgba(14,20,46,0.85)');
-      r.ring(cx, iy, is / 2, 'rgba(150,180,235,0.35)', 1.5);
-      drawIcon(g, ic.id === 'sound' && !(ctx.save.sound || ctx.save.music) ? 'mute' : ic.id, cx, iy, is * 0.26, '#dbe6ff');
-      r.text(ic.label, cx, iy + is / 2 + 11, 10, '#9db0d6', 'center', 600);
-    });
-
-    // монеты и версия
+    // Баланс монет в правом верхнем углу
     const coins = `${ctx.save.coins}`;
     const cwid = r.textWidth(coins, 13, 700) + 34;
-    r.panel(w - cwid - 14, 14, cwid, 26, 13, 0.5);
-    r.circle(w - cwid, 27, 6, '#ffd166');
-    r.text(coins, w - 24, 27.5, 13, '#ffd166', 'right', 700);
+    const coinX = w - cwid - (portrait ? 16 : 20);
+    const coinY = portrait ? 14 : 12;
+    this.coinBox = { x: coinX, y: coinY, w: cwid, h: 26 };
+    r.roundRect(coinX, coinY, cwid, 26, 13, 'rgba(11, 29, 43, 0.86)');
+    g.strokeStyle = 'rgba(160, 242, 219, 0.28)';
+    g.lineWidth = 1;
+    g.stroke();
+    r.circle(coinX + 13, coinY + 13, 5.5, APRICOT);
+    r.text(coins, coinX + cwid - 11, coinY + 13.5, 13, APRICOT, 'right', 700);
+
+    if (portrait) {
+      this.renderPortrait(ctx, g, w, h);
+    } else {
+      this.renderLandscape(ctx, g, w, h);
+    }
+
     r.restore();
 
     r.ui();
-    r.vignette(0.5);
+    r.vignette(0.38);
     if (this.panelK > 0.01) this.drawPanel(ctx);
     if (this.noteT > 0) {
       g.globalAlpha = clamp(this.noteT * 2, 0, 1);
       const tw = r.textWidth(this.note, 12, 600) + 30;
-      r.roundRect(w / 2 - tw / 2, h - 44, tw, 30, 15, 'rgba(8,12,26,0.95)');
-      r.text(this.note, w / 2, h - 28.5, 12, '#ffd9a0', 'center', 600);
+      r.roundRect(w / 2 - tw / 2, h - 44, tw, 30, 15, 'rgba(11, 29, 43, 0.96)');
+      g.strokeStyle = 'rgba(160, 242, 219, 0.35)';
+      g.lineWidth = 1;
+      g.stroke();
+      r.text(this.note, w / 2, h - 28.5, 12, APRICOT, 'center', 600);
       g.globalAlpha = 1;
     }
     r.restore();
+  }
+
+  private drawTableBackdrop(g: G, w: number, h: number) {
+    g.save();
+    // Тонкая сетка оптического стола
+    const step = 48;
+    g.strokeStyle = 'rgba(160, 242, 219, 0.045)';
+    g.lineWidth = 1;
+    g.beginPath();
+    for (let x = step; x < w; x += step) {
+      g.moveTo(x, 0); g.lineTo(x, h);
+    }
+    for (let y = step; y < h; y += step) {
+      g.moveTo(0, y); g.lineTo(w, y);
+    }
+    g.stroke();
+
+    // Изолинии светового контура — спокойное дыхание без ярких вспышек
+    const segs = 18;
+    for (let k = 0; k < 4; k++) {
+      const baseY = h * (0.24 + k * 0.18);
+      g.strokeStyle = k % 2 === 0 ? 'rgba(160, 242, 219, 0.08)' : 'rgba(36, 85, 104, 0.32)';
+      g.lineWidth = 1.2;
+      g.beginPath();
+      for (let i = 0; i <= segs; i++) {
+        const fx = i / segs;
+        const x = fx * w;
+        const y = baseY + Math.sin(fx * 4.2 + this.t * 0.45 + k * 1.1) * (10 + k * 3);
+        if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+      }
+      g.stroke();
+    }
+
+    // Приводные метки углов листа кальки
+    g.strokeStyle = 'rgba(235, 242, 234, 0.16)';
+    g.lineWidth = 1;
+    const m = 10, arm = 12;
+    g.beginPath();
+    g.moveTo(m, m + arm); g.lineTo(m, m); g.lineTo(m + arm, m);
+    g.moveTo(m, h - m - arm); g.lineTo(m, h - m); g.lineTo(m + arm, h - m);
+    g.moveTo(w - m - arm, h - m); g.lineTo(w - m, h - m); g.lineTo(w - m, h - m - arm);
+    g.stroke();
+    g.restore();
+  }
+
+  private renderLandscape(ctx: SceneContext, g: G, w: number, h: number) {
+    const { r } = ctx;
+    const compact = h < 350 || w < 700;
+    const padX = compact ? 22 : 34;
+    const plateX = Math.round(w * (compact ? 0.55 : 0.53));
+    const plateY = 46;
+    const plateW = w - plateX - (compact ? 18 : 26);
+    const plateH = h - plateY - (compact ? 16 : 22);
+
+    this.drawPlateFrame(ctx.r, g, plateX, plateY, plateW, plateH);
+    drawCabinetPlate(g, plateX, plateY, plateW, plateH, this.t);
+
+    const leftW = plateX - padX - 18;
+    const topY = compact ? 22 : 34;
+
+    // Надзаголовок
+    r.text('ОПТИЧЕСКИЙ СТОЛ · 11 ИГР', padX, topY, compact ? 10 : 11, SEA_GLASS, 'left', 700);
+
+    // Асимметричный заголовок S Pen / Arcade
+    const titleSize = compact ? 33 : Math.min(46, Math.round(h * 0.115));
+    const line1Y = topY + (compact ? 30 : 38);
+    const line2Y = line1Y + titleSize * 0.96;
+
+    g.save();
+    g.font = `800 ${titleSize}px "Inter", "Segoe UI", system-ui, sans-serif`;
+    g.textAlign = 'left';
+    g.textBaseline = 'middle';
+    g.fillStyle = PAPER_WHITE;
+    g.fillText('S PEN', padX, line1Y);
+    const penW = g.measureText('S PEN').width;
+    g.fillStyle = APRICOT;
+    g.fillRect(padX + penW + 10, line1Y - 2, Math.max(18, leftW - penW - 18), 2.5);
+
+    g.fillStyle = SEA_GLASS;
+    g.fillText('ARCADE', padX + (compact ? 12 : 18), line2Y);
+    g.restore();
+
+    // Короткое описание режимов и управления
+    const descY = line2Y + titleSize * 0.72 + (compact ? 4 : 8);
+    r.text('В воздухе, над экраном и на стекле.', padX, descY, compact ? 12 : 13.5, PAPER_WHITE, 'left', 600);
+    r.text('Стилус, hover без BLE и мышь · Space / Enter', padX, descY + (compact ? 17 : 20), compact ? 10.5 : 11.5, MUTED, 'left', 500);
+
+    // Кнопка «Играть»
+    const playW = Math.min(leftW, compact ? 220 : 246);
+    const playH = compact ? 44 : 50;
+    const playY = Math.min(descY + (compact ? 34 : 42), h - playH - (compact ? 74 : 86));
+    this.drawPlayButton(ctx, g, padX, playY, playW, playH);
+
+    // Ряд действий
+    const n = this.icons.length;
+    const iconSize = compact ? 36 : 42;
+    const gap = Math.min(compact ? 58 : 68, (leftW - iconSize) / Math.max(1, n - 1));
+    const iconY = Math.min(playY + playH + (compact ? 32 : 38), h - 28);
+    this.icons.forEach((ic, i) => {
+      const cx = padX + iconSize / 2 + i * gap;
+      this.drawActionIcon(ctx, g, ic, cx, iconY, iconSize);
+    });
+  }
+
+  private renderPortrait(ctx: SceneContext, g: G, w: number, h: number) {
+    const { r } = ctx;
+    const padX = 20;
+    const innerW = w - padX * 2;
+
+    r.text('ОПТИЧЕСКИЙ СТОЛ · 11 ИГР', padX, 26, 10, SEA_GLASS, 'left', 700);
+    const titleSize = Math.min(36, Math.round(w * 0.095));
+    const line1Y = 58;
+    const line2Y = line1Y + titleSize * 0.94;
+
+    g.save();
+    g.font = `800 ${titleSize}px "Inter", "Segoe UI", system-ui, sans-serif`;
+    g.textAlign = 'left';
+    g.textBaseline = 'middle';
+    g.fillStyle = PAPER_WHITE;
+    g.fillText('S PEN', padX, line1Y);
+    g.fillStyle = SEA_GLASS;
+    g.fillText('ARCADE', padX + 14, line2Y);
+    g.restore();
+
+    const plateY = line2Y + titleSize * 0.68 + 12;
+    const bottomReserve = 228;
+    const plateH = clamp(h - plateY - bottomReserve, 140, 270);
+    this.drawPlateFrame(ctx.r, g, padX, plateY, innerW, plateH);
+    drawCabinetPlate(g, padX, plateY, innerW, plateH, this.t);
+
+    const descY = plateY + plateH + 22;
+    r.text('В воздухе, над экраном и на стекле.', w / 2, descY, 13, PAPER_WHITE, 'center', 600);
+    r.text('Стилус, hover без BLE и мышь · Space / Enter', w / 2, descY + 19, 11, MUTED, 'center', 500);
+
+    const playW = Math.min(250, innerW);
+    const playH = 50;
+    const playY = descY + 38;
+    this.drawPlayButton(ctx, g, (w - playW) / 2, playY, playW, playH);
+
+    const n = this.icons.length;
+    const iconSize = 40;
+    const gap = Math.min(66, (innerW - iconSize) / Math.max(1, n - 1));
+    const totalSpan = (n - 1) * gap;
+    const iconY = Math.min(playY + playH + 40, h - 30);
+    this.icons.forEach((ic, i) => {
+      const cx = w / 2 - totalSpan / 2 + i * gap;
+      this.drawActionIcon(ctx, g, ic, cx, iconY, iconSize);
+    });
+  }
+
+  private drawPlateFrame(r: SceneContext['r'], g: G, x: number, y: number, w: number, h: number) {
+    r.roundRect(x, y, w, h, 14, 'rgba(11, 29, 43, 0.56)');
+    g.strokeStyle = 'rgba(160, 242, 219, 0.22)';
+    g.lineWidth = 1;
+    g.stroke();
+  }
+
+  private drawPlayButton(ctx: SceneContext, g: G, x: number, y: number, w: number, h: number) {
+    const { r } = ctx;
+    const pulse = 1 + Math.sin(this.t * 2.6) * 0.015;
+    this.playBox = { x, y, w, h };
+
+    g.save();
+    g.translate(x + w / 2, y + h / 2);
+    g.scale(pulse, pulse);
+    r.glow(0, 0, w * 0.55, APRICOT, 0.22);
+    r.roundRect(-w / 2, -h / 2, w, h, h / 2, APRICOT);
+    g.strokeStyle = 'rgba(235, 242, 234, 0.65)';
+    g.lineWidth = 1.2;
+    g.stroke();
+
+    // Треугольник запуска
+    const triX = -w * 0.26;
+    const triS = h * 0.19;
+    g.fillStyle = INK_DEEP;
+    g.beginPath();
+    g.moveTo(triX, -triS);
+    g.lineTo(triX + triS * 1.55, 0);
+    g.lineTo(triX, triS);
+    g.closePath();
+    g.fill();
+
+    r.text('ИГРАТЬ', w * 0.05, 1, Math.round(h * 0.36), INK_DEEP, 'center', 800);
+    g.restore();
+  }
+
+  private drawActionIcon(ctx: SceneContext, g: G, ic: { id: string; label: string; box: Box }, cx: number, cy: number, size: number) {
+    const { r } = ctx;
+    ic.box = { x: cx - size / 2, y: cy - size / 2, w: size, h: size + 18 };
+    r.circle(cx, cy, size / 2, 'rgba(11, 29, 43, 0.85)');
+    r.ring(cx, cy, size / 2, 'rgba(160, 242, 219, 0.3)', 1.2);
+    const muted = ic.id === 'sound' && !(ctx.save.sound || ctx.save.music);
+    drawIcon(g, muted ? 'mute' : ic.id, cx, cy, size * 0.26, PAPER_WHITE);
+    r.text(ic.label, cx, cy + size / 2 + 11, 10, MUTED, 'center', 600);
   }
 
   private drawPanel(ctx: SceneContext) {
@@ -328,31 +465,42 @@ export class Title implements Scene {
     const g = r.ctx;
     const w = ctx.w, h = ctx.h;
     const k = this.panelK;
-    r.roundRect(0, 0, w, h, 0, `rgba(4,6,16,${0.78 * k})`);
+    r.roundRect(0, 0, w, h, 0, `rgba(7, 17, 26, ${0.8 * k})`);
     const which = this.panel;
     if (!which) return;
 
-    const pw = Math.min(w - 28, 470), ph = Math.min(h - 20, 330);
-    const px = (w - pw) / 2, py = (h - ph) / 2 + (1 - k) * 24;
+    const pw = Math.min(w - 24, which === 'records' ? 560 : 480);
+    const ph = Math.min(h - 16, which === 'records' ? 390 : 330);
+    const px = (w - pw) / 2;
+    const py = (h - ph) / 2 + (1 - k) * 24;
     this.panelBox = { x: px, y: py, w: pw, h: ph };
-    g.globalAlpha = k;
-    r.panel(px, py, pw, ph, 20, 0.97);
-    g.strokeStyle = 'rgba(90,210,255,0.5)'; g.lineWidth = 1.5; g.stroke();
 
-    const title = which === 'settings' ? 'НАСТРОЙКИ' : which === 'records' ? 'РЕКОРДЫ' : which === 'donate' ? 'ПОДДЕРЖАТЬ АВТОРА' : 'ОБ ИГРЕ';
-    r.text(title, px + 24, py + 30, 17, '#ffffff', 'left', 800);
-    this.closeBox = { x: px + pw - 46, y: py + 12, w: 34, h: 34 };
-    r.circle(px + pw - 29, py + 29, 15, 'rgba(255,255,255,0.08)');
-    g.strokeStyle = '#cfe0ff'; g.lineWidth = 2.2; g.lineCap = 'round';
-    g.beginPath(); g.moveTo(px + pw - 35, py + 23); g.lineTo(px + pw - 23, py + 35);
-    g.moveTo(px + pw - 23, py + 23); g.lineTo(px + pw - 35, py + 35); g.stroke();
+    g.globalAlpha = k;
+    r.roundRect(px, py, pw, ph, 18, 'rgba(16, 40, 58, 0.97)');
+    g.strokeStyle = 'rgba(160, 242, 219, 0.42)';
+    g.lineWidth = 1.4;
+    g.stroke();
+
+    const title = which === 'settings' ? 'НАСТРОЙКИ'
+      : which === 'records' ? 'РЕКОРДЫ · 11 ИГР'
+      : which === 'donate' ? 'ПОДДЕРЖАТЬ АВТОРА'
+      : 'ОБ ИГРЕ';
+    r.text(title, px + 22, py + 28, 16, PAPER_WHITE, 'left', 800);
+
+    this.closeBox = { x: px + pw - 46, y: py + 10, w: 36, h: 36 };
+    r.circle(px + pw - 28, py + 28, 15, 'rgba(255, 255, 255, 0.08)');
+    g.strokeStyle = PAPER_WHITE; g.lineWidth = 2.1; g.lineCap = 'round';
+    g.beginPath();
+    g.moveTo(px + pw - 34, py + 22); g.lineTo(px + pw - 22, py + 34);
+    g.moveTo(px + pw - 22, py + 22); g.lineTo(px + pw - 34, py + 34);
+    g.stroke();
     g.lineCap = 'butt';
 
-    const top = py + 58;
-    const bodyH = ph - 58 - 14;
+    const top = py + 52;
+    const bodyH = ph - 52 - 14;
 
     if (which === 'settings') {
-      const rh = Math.min(62, bodyH / (SLIDERS.length + TOGGLES.length));
+      const rh = Math.min(58, bodyH / (SLIDERS.length + TOGGLES.length));
       this.rowBoxes = [];
       SLIDERS.forEach((sl, i) => {
         const b = { x: px + 14, y: top + i * rh, w: pw - 28, h: rh };
@@ -360,43 +508,90 @@ export class Title implements Scene {
         const v = ctx.save[sl.key];
         const f = clamp((v - sl.min) / (sl.max - sl.min), 0, 1);
         const cy = b.y + rh / 2;
-        r.text(sl.label, b.x + 16, cy - 11, 13.5, '#dbe6ff', 'left', 600);
-        r.text(`${Math.round(v * 100)}%`, b.x + b.w - 16, cy - 11, 13, '#5ad2ff', 'right', 700);
+        r.text(sl.label, b.x + 16, cy - 11, 13.5, PAPER_WHITE, 'left', 600);
+        r.text(`${Math.round(v * 100)}%`, b.x + b.w - 16, cy - 11, 13, SEA_GLASS, 'right', 700);
         const tx = b.x + 16, tw = b.w - 32, ty = cy + 11;
         r.roundRect(tx, ty - 3.5, tw, 7, 3.5, 'rgba(255,255,255,0.14)');
-        r.roundRect(tx, ty - 3.5, Math.max(7, tw * f), 7, 3.5, '#5ad2ff');
-        if (this.dragSlider === i) r.glow(tx + tw * f, ty, 22, '#5ad2ff', 0.7);
-        r.circle(tx + tw * f, ty, this.dragSlider === i ? 11 : 9, '#ffffff');
+        r.roundRect(tx, ty - 3.5, Math.max(7, tw * f), 7, 3.5, SEA_GLASS);
+        if (this.dragSlider === i) r.glow(tx + tw * f, ty, 22, SEA_GLASS, 0.7);
+        r.circle(tx + tw * f, ty, this.dragSlider === i ? 11 : 9, PAPER_WHITE);
       });
       TOGGLES.forEach(({ key, label }, j) => {
         const i = SLIDERS.length + j;
         const b = { x: px + 14, y: top + i * rh, w: pw - 28, h: rh };
         this.rowBoxes.push(b);
         const cy = b.y + rh / 2;
-        r.text(label, b.x + 16, cy, 14.5, '#dbe6ff', 'left', 600);
+        r.text(label, b.x + 16, cy, 14.5, PAPER_WHITE, 'left', 600);
         drawSwitch(r, b.x + b.w - 16 - 52, cy, ctx.save[key]);
       });
     } else if (which === 'records') {
-      const ids = Object.keys(HELP);
-      const cols = 2, rows = Math.ceil(ids.length / cols);
       const native = ctx.input.hasLeaderboards;
-      const listH = bodyH - (native ? 54 : 0);
-      const rh = Math.min(34, listH / rows);
-      ids.forEach((id, i) => {
-        const c = i % cols, row = Math.floor(i / cols);
-        const cw = (pw - 40) / cols;
-        const x = px + 20 + c * cw, y = top + row * rh + rh / 2;
-        const best = ctx.save.best[id] ?? 0;
-        r.circle(x + 6, y, 4, HELP[id].color);
-        r.text(HELP[id].title, x + 18, y, 12, '#cfe0ff', 'left', 600);
-        r.text(best > 0 ? `${best}` : '—', x + cw - 18, y, 13, best > 0 ? '#ffffff' : '#5c6c92', 'right', 800);
-      });
+      const btnH = 36;
+      const listH = bodyH - (native ? btnH + 14 : 0);
+      const twoCols = pw >= 440;
+
+      if (twoCols) {
+        const cw = (pw - 44) / 2;
+        // Левая колонка: «В воздухе» (7 игр)
+        const airGames = GAMES.filter(gm => gm.mode === 'air');
+        const airX = px + 18;
+        r.text(MODE_LABEL.air.toUpperCase(), airX + 4, top + 8, 10, SEA_GLASS, 'left', 800);
+        const airRowH = Math.min(28, (listH - 20) / Math.max(1, airGames.length));
+        airGames.forEach((gm, idx) => {
+          const y = top + 20 + idx * airRowH + airRowH / 2;
+          const best = ctx.save.best[gm.id] ?? 0;
+          r.circle(airX + 6, y, 4, gm.color);
+          r.text(gm.title, airX + 16, y, 11.5, PAPER_WHITE, 'left', 600);
+          r.text(best > 0 ? `${best}` : '—', airX + cw - 6, y, 12.5, best > 0 ? APRICOT : '#5e7e8c', 'right', 800);
+        });
+
+        // Правая колонка: «Над экраном» и «На стекле»
+        const rightX = px + 26 + cw;
+        let ry = top;
+        const rightModes: ArcadeMode[] = ['hover', 'ink'];
+        rightModes.forEach((m) => {
+          const list = GAMES.filter(gm => gm.mode === m);
+          r.text(MODE_LABEL[m].toUpperCase(), rightX + 4, ry + 8, 10, SEA_GLASS, 'left', 800);
+          ry += 20;
+          const rowH = Math.min(28, (listH - 54) / 4);
+          list.forEach((gm) => {
+            const y = ry + rowH / 2;
+            const best = ctx.save.best[gm.id] ?? 0;
+            r.circle(rightX + 6, y, 4, gm.color);
+            r.text(gm.title, rightX + 16, y, 11.5, PAPER_WHITE, 'left', 600);
+            r.text(best > 0 ? `${best}` : '—', rightX + cw - 6, y, 12.5, best > 0 ? APRICOT : '#5e7e8c', 'right', 800);
+            ry += rowH;
+          });
+          ry += 12;
+        });
+      } else {
+        // Одна колонка для узких/портретных экранов
+        let ry = top;
+        const totalRows = GAMES.length;
+        const headerSpan = MODES.length * 22;
+        const rowH = Math.min(28, (listH - headerSpan) / Math.max(1, totalRows));
+        MODES.forEach((m) => {
+          const list = GAMES.filter(gm => gm.mode === m);
+          r.text(MODE_LABEL[m].toUpperCase(), px + 20, ry + 9, 10, SEA_GLASS, 'left', 800);
+          ry += 20;
+          list.forEach((gm) => {
+            const y = ry + rowH / 2;
+            const best = ctx.save.best[gm.id] ?? 0;
+            r.circle(px + 24, y, 4, gm.color);
+            r.text(gm.title, px + 36, y, 12, PAPER_WHITE, 'left', 600);
+            r.text(best > 0 ? `${best}` : '—', px + pw - 22, y, 12.5, best > 0 ? APRICOT : '#5e7e8c', 'right', 800);
+            ry += rowH;
+          });
+          ry += 4;
+        });
+      }
+
       if (native) {
-        const bw = Math.min(pw - 48, 300), bh = 40;
-        this.actionBox = { x: px + (pw - bw) / 2, y: py + ph - bh - 16, w: bw, h: bh };
-        r.roundRect(this.actionBox.x, this.actionBox.y, bw, bh, bh / 2, '#35c98a');
-        drawIcon(g, 'records', this.actionBox.x + 26, this.actionBox.y + bh / 2, 9, '#04261a');
-        r.text('GOOGLE PLAY ИГРЫ', this.actionBox.x + bw / 2 + 10, this.actionBox.y + bh / 2 + 1, 13.5, '#04261a', 'center', 800);
+        const bw = Math.min(pw - 44, 290);
+        this.actionBox = { x: px + (pw - bw) / 2, y: py + ph - btnH - 12, w: bw, h: btnH };
+        r.roundRect(this.actionBox.x, this.actionBox.y, bw, btnH, btnH / 2, SEA_GLASS);
+        drawIcon(g, 'records', this.actionBox.x + 24, this.actionBox.y + btnH / 2, 8.5, INK_DEEP);
+        r.text('GOOGLE PLAY ИГРЫ', this.actionBox.x + bw / 2 + 10, this.actionBox.y + btnH / 2 + 1, 13, INK_DEEP, 'center', 800);
       } else {
         this.actionBox = { x: -1, y: -1, w: 0, h: 0 };
       }
@@ -407,51 +602,48 @@ export class Title implements Scene {
         'ПОДДЕРЖАТЬ РАЗРАБОТКУ',
         '',
         'S Pen Arcade создана независимым разработчиком.',
-        'Если вам нравятся мини-игры с управлением стилусом в воздухе,',
-        'вы можете поддержать автора любой суммой через СБП / Ozon Банк.',
+        'Если вам нравятся мини-игры со стилусом,',
+        'вы можете поддержать автора через СБП / Ozon Банк.',
         '',
-        'Каждый донат помогает дальнейшему развитию игры,',
-        'добавлению новых режимов и мини-игр со стилусом.',
-        'Огромное спасибо за вашу поддержку!',
+        'Каждый донат помогает развивать режимы',
+        'и добавлять новые мини-игры. Спасибо!',
       ];
       lines.forEach((line, i) => {
-        r.text(line, px + 24, top + 4 + i * 19, i === 0 ? 14 : 12.5, i === 0 ? '#ff7ab8' : '#b7c6e8', 'left', i === 0 ? 700 : 500);
+        r.text(line, px + 22, top + 6 + i * 20, i === 0 ? 13.5 : 12, i === 0 ? APRICOT : PAPER_WHITE, 'left', i === 0 ? 700 : 500);
       });
-      const bw = Math.min(pw - 48, 280), bh = 42;
-      this.actionBox = { x: px + (pw - bw) / 2, y: py + ph - bh - 16, w: bw, h: bh };
-      r.roundRect(this.actionBox.x, this.actionBox.y, bw, bh, bh / 2, '#ff4d88');
-      drawIcon(g, 'donate', this.actionBox.x + 28, this.actionBox.y + bh / 2, 9, '#ffffff');
-      r.text('ПОДДЕРЖАТЬ', this.actionBox.x + bw / 2 + 10, this.actionBox.y + bh / 2 + 1, 13.5, '#ffffff', 'center', 800);
+      const bw = Math.min(pw - 44, 270), bh = 40;
+      this.actionBox = { x: px + (pw - bw) / 2, y: py + ph - bh - 14, w: bw, h: bh };
+      r.roundRect(this.actionBox.x, this.actionBox.y, bw, bh, bh / 2, APRICOT);
+      drawIcon(g, 'donate', this.actionBox.x + 26, this.actionBox.y + bh / 2, 8.5, INK_DEEP);
+      r.text('ПОДДЕРЖАТЬ', this.actionBox.x + bw / 2 + 10, this.actionBox.y + bh / 2 + 1, 13.5, INK_DEEP, 'center', 800);
     } else {
       const lines = [
         `S Pen Arcade · версия ${VERSION}`,
         '',
-        'Семь мини-игр, которыми управляют стилусом в воздухе.',
-        'Игра не собирает личные данные: рекорды и настройки',
-        'хранятся на устройстве и в облаке Google Play Игр.',
+        '11 мини-игр в трёх режимах: в воздухе,',
+        'над экраном (hover без BLE) и на стекле (касание).',
+        'В браузере работает мышь, перо и Space / Enter.',
+        'Рекорды хранятся локально и в Google Play Играх.',
         '',
         'Музыка: Kevin MacLeod (incompetech.com, CC-BY 4.0).',
       ];
       lines.forEach((line, i) => {
-        r.text(line, px + 24, top + 4 + i * 19, i === 0 ? 14 : 12.5, i === 0 ? '#ffffff' : '#b7c6e8', 'left', i === 0 ? 700 : 500);
+        r.text(line, px + 22, top + 4 + i * 19, i === 0 ? 13.5 : 11.8, i === 0 ? SEA_GLASS : PAPER_WHITE, 'left', i === 0 ? 700 : 500);
       });
 
-      // диагностика рекламы
       let ads = '';
       try { ads = window.AdsNative?.status?.() ?? ''; } catch { ads = ''; }
-      if (ads) r.text(`реклама: ${ads}`.slice(0, 70), px + 24, py + ph - 68, 10, '#8fa3cc', 'left', 500);
+      if (ads) r.text(`реклама: ${ads}`.slice(0, 64), px + 22, py + ph - 64, 10, MUTED, 'left', 500);
 
-      // кнопка оценки в RuStore
       const btnW = Math.min(180, (pw - 52) / 2), btnH = 38;
-      this.reviewBox = { x: px + 20, y: py + ph - btnH - 16, w: btnW, h: btnH };
-      r.roundRect(this.reviewBox.x, this.reviewBox.y, btnW, btnH, 12, 'rgba(90,210,255,0.18)');
-      g.strokeStyle = '#5ad2ff'; g.lineWidth = 1; g.stroke();
-      r.text('ОЦЕНИТЬ В RUSTORE', this.reviewBox.x + btnW / 2, this.reviewBox.y + btnH / 2 + 1, 11.5, '#5ad2ff', 'center', 700);
+      this.reviewBox = { x: px + 20, y: py + ph - btnH - 14, w: btnW, h: btnH };
+      r.roundRect(this.reviewBox.x, this.reviewBox.y, btnW, btnH, 12, 'rgba(160, 242, 219, 0.14)');
+      g.strokeStyle = SEA_GLASS; g.lineWidth = 1; g.stroke();
+      r.text('ОЦЕНИТЬ В RUSTORE', this.reviewBox.x + btnW / 2, this.reviewBox.y + btnH / 2 + 1, 11, SEA_GLASS, 'center', 700);
 
-      // счётчик кадров
-      this.actionBox = { x: px + pw - 20 - btnW, y: py + ph - btnH - 16, w: btnW, h: btnH };
-      r.roundRect(this.actionBox.x, this.actionBox.y, btnW, btnH, 12, 'rgba(255,255,255,0.06)');
-      r.text('FPS', this.actionBox.x + 18, this.actionBox.y + btnH / 2 + 1, 12, '#cfe0ff', 'left', 600);
+      this.actionBox = { x: px + pw - 20 - btnW, y: py + ph - btnH - 14, w: btnW, h: btnH };
+      r.roundRect(this.actionBox.x, this.actionBox.y, btnW, btnH, 12, 'rgba(255, 255, 255, 0.06)');
+      r.text('FPS', this.actionBox.x + 16, this.actionBox.y + btnH / 2 + 1, 12, PAPER_WHITE, 'left', 600);
       drawSwitch(r, this.actionBox.x + btnW - 56, this.actionBox.y + btnH / 2, ctx.save.showFps);
     }
     g.globalAlpha = 1;
@@ -459,9 +651,9 @@ export class Title implements Scene {
 }
 
 function drawSwitch(r: SceneContext['r'], x: number, cy: number, on: boolean) {
-  const sw = 52, sh = 28;
-  r.roundRect(x, cy - sh / 2, sw, sh, sh / 2, on ? '#35c98a' : 'rgba(255,255,255,0.16)');
-  r.circle(on ? x + sw - sh / 2 : x + sh / 2, cy, sh / 2 - 3, '#ffffff');
+  const sw = 50, sh = 26;
+  r.roundRect(x, cy - sh / 2, sw, sh, sh / 2, on ? SEA_GLASS : 'rgba(255, 255, 255, 0.16)');
+  r.circle(on ? x + sw - sh / 2 : x + sh / 2, cy, sh / 2 - 3, on ? INK_DEEP : PAPER_WHITE);
 }
 
 /** Значки круглых кнопок. s — «радиус» значка. */
@@ -472,7 +664,6 @@ function drawIcon(g: G, id: string, x: number, y: number, s: number, color: stri
   g.lineWidth = Math.max(1.6, s * 0.22); g.lineCap = 'round'; g.lineJoin = 'round';
   switch (id) {
     case 'settings': {
-      // шестерёнка: зубцы по кругу и отверстие
       for (let i = 0; i < 8; i++) {
         const a = (i / 8) * TAU;
         g.beginPath(); g.moveTo(Math.cos(a) * s * 0.75, Math.sin(a) * s * 0.75); g.lineTo(Math.cos(a) * s * 1.15, Math.sin(a) * s * 1.15); g.stroke();
@@ -481,7 +672,6 @@ function drawIcon(g: G, id: string, x: number, y: number, s: number, color: stri
       break;
     }
     case 'records': {
-      // кубок
       g.beginPath();
       g.moveTo(-s * 0.7, -s); g.lineTo(s * 0.7, -s); g.lineTo(s * 0.5, s * 0.05);
       g.quadraticCurveTo(0, s * 0.55, -s * 0.5, s * 0.05); g.closePath(); g.fill();
@@ -492,8 +682,7 @@ function drawIcon(g: G, id: string, x: number, y: number, s: number, color: stri
       break;
     }
     case 'donate': {
-      // сердце
-      g.fillStyle = '#ff7ab8';
+      g.fillStyle = color;
       g.beginPath();
       g.moveTo(0, s * 0.95);
       g.bezierCurveTo(-s * 1.5, -s * 0.1, -s * 0.8, -s * 1.2, 0, -s * 0.45);
@@ -510,7 +699,7 @@ function drawIcon(g: G, id: string, x: number, y: number, s: number, color: stri
         g.beginPath(); g.arc(s * 0.15, 0, s * 0.55, -0.9, 0.9); g.stroke();
         g.beginPath(); g.arc(s * 0.15, 0, s * 0.98, -0.9, 0.9); g.stroke();
       } else {
-        g.strokeStyle = '#ff6b6b';
+        g.strokeStyle = APRICOT;
         g.beginPath(); g.moveTo(s * 0.45, -s * 0.4); g.lineTo(s * 1.15, s * 0.4);
         g.moveTo(s * 1.15, -s * 0.4); g.lineTo(s * 0.45, s * 0.4); g.stroke();
       }

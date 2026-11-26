@@ -1,22 +1,32 @@
 import type { Renderer } from './Renderer';
 import { TAU } from './math';
+import { GAMES } from './ArcadeCatalog';
 
 /** Жест пером — пиктограмма вместо фразы «наклони перо, чтобы…». */
-export type Gesture = 'tiltX' | 'tiltY' | 'tilt' | 'moveX' | 'moveY' | 'move' | 'press' | 'hold' | 'draw';
+export type Gesture = 'tiltX' | 'tiltY' | 'tilt' | 'moveX' | 'moveY' | 'move' | 'press' | 'hold' | 'draw' | 'hover' | 'hoverHold' | 'ink' | 'inkFlick';
 
 export interface HelpRow { g: Gesture; label: string; }
 export interface GameHelp { title: string; color: string; rows: HelpRow[]; }
 
 /** Вся справка по управлению — в одном месте: её показывают и отсчёт, и «?» в меню. */
-export const HELP: Record<string, GameHelp> = {
-  sky:    { title: 'SKY DRIFTER',  color: '#5ad2ff', rows: [{ g: 'moveY', label: 'нос вверх · вниз' }, { g: 'moveX', label: 'скорость' }, { g: 'hold', label: 'форсаж' }] },
-  race:   { title: 'TILT RACER',   color: '#7dffb0', rows: [{ g: 'hold', label: 'газ' }, { g: 'moveX', label: 'руль' }, { g: 'moveY', label: 'тормоз · назад' }] },
-  hunt:   { title: 'BIRD HUNT',    color: '#ffd166', rows: [{ g: 'move', label: 'прицел' }, { g: 'press', label: 'выстрел' }, { g: 'hold', label: 'перезарядка' }] },
-  runes:  { title: 'INK RUNES',    color: '#b388ff', rows: [{ g: 'move', label: 'курсор' }, { g: 'draw', label: 'руна' }, { g: 'press', label: 'две руны — комбо' }] },
-  maze:   { title: 'MARBLE MAZE',  color: '#ff9f6b', rows: [{ g: 'move', label: 'наклон доски' }, { g: 'hold', label: 'тормоз · ровно' }] },
-  blocks: { title: 'NEON BLOCKS',  color: '#ff7ab8', rows: [{ g: 'moveX', label: 'ракетка' }, { g: 'press', label: 'запуск' }, { g: 'hold', label: 'ускорение' }] },
-  lander: { title: 'MOON COURIER', color: '#c9d6ff', rows: [{ g: 'moveX', label: 'крен — держится' }, { g: 'hold', label: 'тяга' }] },
+const HELP_ROWS: Record<string, HelpRow[]> = {
+  sky:     [{ g: 'moveY', label: 'нос вверх · вниз' }, { g: 'moveX', label: 'скорость' }, { g: 'hold', label: 'форсаж' }],
+  race:    [{ g: 'hold', label: 'газ' }, { g: 'moveX', label: 'руль' }, { g: 'moveY', label: 'тормоз · назад' }],
+  hunt:    [{ g: 'move', label: 'прицел' }, { g: 'press', label: 'выстрел' }, { g: 'hold', label: 'перезарядка' }],
+  runes:   [{ g: 'move', label: 'курсор' }, { g: 'draw', label: 'руна' }, { g: 'press', label: 'две руны — комбо' }],
+  maze:    [{ g: 'move', label: 'наклон доски' }, { g: 'hold', label: 'тормоз · ровно' }],
+  blocks:  [{ g: 'moveX', label: 'ракетка' }, { g: 'press', label: 'запуск' }, { g: 'hold', label: 'ускорение' }],
+  lander:  [{ g: 'moveX', label: 'крен — держится' }, { g: 'hold', label: 'тяга' }],
+  shoal:   [{ g: 'hover', label: 'приманка над стеклом' }, { g: 'hoverHold', label: 'удержи — созвать рой' }],
+  echo:    [{ g: 'hover', label: 'взмах над стеклом' }, { g: 'hoverHold', label: 'замри над находкой' }],
+  inlay:   [{ g: 'ink', label: 'веди по трещине' }, { g: 'inkFlick', label: 'соединяй по порядку' }],
+  regatta: [{ g: 'ink', label: 'рисуй порывы ветра' }, { g: 'inkFlick', label: 'веди лодку к буйкам' }],
 };
+
+/** Вся справка по управлению — в одном месте: её показывают и отсчёт, и «?» в меню. */
+export const HELP: Record<string, GameHelp> = Object.fromEntries(
+  GAMES.map((g) => [g.id, { title: g.title, color: g.color, rows: HELP_ROWS[g.id] ?? [] }]),
+);
 
 /**
  * Перо: остриё в начале координат, корпус уходит вверх. Объёмное —
@@ -185,6 +195,79 @@ export function drawGesture(r: Renderer, kind: Gesture, x: number, y: number, s:
       }
       const tip = at(p);
       pen(r, tip[0], tip[1], P * 0.66, 0.4, color, 1);
+      break;
+    }
+    case 'hover': {
+      const glassY = y + s * 0.28;
+      const tipX = x + Math.sin(t * 2.3) * s * 0.18;
+      const tipY = glassY - s * 0.16;
+      g.strokeStyle = 'rgba(235,242,234,0.45)';
+      g.lineWidth = Math.max(1.5, s * 0.035);
+      g.beginPath(); g.moveTo(x - s * 0.36, glassY); g.lineTo(x + s * 0.36, glassY); g.stroke();
+      const ph = (t * 1.1) % 1;
+      for (let i = 0; i < 2; i++) {
+        const q = (ph + i * 0.5) % 1;
+        g.strokeStyle = color;
+        g.lineWidth = Math.max(1.2, s * 0.03);
+        g.globalAlpha *= (1 - q) * 0.85;
+        g.beginPath();
+        g.ellipse(tipX, glassY, s * (0.06 + q * 0.22), s * (0.02 + q * 0.06), 0, 0, TAU);
+        g.stroke();
+        g.globalAlpha /= (1 - q) * 0.85 || 1;
+      }
+      r.glow(tipX, glassY, s * 0.16, color, 0.55);
+      pen(r, tipX, tipY, P * 0.68, 0.28, color, 0.4);
+      break;
+    }
+    case 'hoverHold': {
+      const glassY = y + s * 0.28;
+      const tipY = glassY - s * 0.17 + Math.sin(t * 3.2) * s * 0.015;
+      const p = Math.min(1, ((t * 0.55) % 1) * 1.25);
+      g.strokeStyle = 'rgba(235,242,234,0.45)';
+      g.lineWidth = Math.max(1.5, s * 0.035);
+      g.beginPath(); g.moveTo(x - s * 0.36, glassY); g.lineTo(x + s * 0.36, glassY); g.stroke();
+      g.strokeStyle = color;
+      g.lineWidth = Math.max(1.8, s * 0.04);
+      g.beginPath();
+      g.ellipse(x, glassY, s * 0.2, s * 0.06, 0, -Math.PI / 2, -Math.PI / 2 + TAU * p);
+      g.stroke();
+      r.glow(x, glassY, s * 0.18, color, 0.7);
+      pen(r, x, tipY, P * 0.68, 0.24, color, 0.8);
+      break;
+    }
+    case 'ink': {
+      const glassY = y + s * 0.26;
+      const p = Math.min(1, ((t * 0.55) % 1) * 1.25);
+      const x0 = x - s * 0.28, x1 = x + s * 0.26;
+      const tipX = x0 + (x1 - x0) * p;
+      g.strokeStyle = 'rgba(235,242,234,0.35)';
+      g.lineWidth = Math.max(1.5, s * 0.03);
+      g.beginPath(); g.moveTo(x - s * 0.36, glassY); g.lineTo(x + s * 0.36, glassY); g.stroke();
+      g.strokeStyle = color;
+      g.lineWidth = Math.max(2.5, s * 0.065);
+      g.beginPath(); g.moveTo(x0, glassY); g.lineTo(tipX, glassY); g.stroke();
+      r.glow(tipX, glassY, s * 0.14, color, 0.85);
+      pen(r, tipX, glassY, P * 0.7, 0.32, color, 0.9);
+      break;
+    }
+    case 'inkFlick': {
+      const glassY = y + s * 0.26;
+      const raw = (t * 0.8) % 1;
+      const p = Math.min(1, raw * 1.35);
+      const x0 = x - s * 0.28, x1 = x + s * 0.24;
+      const tipX = x0 + (x1 - x0) * p;
+      const lift = raw > 0.74 ? (raw - 0.74) * s * 0.55 : 0;
+      g.strokeStyle = 'rgba(235,242,234,0.35)';
+      g.lineWidth = Math.max(1.5, s * 0.03);
+      g.beginPath(); g.moveTo(x - s * 0.36, glassY); g.lineTo(x + s * 0.36, glassY); g.stroke();
+      g.strokeStyle = color;
+      g.lineWidth = Math.max(2.2, s * 0.055);
+      g.beginPath();
+      g.moveTo(x0, glassY);
+      g.quadraticCurveTo((x0 + tipX) * 0.5, glassY - s * 0.06 * p, tipX, glassY - lift * 0.4);
+      g.stroke();
+      chevron(r, tipX + s * 0.05, glassY - lift * 0.4, 0, s * 0.1, color, 0.9);
+      pen(r, tipX, glassY - lift, P * 0.68, 0.36, color, 0.8);
       break;
     }
   }

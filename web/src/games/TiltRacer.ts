@@ -433,9 +433,6 @@ export class TiltRacer implements Scene {
           const off = -(t.width + TiltRacer.FENCE + 48);
           this.decor.push({ x: t.x + t.nx * off, y: t.y + t.ny * off, a: tangA, kind: 9, s: 1.1 });
         }
-        if (i === 0) {
-          this.decor.push({ x: t.x, y: t.y, a: tangA, kind: 11, s: 1.0 });
-        }
         continue;
       }
 
@@ -538,6 +535,16 @@ export class TiltRacer implements Scene {
         continue;
       }
     }
+    // Убираем случайные деревья/дома, попавшие на полотно или обочину соседней петли
+    this.decor = this.decor.filter(d => {
+      if (d.kind === 6 || d.kind === 7 || d.kind === 10) return true;
+      for (let i = 0; i < n; i += 4) {
+        const t = this.track[i];
+        const minR = t.width + TiltRacer.FENCE - 4;
+        if ((d.x - t.x) ** 2 + (d.y - t.y) ** 2 < minR * minR) return false;
+      }
+      return true;
+    });
 
     for (let i = 0; i < n; i += 9) {
       if (nearFeat(i, 26)) continue;
@@ -1102,7 +1109,7 @@ export class TiltRacer implements Scene {
     const { r } = ctx;
     const g = r.ctx;
     const w = ctx.w, h = ctx.h;
-    r.clear('#143a1e');
+    r.clear('#0e231e');
 
     r.camZoom = this.finished ? damp(r.camZoom, 0.5, 0.5, 1 / 60) : 0.8;
     r.camRot = this.prevCamRot + angleDiff(this.prevCamRot, this.camRot) * alpha;
@@ -1111,15 +1118,23 @@ export class TiltRacer implements Scene {
 
     r.camera();
 
-    // трава: фактура в мировых координатах, едет и вращается вместе с миром
+    // Печатная картографическая основа: сетка координат + фактура поля
     const R = Math.hypot(w, h) / r.camZoom;
-    // Трава: редкие тёмные и светлые пятна в мировой сетке — по ним
-    // чувствуется движение. Без текстур и паттернов: один путь, одна заливка.
     {
+      const GRID = 220;
+      const gx0 = Math.floor((r.camX - R) / GRID) * GRID, gx1 = Math.ceil((r.camX + R) / GRID) * GRID;
+      const gy0 = Math.floor((r.camY - R) / GRID) * GRID, gy1 = Math.ceil((r.camY + R) / GRID) * GRID;
+      g.strokeStyle = 'rgba(160, 242, 219, 0.045)';
+      g.lineWidth = 1;
+      g.beginPath();
+      for (let gx = gx0; gx <= gx1; gx += GRID) { g.moveTo(gx, gy0); g.lineTo(gx, gy1); }
+      for (let gy = gy0; gy <= gy1; gy += GRID) { g.moveTo(gx0, gy); g.lineTo(gx1, gy); }
+      g.stroke();
+
       const CELL = 110;
       const x0 = Math.floor((r.camX - R) / CELL), x1 = Math.ceil((r.camX + R) / CELL);
       const y0 = Math.floor((r.camY - R) / CELL), y1 = Math.ceil((r.camY + R) / CELL);
-      for (const [mod, color] of [[0, '#0d2613'], [1, '#1b4425']] as const) {
+      for (const [mod, color] of [[0, '#0a1a16'], [1, '#142f28']] as const) {
         g.fillStyle = color;
         g.beginPath();
         for (let cx = x0; cx <= x1; cx++) {
@@ -1483,15 +1498,22 @@ export class TiltRacer implements Scene {
     g.lineJoin = 'round';
     for (let q = 0; q < runs.length; q += 2) {
       const a = runs[q], b = runs[q + 1];
-      // обочина и полотно — два полигона «левый край туда, правый обратно»
-      // отбойник за обочиной
-      g.strokeStyle = '#e9edf5'; g.lineWidth = 4;
+      // Отбойник Armco за зоной вылета
+      g.strokeStyle = '#0b151c'; g.lineWidth = 7;
       for (const side of [1, -1]) {
         g.beginPath();
         for (let i = a; i <= b; i++) edge(i, side, TiltRacer.FENCE + 14);
         g.stroke();
       }
-      for (const [extra, color] of [[13, '#3d4a36'], [0, '#2a2d36']] as const) {
+      g.strokeStyle = '#d4dde6'; g.lineWidth = 3.2;
+      for (const side of [1, -1]) {
+        g.beginPath();
+        for (let i = a; i <= b; i++) edge(i, side, TiltRacer.FENCE + 14);
+        g.stroke();
+      }
+
+      // Зона вылета (гравийно-асфальтовая обочина) и полотно трассы
+      for (const [extra, color] of [[22, '#2a333b'], [0, '#1c222b']] as const) {
         g.fillStyle = color;
         g.beginPath();
         for (let i = a; i <= b; i++) edge(i, 1, extra);
@@ -1499,15 +1521,28 @@ export class TiltRacer implements Scene {
         g.closePath();
         g.fill();
       }
-      // поребрик: белая кромка, поверх — красные отрезки через три сегмента
-      g.strokeStyle = '#e9edf5';
-      g.lineWidth = 7;
+
+      // Накатанная траектория (racing groove) по центру полотна
+      g.strokeStyle = 'rgba(18, 22, 29, 0.65)';
+      g.lineWidth = this.preset.width * 0.85;
+      g.lineCap = 'round';
+      g.beginPath();
+      for (let i = a; i <= b; i++) {
+        const t0 = this.track[((i % n) + n) % n];
+        i === a ? g.moveTo(t0.x, t0.y) : g.lineTo(t0.x, t0.y);
+      }
+      g.stroke();
+      g.lineCap = 'butt';
+
+      // Поребрик (красно-белые блоки) + чёткая белая линия границы трассы
+      g.strokeStyle = '#EBF2EA';
+      g.lineWidth = 11;
       for (const side of [1, -1]) {
         g.beginPath();
         for (let i = a; i <= b; i++) edge(i, side, 0);
         g.stroke();
       }
-      g.strokeStyle = '#e0453a';
+      g.strokeStyle = '#e84d3d';
       g.beginPath();
       for (let i = a; i < b; i++) {
         if (Math.floor((((i % n) + n) % n) / 3) % 2) continue;
@@ -1518,8 +1553,16 @@ export class TiltRacer implements Scene {
         }
       }
       g.stroke();
-      // осевая разметка
-      g.strokeStyle = 'rgba(255,255,255,0.2)';
+      g.strokeStyle = 'rgba(235, 242, 234, 0.55)';
+      g.lineWidth = 2;
+      for (const side of [1, -1]) {
+        g.beginPath();
+        for (let i = a; i <= b; i++) edge(i, side, -6);
+        g.stroke();
+      }
+
+      // Осевая разметка и направленные шевроны движения
+      g.strokeStyle = 'rgba(235, 242, 234, 0.34)';
       g.lineWidth = 3;
       g.beginPath();
       for (let i = a; i < b; i++) {
@@ -1528,12 +1571,38 @@ export class TiltRacer implements Scene {
         g.moveTo(t0.x, t0.y); g.lineTo(t1.x, t1.y);
       }
       g.stroke();
+
+      g.strokeStyle = 'rgba(160, 242, 219, 0.25)';
+      g.lineWidth = 2.5;
+      g.beginPath();
+      for (let i = a; i < b; i++) {
+        if ((((i % n) + n) % n) % 12 !== 0) continue;
+        const t0 = this.track[((i % n) + n) % n];
+        const tx = t0.ny, ty = -t0.nx;
+        g.moveTo(t0.x - tx * 10 + t0.nx * 14, t0.y - ty * 10 + t0.ny * 14);
+        g.lineTo(t0.x + tx * 8, t0.y + ty * 8);
+        g.lineTo(t0.x - tx * 10 - t0.nx * 14, t0.y - ty * 10 - t0.ny * 14);
+      }
+      g.stroke();
     }
 
     this.drawFeats(ctx, R);
 
-    // линия старта — шахматка поперёк полотна
+    // Стартовая решётка и финишная шахматка
     {
+      g.strokeStyle = 'rgba(235, 242, 234, 0.38)';
+      g.lineWidth = 2.5;
+      for (const [gi, side] of [[n - 5, -0.35], [n - 8, 0.35], [n - 11, -0.35], [n - 14, 0.35]] as const) {
+        const tg = this.track[gi % n];
+        const tx = tg.ny, ty = -tg.nx;
+        const gx = tg.x + tg.nx * tg.width * side, gy = tg.y + tg.ny * tg.width * side;
+        g.beginPath();
+        g.moveTo(gx - tx * 10 + tg.nx * 12, gy - ty * 10 + tg.ny * 12);
+        g.lineTo(gx + tx * 10 + tg.nx * 12, gy + ty * 10 + tg.ny * 12);
+        g.lineTo(gx + tx * 10 - tg.nx * 12, gy + ty * 10 - tg.ny * 12);
+        g.lineTo(gx - tx * 10 - tg.nx * 12, gy - ty * 10 - tg.ny * 12);
+        g.stroke();
+      }
       const t0 = this.track[0];
       const tx = -t0.ny, ty = t0.nx;
       const cells = 10;
@@ -1542,7 +1611,7 @@ export class TiltRacer implements Scene {
           const u0 = -t0.width + (c / cells) * t0.width * 2;
           const u1 = u0 + (t0.width * 2) / cells;
           const v0 = (row - 1) * 9, v1 = v0 + 9;
-          g.fillStyle = (row + c) % 2 === 0 ? '#f2f4f8' : '#16181e';
+          g.fillStyle = (row + c) % 2 === 0 ? '#EBF2EA' : '#101820';
           g.beginPath();
           g.moveTo(t0.x + t0.nx * u0 + tx * v0, t0.y + t0.ny * u0 + ty * v0);
           g.lineTo(t0.x + t0.nx * u1 + tx * v0, t0.y + t0.ny * u1 + ty * v0);
@@ -1603,9 +1672,9 @@ export class TiltRacer implements Scene {
     for (const cone of this.cones) {
       if (cone.hit) continue;
       if (Math.abs(cone.x - r.camX) > R || Math.abs(cone.y - r.camY) > R) continue;
-      r.circle(cone.x + 2, cone.y + 3, 10, 'rgba(0,0,0,0.3)');
+      r.circle(cone.x + 2, cone.y + 3, 10, 'rgba(0,0,0,0.34)');
       r.circle(cone.x, cone.y, 10, '#ff7a2a');
-      r.circle(cone.x, cone.y, 6.5, '#fff2e0');
+      r.circle(cone.x, cone.y, 6.5, '#EBF2EA');
       r.circle(cone.x, cone.y, 3.5, '#ff7a2a');
     }
 
@@ -1700,18 +1769,45 @@ export class TiltRacer implements Scene {
     }
     // кузов
     const body = skinColor(ctx.save, 'car', '#f04e4e');
+    // Заднее антикрыло и передний сплиттер
+    r.roundRect(-21, -10.5, 4, 21, 1.5, '#18202c');
+    r.roundRect(16, -9.5, 4, 19, 2, '#18202c');
     r.roundRect(-19, -10.5, 38, 21, 6, body);
-    g.fillStyle = 'rgba(255,255,255,0.85)';
+    g.fillStyle = 'rgba(235,242,234,0.88)';
     g.fillRect(-19, -1.5, 38, 3);
-    // стекло
+    // Стекло с бликом
     r.roundRect(-5, -8, 13, 16, 3.5, '#101a30');
+    g.fillStyle = 'rgba(160,242,219,0.22)';
+    g.fillRect(3, -6.5, 3, 13);
     r.roundRect(-11, -7, 5, 14, 2, '#172544');
-    // фары и стопы
+    // Фары и стопы
     g.fillStyle = '#fff3c0';
     g.fillRect(16.5, -9, 2.5, 5); g.fillRect(16.5, 4, 2.5, 5);
     g.fillStyle = this.braking ? '#ff3030' : '#8a1c1c';
     g.fillRect(-19, -9, 2.5, 5); g.fillRect(-19, 4, 2.5, 5);
     g.restore();
+
+    // Стартовая арка над трассой (тонкая ферма поверх трассы, не перекрывает машину)
+    {
+      const t0 = this.track[0];
+      if (Math.abs(t0.x - r.camX) < R + 220 && Math.abs(t0.y - r.camY) < R + 220) {
+        const pw = t0.width + 10;
+        g.save();
+        g.translate(t0.x, t0.y);
+        g.rotate(Math.atan2(-t0.nx, t0.ny));
+        g.fillStyle = 'rgba(10, 16, 24, 0.35)';
+        g.fillRect(-3, -pw, 8, pw * 2);
+        r.roundRect(-5, -pw - 8, 10, 14, 2, '#2d3748');
+        r.roundRect(-5, pw - 6, 10, 14, 2, '#2d3748');
+        g.fillStyle = '#1e2633';
+        g.fillRect(-3, -pw, 6, pw * 2);
+        for (let light = -2; light <= 2; light++) {
+          r.circle(0, light * 16, 2.8, '#A0F2DB');
+          r.glow(0, light * 16, 9, '#A0F2DB', 0.45);
+        }
+        g.restore();
+      }
+    }
 
     // пламя нитро и силовой купол
     if (this.shieldT > 0) {

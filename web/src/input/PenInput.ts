@@ -1,3 +1,15 @@
+import {
+  ArcadeMode,
+  NativeSurfacePayload,
+  StrokeKind,
+  StrokeListener,
+  SurfaceInput,
+  SurfacePhase,
+  SurfaceState,
+} from './SurfaceInput';
+
+export type { ArcadeMode, StrokeKind, StrokeListener, SurfacePhase, SurfaceState };
+
 import { OneEuroFilter } from './OneEuroFilter';
 import { clamp } from '../core/math';
 
@@ -25,7 +37,7 @@ export interface PenState {
 }
 
 /** Сырой указатель экрана (палец/мышь/перо по стеклу), координаты [0;1]. */
-type PointerListener = (kind: 'down' | 'move' | 'up', x: number, y: number) => void;
+type PointerListener = (kind: 'down' | 'move' | 'up' | 'cancel', x: number, y: number) => void;
 
 type EventKind = 'button_tap' | 'button_long' | 'button_down';
 type Listener = (kind: EventKind, heldMs: number) => void;
@@ -39,6 +51,15 @@ type Listener = (kind: EventKind, heldMs: number) => void;
 type TapListener = (x: number, y: number) => boolean | void;
 /** Системная кнопка «назад». Верните true, если обработали. */
 type BackListener = () => boolean;
+
+interface NativePollPayload extends NativeSurfacePayload {
+  tiltX?: number;
+  tiltY?: number;
+  button?: boolean;
+  dx?: number;
+  dy?: number;
+  connected?: boolean;
+}
 
 declare global {
   interface Window {
@@ -103,6 +124,8 @@ export class PenInput {
     hoverDistance: 1, pressure: 0,
     source: 'mouse', nativeReady: false, penLost: false,
   };
+  private surfaceInput = new SurfaceInput();
+  readonly surface: SurfaceState = this.surfaceInput.state;
   private everConnected = false;
 
   private fx = new OneEuroFilter(1.1, 0.010);
@@ -192,6 +215,25 @@ export class PenInput {
   onBack(fn: BackListener) { this.backListeners.push(fn); }
   private emit(kind: EventKind, held: number) {
     for (const l of this.listeners) l(kind, held);
+  }
+
+  setSurfaceMode(mode: ArcadeMode): void {
+    this.surfaceInput.setMode(mode);
+    this.pendingDX = 0;
+    this.pendingDY = 0;
+    this.carryX = 0;
+    this.carryY = 0;
+    this.navDX = 0;
+    this.navDY = 0;
+    this.pointerButton = false;
+    this.pressLatch = false;
+    this.pointerDown = false;
+    this.uiPointerId = null;
+    this.skipHoverDelta = true;
+  }
+
+  onStroke(fn: StrokeListener): () => void {
+    return this.surfaceInput.onStroke(fn);
   }
 
   /**
@@ -362,6 +404,7 @@ export class PenInput {
   /** Сырые события указателя — для свайпов и ползунков в меню. */
   onPointer(fn: PointerListener) { this.pointerListeners.push(fn); }
   private pointerDown = false;
+  private uiPointerId: number | null = null;
 
   /** Один объект на все вызовы: consumeDelta зовётся каждый шаг симуляции. */
   private deltaOut = { dx: 0, dy: 0 };
@@ -375,30 +418,39 @@ export class PenInput {
     let nativeOk = false;
     if (native) {
       try {
-        const j = JSON.parse(native.pollState());
+        const j = JSON.parse(native.pollState()) as NativePollPayload;
         // Вертикаль наклона у моста обратная экранной (как и у дельт):
         // без разворота шарик и самолёт на устройстве шли «вверх ногами».
-        rx = j.tiltX; ry = -j.tiltY; btn = !!j.button;
-        if ((j.dx ?? 0) !== 0 || (j.dy ?? 0) !== 0 || btn !== this.prevButton || j.hover) this.lastPenSignalAt = performance.now();
-        this.navDX += j.dx ?? 0;
-        this.navDY -= j.dy ?? 0;
+        rx = typeof j.tiltX === 'number' && Number.isFinite(j.tiltX) ? j.tiltX : 0;
+        ry = typeof j.tiltY === 'number' && Number.isFinite(j.tiltY) ? -j.tiltY : 0;
+        btn = !!j.button;
+        const dx = typeof j.dx === 'number' && Number.isFinite(j.dx) ? j.dx : 0;
+        const dy = typeof j.dy === 'number' && Number.isFinite(j.dy) ? j.dy : 0;
+        if (dx !== 0 || dy !== 0 || btn !== this.prevButton || j.hover) this.lastPenSignalAt = performance.now();
         if (typeof j.connected === 'boolean') {
           if (j.connected) this.everConnected = true;
           s.penLost = this.everConnected && !j.connected;
         }
-        this.pendingDX += j.dx ?? 0;
-        // Мост считает вертикаль «вверх = плюс», экран — наоборот.
-        this.pendingDY -= j.dy ?? 0;
+        if (this.surfaceInput.currentMode === 'air') {
+          this.navDX += dx;
+          this.navDY -= dy;
+          this.pendingDX += dx;
+          // Мост считает вертикаль «вверх = плюс», экран — наоборот.
+          this.pendingDY -= dy;
+        }
         s.hover = !!j.hover;
-        s.hoverX = j.hx; s.hoverY = j.hy;
-        s.hoverDistance = j.hdist; s.pressure = j.pressure;
+        if (typeof j.hx === 'number' && Number.isFinite(j.hx)) s.hoverX = clamp(j.hx, 0, 1);
+        if (typeof j.hy === 'number' && Number.isFinite(j.hy)) s.hoverY = clamp(j.hy, 0, 1);
+        if (typeof j.hdist === 'number' && Number.isFinite(j.hdist)) s.hoverDistance = clamp(j.hdist, 0, 1);
+        if (typeof j.pressure === 'number' && Number.isFinite(j.pressure)) s.pressure = clamp(j.pressure, 0, 1);
+        this.surfaceInput.updateFromNative(j);
         s.source = 'native';
         s.nativeReady = true;
         nativeOk = true;
       } catch { /* мост отвалился — падаем на фолбэк ниже */ }
     }
-
     if (!nativeOk) {
+      this.surfaceInput.updateFromNative(null);
       if (this.pointerTiltFresh) {
         rx = this.pointerTiltX; ry = this.pointerTiltY;
         s.source = 'pointer';
@@ -413,21 +465,32 @@ export class PenInput {
       }
       // Защёлка: нажатие и отпускание внутри одного кадра (быстрый клик)
       // иначе не попало бы ни в один опрос и потерялось.
-      btn = this.pointerButton || this.keySpace || this.pressLatch;
+      const isAir = this.surfaceInput.currentMode === 'air';
+      btn = isAir ? (this.pointerButton || this.keySpace || this.pressLatch) : false;
       this.pressLatch = false;
-      // Для мыши и стилуса на экране перемещение курсора и есть дельта.
-      // Палец ставят в новое место — этот скачок перемещением не считается,
-      // иначе прицел телепортируется; дальше палец работает как тачпад.
-      if (this.skipHoverDelta) this.skipHoverDelta = false;
-      else {
-        this.pendingDX += s.hoverX - this.prevHoverX;
-        this.pendingDY += s.hoverY - this.prevHoverY;
+      if (isAir) {
+        // Для мыши и стилуса на экране перемещение курсора и есть дельта.
+        // Палец ставят в новое место — этот скачок перемещением не считается,
+        // иначе прицел телепортируется; дальше палец работает как тачпад.
+        if (this.skipHoverDelta) this.skipHoverDelta = false;
+        else {
+          this.pendingDX += s.hoverX - this.prevHoverX;
+          this.pendingDY += s.hoverY - this.prevHoverY;
+        }
+        // Стрелки/WASD — запасной указатель для десктопа.
+        this.pendingDX += this.keyX * 0.7 * dt;
+        this.pendingDY += this.keyY * 0.7 * dt;
+        this.navDX += this.keyX * 0.35 * dt;
+        this.navDY += this.keyY * 0.35 * dt;
       }
-      // Стрелки/WASD — запасной указатель для десктопа.
-      this.pendingDX += this.keyX * 0.7 * dt;
-      this.pendingDY += this.keyY * 0.7 * dt;
-      this.navDX += this.keyX * 0.35 * dt;
-      this.navDY += this.keyY * 0.35 * dt;
+    }
+    if (this.surfaceInput.currentMode !== 'air') {
+      this.pendingDX = 0;
+      this.pendingDY = 0;
+      this.carryX = 0;
+      this.carryY = 0;
+      this.navDX = 0;
+      this.navDY = 0;
     }
     this.prevHoverX = s.hoverX;
     this.prevHoverY = s.hoverY;
@@ -485,16 +548,24 @@ export class PenInput {
   private pressLatch = false;
   private keyX = 0; private keyY = 0;
   private keys = new Set<string>();
+  private gyroBound = false;
 
   private bindFallbacks() {
     const c = this.canvas;
 
-    const track = (e: PointerEvent) => {
+    const normalizeEvent = (e: PointerEvent) => {
       const r = c.getBoundingClientRect();
-      this.state.hover = true;
-      this.state.hoverX = clamp((e.clientX - r.left) / r.width, 0, 1);
-      this.state.hoverY = clamp((e.clientY - r.top) / r.height, 0, 1);
-      this.state.pressure = e.pressure;
+      const x = r.width > 0 ? clamp((e.clientX - r.left) / r.width, 0, 1) : this.state.hoverX;
+      const y = r.height > 0 ? clamp((e.clientY - r.top) / r.height, 0, 1) : this.state.hoverY;
+      const pressure = Number.isFinite(e.pressure) ? clamp(e.pressure, 0, 1) : 0;
+      return { x, y, pressure };
+    };
+
+    const track = (e: PointerEvent, x: number, y: number, pressure: number) => {
+      this.state.hover = e.pointerType !== 'touch';
+      this.state.hoverX = x;
+      this.state.hoverY = y;
+      this.state.pressure = pressure;
 
       if (e.pointerType === 'pen' && (e.tiltX !== 0 || e.tiltY !== 0)) {
         // Спецификация: tiltX/tiltY в градусах, [-90;90].
@@ -502,45 +573,111 @@ export class PenInput {
         this.pointerTiltY = clamp(e.tiltY / 35, -1, 1);
         this.pointerTiltFresh = true;
       } else {
-        this.mouseX = this.state.hoverX * 2 - 1;
-        this.mouseY = this.state.hoverY * 2 - 1;
+        this.mouseX = x * 2 - 1;
+        this.mouseY = y * 2 - 1;
+      }
+    };
+
+    const admitTipDown = (e: PointerEvent, x: number, y: number): boolean => {
+      const allowUi = e.isPrimary !== false && !this.surfaceInput.hasActivePointer;
+      if (allowUi && this.uiPointerId === null) {
+        this.uiPointerId = e.pointerId;
+        this.pointerDown = true;
+        for (const l of this.pointerListeners) l('down', x, y);
+      }
+      let consumed = false;
+      if (allowUi) {
+        // Первый, кто принял тап, забирает его целиком. Иначе «В МЕНЮ» в игре
+        // переключало сцену, и тем же тапом меню уже запускало карточку.
+        for (const l of this.tapListeners) {
+          if (l(x, y) === true) { consumed = true; break; }
+        }
+      }
+      return consumed;
+    };
+
+    const captureIfActive = (e: PointerEvent) => {
+      if (
+        this.surfaceInput.isActivePointer(e.pointerId) ||
+        (this.surfaceInput.currentMode === 'air' && this.uiPointerId === e.pointerId)
+      ) {
+        try { c.setPointerCapture(e.pointerId); } catch { /* не критично */ }
       }
     };
 
     c.addEventListener('pointermove', (e) => {
-      track(e);
-      if (this.pointerDown) for (const l of this.pointerListeners) l('move', this.state.hoverX, this.state.hoverY);
+      const { x, y, pressure } = normalizeEvent(e);
+      track(e, x, y, pressure);
+      const isPenOrMouse = e.pointerType === 'pen' || e.pointerType === 'mouse';
+      const tipEngaging =
+        this.surfaceInput.currentMode !== 'air' &&
+        !this.surfaceInput.hasActivePointer &&
+        !this.surfaceInput.isDisarmed(e.pointerId) &&
+        isPenOrMouse &&
+        e.isPrimary !== false &&
+        (e.buttons & 1) !== 0;
+      const consumed = tipEngaging ? admitTipDown(e, x, y) : false;
+      this.surfaceInput.handlePointerMove(e, x, y, pressure, consumed);
+      if (tipEngaging) captureIfActive(e);
+      if (!tipEngaging && this.pointerDown && (this.uiPointerId === null || e.pointerId === this.uiPointerId)) {
+        for (const l of this.pointerListeners) l('move', x, y);
+      }
     }, { passive: true });
 
     c.addEventListener('pointerdown', (e) => {
+      const { x, y, pressure } = normalizeEvent(e);
       this.lastTouchAt = performance.now();
       if (e.pointerType === 'touch') this.skipHoverDelta = true;
-      track(e);
-      const nx = this.state.hoverX, ny = this.state.hoverY;
-      this.pointerDown = true;
-      for (const l of this.pointerListeners) l('down', nx, ny);
-      let consumed = false;
-      // Первый, кто принял тап, забирает его целиком. Иначе «В МЕНЮ» в игре
-      // переключало сцену, и тем же тапом меню уже запускало карточку.
-      for (const l of this.tapListeners) {
-        if (l(nx, ny) === true) { consumed = true; break; }
-      }
+      track(e, x, y, pressure);
+      const isPenOrMouse = e.pointerType === 'pen' || e.pointerType === 'mouse';
+      const tipPressed = !isPenOrMouse || e.button === 0 || (e.buttons & 1) !== 0;
+      const consumed = tipPressed ? admitTipDown(e, x, y) : false;
+      this.surfaceInput.handlePointerDown(e, x, y, pressure, consumed);
       // Тап по элементу интерфейса кнопкой стилуса не считается.
-      if (!consumed) { this.pointerButton = true; this.pressLatch = true; }
-      try { c.setPointerCapture(e.pointerId); } catch { /* не критично */ }
+      // В прямых режимах (hover/ink) экранное касание не синтезирует кнопку пера.
+      if (tipPressed && e.isPrimary !== false && !this.surfaceInput.hasActivePointer && !consumed && this.surfaceInput.currentMode === 'air') {
+        this.pointerButton = true;
+        this.pressLatch = true;
+      }
+      captureIfActive(e);
     });
-    const up = () => {
+
+    const endUiPointer = (e: PointerEvent, kind: 'up' | 'cancel', x: number, y: number) => {
+      if (this.uiPointerId !== null && e.pointerId !== this.uiPointerId) return;
       this.pointerButton = false;
+      if (kind === 'cancel') {
+        this.pressLatch = false;
+        if (!this.keySpace) this.prevButton = false;
+      }
       if (this.pointerDown) {
         this.pointerDown = false;
-        for (const l of this.pointerListeners) l('up', this.state.hoverX, this.state.hoverY);
+        this.uiPointerId = null;
+        for (const l of this.pointerListeners) l(kind, x, y);
       }
     };
-    c.addEventListener('pointerup', up);
-    c.addEventListener('pointercancel', up);
-    c.addEventListener('pointerleave', () => { this.state.hover = false; });
-    c.addEventListener('contextmenu', (e) => e.preventDefault());
 
+    c.addEventListener('pointerup', (e) => {
+      const { x, y, pressure } = normalizeEvent(e);
+      if (e.pointerType !== 'touch') track(e, x, y, pressure);
+      this.surfaceInput.handlePointerUp(e, x, y, pressure);
+      endUiPointer(e, 'up', x, y);
+    });
+    c.addEventListener('pointercancel', (e) => {
+      const { x, y } = normalizeEvent(e);
+      this.surfaceInput.handlePointerCancel(e, x, y);
+      endUiPointer(e, 'cancel', x, y);
+    });
+    c.addEventListener('lostpointercapture', (e) => {
+      this.surfaceInput.handleLostPointerCapture(e);
+      if (this.uiPointerId === e.pointerId) {
+        endUiPointer(e, 'cancel', this.state.hoverX, this.state.hoverY);
+      }
+    });
+    c.addEventListener('pointerleave', (e) => {
+      this.state.hover = false;
+      this.surfaceInput.handlePointerLeave(e);
+    });
+    c.addEventListener('contextmenu', (e) => e.preventDefault());
     const BUTTON_KEYS = ['Space', 'Enter'];
     const AXIS: Record<string, [number, number]> = {
       ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
@@ -567,21 +704,41 @@ export class PenInput {
       }
     });
     addEventListener('keyup', (e) => { this.keys.delete(e.code); recalc(); });
-    addEventListener('blur', () => { this.keys.clear(); recalc(); this.pointerButton = false; });
+    const cancelAll = () => {
+      this.keys.clear();
+      recalc();
+      this.pointerButton = false;
+      this.pressLatch = false;
+      this.prevButton = false;
+      this.surfaceInput.cancelAll();
+      if (this.pointerDown) {
+        this.pointerDown = false;
+        this.uiPointerId = null;
+        for (const l of this.pointerListeners) l('cancel', this.state.hoverX, this.state.hoverY);
+      }
+    };
+    addEventListener('blur', cancelAll);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) cancelAll();
+    });
   }
 
   /** Вызывать по кнопке "Играть" — iOS требует жест пользователя. */
   async enableGyro(): Promise<boolean> {
+    if (typeof DeviceOrientationEvent === 'undefined') return false;
     const anyDO = DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> };
     if (typeof anyDO?.requestPermission === 'function') {
       try { if ((await anyDO.requestPermission()) !== 'granted') return false; } catch { return false; }
     }
-    addEventListener('deviceorientation', (e) => {
-      if (e.beta == null || e.gamma == null) return;
-      this.gyroBeta = e.beta;
-      this.gyroGamma = e.gamma;
-      this.gyroActive = true;
-    }, { passive: true });
+    if (!this.gyroBound) {
+      this.gyroBound = true;
+      addEventListener('deviceorientation', (e) => {
+        if (e.beta == null || e.gamma == null) return;
+        this.gyroBeta = e.beta;
+        this.gyroGamma = e.gamma;
+        this.gyroActive = true;
+      }, { passive: true });
+    }
     return true;
   }
 }
