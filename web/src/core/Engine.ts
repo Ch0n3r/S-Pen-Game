@@ -205,6 +205,7 @@ export function mergeCloud(save: SaveData, json: string) {
 export class Engine {
   private scenes = new Map<string, Scene>();
   private current?: Scene;
+  private airGame = false;
   private acc = 0;
   private last = 0;
   private running = false;
@@ -248,7 +249,9 @@ export class Engine {
     this.renderer.reset();
     this.current = next;
     this.ctx.scene = name;
-    const mode = modeOf(name);
+    const game = GAMES.find((g) => g.id === name);
+    const mode = game?.mode ?? 'air';
+    this.airGame = game?.mode === 'air';
     this.input.setSurfaceMode(mode);
     if (mode !== 'air') {
       this.lostShown = 0;
@@ -257,7 +260,7 @@ export class Engine {
     // У меню одна тема на оба экрана, у каждой игры — своя.
     const track = name === 'title' || name === 'hub'
       ? 'menu'
-      : (GAMES.find((g) => g.id === name)?.music ?? name);
+      : (game?.music ?? name);
     this.ctx.audio.music(track);
     this.acc = 0;
     next.enter(this.ctx, payload);
@@ -350,7 +353,7 @@ export class Engine {
   private errorText = '';
   private errorT = 0;
 
-  /** Поверх любой сцены: «перо отключилось» и текст пойманной ошибки. */
+  /** Экранные подсказки ввода, счётчик FPS и текст пойманной ошибки. */
   private overlay(dt: number) {
     const r = this.renderer;
     const lost = this.ctx.pen.penLost && modeOf(this.ctx.scene) === 'air';
@@ -369,6 +372,15 @@ export class Engine {
       r.roundRect(x, y, w, 50, 14, '#ff6b6b', true);
       r.text('S Pen отключился', x + w / 2, y + 17, 15, '#ffffff', 'center', 800);
       r.text('вставь перо в телефон — оно зарядится и подключится', x + w / 2, y + 36, 11, '#ffc9c9', 'center', 500);
+      r.restore();
+    }
+    if (this.airGame && this.input.penNearSurface) {
+      const message = 'Отведи S Pen от экрана';
+      const y = r.height - (this.errorT > 0 ? 64 : 36);
+      r.ui();
+      const w = r.textWidth(message, 12, 700) + 22;
+      r.roundRect((r.width - w) / 2, y, w, 20, 7, 'rgba(16,40,58,0.92)');
+      r.text(message, r.width / 2, y + 10, 12, '#ffd5a3', 'center', 700);
       r.restore();
     }
     if (this.ctx.save.showFps) {

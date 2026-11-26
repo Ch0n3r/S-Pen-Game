@@ -1027,6 +1027,10 @@ export class Hub implements Scene {
       r.text(sel.prompt || '', w / 2, py + ph * 0.50, 13.5, PAPER_WHITE, 'center', 600);
     }
 
+    if (sel.id === 'shoal') {
+      r.text('Коснись карточки, чтобы начать', w / 2, py + ph - 32, 12, '#9ec3d4', 'center', 600);
+      return;
+    }
     const row: ['moveX' | 'press' | 'moveY', string][] = this.items.length > 0
       ? [['moveX', 'листать'], ['press', 'играть'], ['moveY', 'держи вниз — магазин']]
       : [['moveX', 'листать'], ['press', 'играть']];

@@ -59,10 +59,7 @@ interface Seam {
 }
 
 interface PlateSpec {
-  motif: number;
-  cobaltDark: string;
-  cobaltMid: string;
-  cobaltLight: string;
+  ceramic: (typeof CERAMICS)[number];
   seams: Seam[];
 }
 
@@ -72,6 +69,7 @@ interface Layout {
   cx: number;
   cy: number;
   r: number;
+  hudRail: boolean;
 }
 
 const ROUND_TIME = 90;
@@ -83,6 +81,8 @@ const BOWL_SECONDS = 14;
 const TEAM_SECONDS = 20;
 const BOWL_CLEAR_T = 1.15;
 const COOL_AFTER_SECONDS = 32;
+const MIN_PLATE_RADIUS = 72;
+const MAX_PLATE_RADIUS = 480;
 const SUBSTEP_PX = 5;
 const TRACK_TOLERANCE_PX = 24;
 const REACQUIRE_RADIUS_PX = 30;
@@ -123,11 +123,15 @@ const PALETTE = {
   apricot: '#FFAE73',
   coral: '#FF7D7D',
   ivoryLight: '#F7F2E8',
-  ivoryMid: '#EAE2D3',
-  ivoryEdge: '#CFC4AE',
   crackCore: '#0E2231',
   crackChip: '#C7BCA6',
 };
+
+const CERAMICS = [
+  { kind: 'celadon', rim: ['#EAF6E6', '#C4E1CF', '#64A193', '#3C7069'], well: ['#F1F8EB', '#DDEFE0', '#A8CDBE'] },
+  { kind: 'indigo', rim: ['#F8FAFF', '#E5EDF8', '#AFBED3', '#7588A5'], well: ['#FFFDFC', '#EDF2F8', '#C7D5E5'] },
+  { kind: 'rust', rim: ['#F7E3C7', '#E7C6A2', '#BA835E', '#805538'], well: ['#FFF3DF', '#F2DFC3', '#D8B694'] },
+] as const;
 
 /**
  * КИНЦУГИ — тактильная реставрация фарфора золотом.
@@ -283,15 +287,15 @@ export class Inlay implements Scene {
   }
 
   private layout(w: number, h: number): Layout {
-    const topPad = this.shared ? 110 : h < 420 ? 60 : 72;
-    const botPad = h < 420 ? 36 : 46;
-    const sidePad = w < 420 ? 16 : 24;
-    const safeW = Math.max(120, w - sidePad * 2);
-    const safeH = Math.max(120, h - topPad - botPad);
-    const r = clamp(Math.min(safeW, safeH) * 0.46, 72, 210);
+    // On wide screens, keep the local HUD beside the plate instead of above it.
+    const hudRail = w - h >= 230 && h >= 220;
+    const topPad = this.shared ? (hudRail ? 52 : 112) : (hudRail ? 10 : 64);
+    const safeW = w - 24;
+    const safeH = h - topPad - 39;
+    const r = clamp(Math.floor(Math.min(safeW, safeH) / 2), MIN_PLATE_RADIUS, MAX_PLATE_RADIUS);
     const cx = w * 0.5;
     const cy = topPad + safeH * 0.5;
-    return { w, h, cx, cy, r };
+    return { w, h, cx, cy, r, hudRail };
   }
 
   private setPlate(stage: number, plate: PlateSpec): void {
@@ -378,7 +382,7 @@ export class Inlay implements Scene {
       if (!this.guest && !this.beginTrace(ctx, this.localPlayer, id, lay.r, point, now)) return;
       this.contact = { id, w: lay.w, h: lay.h, startedAt: now, tip: point, queue: this.guest ? [] : null, sentAt: now, next: 0 };
       if (this.guest) {
-        duel.sendEvent({ inlay: 'down', seed: this.roundSeed, stage: this.stage, epoch: this.inputEpoch, id, radius: Math.round(lay.r), point });
+        duel.sendEvent({ inlay: 'down', seed: this.roundSeed, stage: this.stage, epoch: this.inputEpoch, id, radius: lay.r, point });
       }
       return;
     }
@@ -655,7 +659,7 @@ export class Inlay implements Scene {
     }
     if (!this.guestRegistered || m.stage !== this.stage || !isInt(m.id, 1)) return;
     if (m.inlay === 'down') {
-      if (m.id <= this.guestGesture || m.epoch !== this.inputEpoch || !isInt(m.radius, 72, 210)) return;
+      if (m.id <= this.guestGesture || m.epoch !== this.inputEpoch || !isInt(m.radius, MIN_PLATE_RADIUS, MAX_PLATE_RADIUS)) return;
       const point = m.point;
       if (!isInkPoint(point) || point[3] !== 0) return;
       this.guestGesture = m.id;
@@ -885,23 +889,23 @@ export class Inlay implements Scene {
     g.lineCap = 'round';
     g.lineJoin = 'round';
     if (sealedS < totalS) {
-      // The unsealed porcelain opens slightly as it cools; the track itself stays fixed.
+      // Only the visible fissure widens as the porcelain cools; picking uses the same centerline.
       tracePolyline(g, pts, cx, cy, r, sealedS, totalS);
-      g.strokeStyle = PALETTE.crackChip;
-      g.lineWidth = 5.5 + 1.8 * this.cooling;
+      g.strokeStyle = PALETTE.ivoryLight;
+      g.lineWidth = 3.2 + 0.8 * this.cooling;
       g.stroke();
       g.strokeStyle = PALETTE.crackCore;
-      g.lineWidth = 2.4 + 0.9 * this.cooling;
+      g.lineWidth = 1.35 + 0.55 * this.cooling;
       g.stroke();
       for (const zone of seam.stress) {
         if (zone.to <= sealedS) continue;
         tracePolyline(g, pts, cx, cy, r, Math.max(sealedS, zone.from), zone.to);
         g.strokeStyle = PALETTE.crimson;
-        g.lineWidth = 5 + 1.3 * this.cooling;
+        g.lineWidth = 2.8 + 0.7 * this.cooling;
         g.stroke();
         g.strokeStyle = '#FFB0BC';
-        g.lineWidth = 1.5;
-        g.setLineDash([2, 4]);
+        g.lineWidth = 0.95;
+        g.setLineDash([2, 3]);
         g.stroke();
         g.setLineDash([]);
       }
@@ -909,7 +913,7 @@ export class Inlay implements Scene {
 
     if (sealedS > 0) {
       g.strokeStyle = PALETTE.lacquer;
-      g.lineWidth = 7.8;
+      g.lineWidth = 4.8;
       tracePolyline(g, pts, cx, cy, r, 0, sealedS);
       g.stroke();
       for (let i = 0; i < seam.ink.length && pts[i].s < sealedS;) {
@@ -918,13 +922,13 @@ export class Inlay implements Scene {
         while (j < seam.ink.length && pts[j].s < sealedS && seam.ink[j] === code) j++;
         const silver = code > 32;
         const pressure = code ? 0.2 + 0.8 * ((code - 1) & 31) / 31 : 0.55;
-        const width = 2.9 + pressure * 4.2;
+        const width = 2.1 + pressure * 2;
         tracePolyline(g, pts, cx, cy, r, pts[i].s, Math.min(sealedS, pts[j].s), i);
         g.strokeStyle = silver ? SILVER : GOLD;
         g.lineWidth = width;
         g.stroke();
         g.strokeStyle = silver ? PALETTE.silverBright : PALETTE.goldBright;
-        g.lineWidth = width * 0.38;
+        g.lineWidth = width * 0.3;
         g.stroke();
         i = j;
       }
@@ -1027,40 +1031,43 @@ export class Inlay implements Scene {
     const y = this.shared ? 60 : 12;
     const height = compact ? 42 : 46;
     const timerW = this.shared ? (w < 360 ? 88 : 110) : (compact ? 64 : 76);
-    const tx = this.shared ? (w - timerW) / 2 : w - 65 - timerW;
+    const tx = lay.hudRail ? 12 : this.shared ? (w - timerW) / 2 : w - 65 - timerW;
+    const ty = lay.hudRail && !this.shared ? y + height + 6 : y;
+    const railW = Math.min(164, lay.cx - lay.r - 24);
     const repaired = this.plate.seams.reduce((count, seam) => count + Number(seam.sealedS >= seam.totalS), 0);
     const stageText = `Чаша ${this.stage} · ${repaired}/${this.plate.seams.length}`;
-    r.panel(tx, y, timerW, height, 11, 0.78);
+    r.panel(tx, ty, timerW, height, 11, 0.78);
     const sec = Math.ceil(this.timeLeft);
     const time = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
-    const timeY = this.shared || this.stage > 1 ? y + 14 : y + height / 2;
+    const timeY = this.shared || this.stage > 1 ? ty + 14 : ty + height / 2;
     r.text(time, tx + timerW / 2, timeY, compact ? 16 : 18, this.timeLeft <= 15 ? PALETTE.coral : PALETTE.paper, 'center', 800);
 
     if (this.shared) {
-      r.text(stageText, w / 2, y + 29, 10, PALETTE.paper, 'center', 650);
-      const sideW = Math.min(164, tx - 20);
+      r.text(stageText, tx + timerW / 2, ty + 29, 10, PALETTE.paper, 'center', 650);
+      const sideW = lay.hudRail ? railW : Math.min(164, tx - 20);
       for (let i = 0; i < this.players.length; i++) {
         const p = this.players[i];
-        const x = i === 0 ? tx - 8 - sideW : tx + timerW + 8;
+        const x = lay.hudRail ? 12 : i === 0 ? tx - 8 - sideW : tx + timerW + 8;
+        const py = lay.hudRail ? y + (i + 1) * (height + 6) : y;
         const color = i === 0 ? GOLD : SILVER;
-        r.panel(x, y, sideW, height, 11, i === this.localPlayer ? 0.85 : 0.64);
-        r.circle(x + 10, y + 14, 3, color);
-        r.text(`${i === this.localPlayer ? 'Вы' : 'Партнёр'} ${Math.floor(p.score)}`, x + 18, y + 14, compact ? 10.5 : 13, color, 'left', 800);
-        r.text(`${Math.round(p.length * 10)} см  ◆${p.rivets}  ×${multiplier(p.streak)}`, x + 8, y + 31, compact ? 10 : 12, PALETTE.paper, 'left', 650);
+        r.panel(x, py, sideW, height, 11, i === this.localPlayer ? 0.85 : 0.64);
+        r.circle(x + 10, py + 14, 3, color);
+        r.text(`${i === this.localPlayer ? 'Вы' : 'Партнёр'} ${Math.floor(p.score)}`, x + 18, py + 14, compact ? 10.5 : 13, color, 'left', 800);
+        r.text(`${Math.round(p.length * 10)} см  ◆${p.rivets}  ×${multiplier(p.streak)}`, x + 8, py + 31, compact ? 10 : 12, PALETTE.paper, 'left', 650);
       }
     } else {
       const p = this.players[this.localPlayer];
-      const width = Math.min(compact ? 168 : 188, tx - 20);
+      const width = lay.hudRail ? railW : Math.min(compact ? 168 : 188, tx - 20);
       r.panel(12, y, width, height, 11, 0.76);
       r.text(`${Math.floor(p.score)}  ×${multiplier(p.streak)}`, 23, y + 15, compact ? 15 : 17, PALETTE.goldBright, 'left', 800);
       r.text(stageText, 23, y + 32, compact ? 10 : 11, PALETTE.paper, 'left', 650);
       r.text(`• ${ctx.save.coins}`, width + 2, y + 15, 11, PALETTE.gold, 'right', 700);
-      if (this.stage > 1) r.text('Остывание', tx + timerW / 2, y + 28, 9, PALETTE.paper, 'center', 600);
+      if (this.stage > 1) r.text('Остывание', tx + timerW / 2, ty + 28, 9, PALETTE.paper, 'center', 600);
     }
     if (this.stage > 1) {
       const span = timerW - 16;
-      r.roundRect(tx + 8, y + height - 7, span, 2.5, 1, PALETTE.tableRim);
-      if (this.cooling > 0.01) r.roundRect(tx + 8, y + height - 7, span * this.cooling, 2.5, 1, PALETTE.coral);
+      r.roundRect(tx + 8, ty + height - 7, span, 2.5, 1, PALETTE.tableRim);
+      if (this.cooling > 0.01) r.roundRect(tx + 8, ty + height - 7, span * this.cooling, 2.5, 1, PALETTE.coral);
     }
 
     const waiting = this.guest && !this.hostOpen && this.plateClearT === 0 && this.shell.phase === 'playing';
@@ -1126,13 +1133,7 @@ function buildPlate(stage: number, seed: number): PlateSpec {
     });
   }
 
-  return {
-    motif: (stage - 1) % 4,
-    cobaltDark: '#173E6B',
-    cobaltMid: '#2D67A8',
-    cobaltLight: '#639CD9',
-    seams,
-  };
+  return { ceramic: CERAMICS[(stage - 1) % CERAMICS.length], seams };
 }
 
 function generateCrackPath(
@@ -1391,150 +1392,149 @@ function renderStaticTableAndPlate(g: CanvasRenderingContext2D, lay: Layout, pla
   g.strokeStyle = PALETTE.tableRim;
   g.lineWidth = 2;
   g.beginPath();
-  g.arc(cx, cy, r * 1.12, 0, TAU);
+  g.arc(cx, cy, r + 7, 0, TAU);
   g.fill();
   g.stroke();
   g.restore();
 
   // 2. Тень под фарфоровой чашей
   g.save();
-  const sh = g.createRadialGradient(cx, cy + r * 0.06, r * 0.5, cx, cy + r * 0.06, r * 1.08);
+  const sh = g.createRadialGradient(cx, cy + 3, r * 0.7, cx, cy + 3, r + 6);
   sh.addColorStop(0, 'rgba(4,10,18,0.55)');
   sh.addColorStop(1, 'rgba(4,10,18,0)');
   g.fillStyle = sh;
-  g.beginPath();
-  g.arc(cx, cy + r * 0.06, r * 1.08, 0, TAU);
-  g.fill();
+  g.fillRect(cx - r - 6, cy - r - 3, (r + 6) * 2, (r + 6) * 2);
   g.restore();
 
-  // 3. Корпус чаши (слоновая кость + объёмная глазурь)
+  const { kind, rim, well } = plate.ceramic;
+  const scalloped = kind === 'celadon';
   g.save();
-  const bodyGrad = g.createRadialGradient(cx - r * 0.22, cy - r * 0.22, r * 0.1, cx, cy, r);
-  bodyGrad.addColorStop(0, PALETTE.ivoryLight);
-  bodyGrad.addColorStop(0.7, PALETTE.ivoryMid);
-  bodyGrad.addColorStop(0.95, PALETTE.ivoryEdge);
-  bodyGrad.addColorStop(1, '#B5A88F');
+  g.translate(cx, cy);
+  g.scale(r, r);
+
+  // All three plates share the same normalized playing surface; only the rim and glaze change.
+  const bodyGrad = g.createRadialGradient(-0.24, -0.26, 0.08, 0, 0, 1);
+  bodyGrad.addColorStop(0, rim[0]);
+  bodyGrad.addColorStop(0.72, rim[1]);
+  bodyGrad.addColorStop(0.955, rim[2]);
+  bodyGrad.addColorStop(1, rim[3]);
   g.fillStyle = bodyGrad;
-  g.beginPath();
-  g.arc(cx, cy, r, 0, TAU);
+  tracePlateRim(g, 1, scalloped);
   g.fill();
-
-  // Внутреннее углубление чаши
-  const wellGrad = g.createRadialGradient(cx + r * 0.12, cy + r * 0.14, r * 0.1, cx, cy, r * 0.68);
-  wellGrad.addColorStop(0, '#FBF8F1');
-  wellGrad.addColorStop(0.85, '#EDE5D6');
-  wellGrad.addColorStop(1, '#D7CEBC');
-  g.fillStyle = wellGrad;
-  g.beginPath();
-  g.arc(cx, cy, r * 0.68, 0, TAU);
-  g.fill();
-
-  // Кобальтовый узор внутри чаши
-  g.beginPath();
-  g.arc(cx, cy, r * 0.96, 0, TAU);
   g.clip();
-  drawCobaltMotif(g, cx, cy, r, plate);
 
-  // Деликатный блик глазури
-  g.globalAlpha = 0.22;
-  g.fillStyle = '#FFFFFF';
-  g.beginPath();
-  g.ellipse(cx - r * 0.34, cy - r * 0.34, r * 0.22, r * 0.09, -0.7, 0, TAU);
+  const wellGrad = g.createRadialGradient(0.08, 0.12, 0.12, 0, 0, 0.8);
+  wellGrad.addColorStop(0, well[0]);
+  wellGrad.addColorStop(0.85, well[1]);
+  wellGrad.addColorStop(1, well[2]);
+  g.fillStyle = wellGrad;
+  tracePlateRim(g, 0.8, false);
   g.fill();
+
+  if (kind === 'celadon') drawCeladonRim(g);
+  else if (kind === 'indigo') drawIndigoRim(g);
+  else drawRustRim(g);
   g.restore();
 }
 
-function drawCobaltMotif(
-  g: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  r: number,
-  plate: PlateSpec
-): void {
-  g.save();
-  // Ободковые кольца кобальта
-  g.strokeStyle = plate.cobaltDark;
-  g.lineWidth = r * 0.026;
+const CELADON_FLUTES = 12;
+
+function tracePlateRim(g: CanvasRenderingContext2D, radius: number, scalloped: boolean): void {
   g.beginPath();
-  g.arc(cx, cy, r * 0.92, 0, TAU);
-  g.stroke();
-
-  g.strokeStyle = plate.cobaltMid;
-  g.lineWidth = r * 0.012;
-  g.beginPath();
-  g.arc(cx, cy, r * 0.72, 0, TAU);
-  g.stroke();
-
-  // Орнамент борта
-  const petals = plate.motif === 1 ? 16 : 12;
-  g.strokeStyle = plate.cobaltMid;
-  g.fillStyle = plate.cobaltLight;
-  g.lineWidth = r * 0.012;
-
-  for (let i = 0; i < petals; i++) {
-    const a = (i / petals) * TAU;
-    const px = cx + Math.cos(a) * r * 0.82;
-    const py = cy + Math.sin(a) * r * 0.82;
-
-    if (plate.motif === 0) {
-      // Волны
-      g.beginPath();
-      g.arc(px, py, r * 0.08, a + Math.PI * 0.5, a + Math.PI * 1.5);
-      g.stroke();
-    } else if (plate.motif === 1) {
-      // Лепестки лотоса
-      g.save();
-      g.translate(px, py);
-      g.rotate(a);
-      g.globalAlpha = 0.35;
-      g.beginPath();
-      g.ellipse(0, 0, r * 0.055, r * 0.026, 0, 0, TAU);
-      g.fill();
-      g.globalAlpha = 0.85;
-      g.stroke();
-      g.restore();
-    } else if (plate.motif === 2) {
-      // Геометрический меандр
-      g.save();
-      g.translate(px, py);
-      g.rotate(a);
-      g.strokeRect(-r * 0.03, -r * 0.045, r * 0.06, r * 0.09);
-      g.restore();
-    } else {
-      // Капли и точки
-      g.globalAlpha = 0.75;
-      g.beginPath();
-      g.arc(px, py, r * 0.024, 0, TAU);
-      g.fill();
+  if (!scalloped) {
+    g.arc(0, 0, radius, 0, TAU);
+  } else {
+    const steps = CELADON_FLUTES * 16;
+    g.moveTo(radius, 0);
+    for (let i = 1; i < steps; i++) {
+      const a = i * TAU / steps;
+      const d = radius * (0.958 + 0.042 * Math.cos(a * CELADON_FLUTES));
+      g.lineTo(d * Math.cos(a), d * Math.sin(a));
     }
   }
+  g.closePath();
+}
 
-  // Центральный медальон
-  g.globalAlpha = 0.75;
-  g.strokeStyle = plate.cobaltDark;
-  g.lineWidth = r * 0.014;
-  g.beginPath();
-  g.arc(cx, cy, r * 0.24, 0, TAU);
+function strokeRing(g: CanvasRenderingContext2D, radius: number, width: number, color: string, scalloped = false): void {
+  tracePlateRim(g, radius, scalloped);
+  g.strokeStyle = color;
+  g.lineWidth = width;
   g.stroke();
+}
 
-  g.fillStyle = plate.cobaltMid;
-  const centerPetals = plate.motif === 2 ? 6 : 8;
-  for (let i = 0; i < centerPetals; i++) {
-    const a = (i / centerPetals) * TAU;
+function drawCeladonRim(g: CanvasRenderingContext2D): void {
+  strokeRing(g, 0.98, 0.013, '#417A6F', true);
+  strokeRing(g, 0.962, 0.012, '#CFEDD9', true);
+  strokeRing(g, 0.808, 0.008, '#72A99B');
+  // A paired light and shadow at each flute gives the molded lip a relief edge.
+  for (let i = 0; i < CELADON_FLUTES; i++) {
     g.save();
-    g.translate(cx + Math.cos(a) * r * 0.13, cy + Math.sin(a) * r * 0.13);
-    g.rotate(a);
-    g.globalAlpha = 0.28;
+    g.rotate((i + 0.5) * TAU / CELADON_FLUTES);
     g.beginPath();
-    g.ellipse(0, 0, r * 0.07, r * 0.028, 0, 0, TAU);
+    g.moveTo(0.81, 0.003);
+    g.quadraticCurveTo(0.855, -0.014, 0.885, 0.001);
+    g.strokeStyle = '#6D9F91';
+    g.lineWidth = 0.013;
+    g.stroke();
+    g.translate(0, 0.007);
+    g.beginPath();
+    g.moveTo(0.814, 0.003);
+    g.quadraticCurveTo(0.855, -0.014, 0.884, 0.001);
+    g.strokeStyle = '#DCEEDD';
+    g.lineWidth = 0.008;
+    g.stroke();
+    g.restore();
+  }
+}
+
+function drawIndigoRim(g: CanvasRenderingContext2D): void {
+  strokeRing(g, 0.967, 0.026, '#283D69');
+  strokeRing(g, 0.934, 0.008, '#6382A8');
+  strokeRing(g, 0.804, 0.009, '#466994');
+  for (let i = 0; i < 12; i++) {
+    g.save();
+    g.rotate(i * TAU / 12);
+    g.translate(0.865, 0);
+    for (let petal = 0; petal < 5; petal++) {
+      const a = petal * TAU / 5 + (i % 2) * 0.32;
+      g.beginPath();
+      g.ellipse(0.029 * Math.cos(a), 0.029 * Math.sin(a), 0.033, 0.017, a, 0, TAU);
+      g.fillStyle = petal % 2 ? '#6388B4' : '#395D8E';
+      g.fill();
+    }
+    g.beginPath();
+    g.arc(0, 0, 0.014, 0, TAU);
+    g.fillStyle = '#F4F5ED';
+    g.fill();
+    g.fillStyle = '#547AA8';
+    g.beginPath();
+    g.ellipse(0.014, 0.15, 0.04, 0.012, 1.1, 0, TAU);
+    g.fill();
+    g.beginPath();
+    g.ellipse(-0.035, 0.20, 0.032, 0.012, 2.1, 0, TAU);
     g.fill();
     g.restore();
   }
+}
 
-  g.globalAlpha = 0.85;
-  g.fillStyle = plate.cobaltDark;
+function drawRustRim(g: CanvasRenderingContext2D): void {
+  strokeRing(g, 0.921, 0.116, '#A25C3B');
+  strokeRing(g, 0.885, 0.023, '#C78358');
+  strokeRing(g, 0.957, 0.01, '#E5BD91');
+  strokeRing(g, 0.854, 0.009, '#8C553B');
+  strokeRing(g, 0.817, 0.014, '#BF8A60');
+  // Wheel-thrown slip band with short groups of buff comb marks.
+  g.strokeStyle = '#E9C39A';
+  g.lineWidth = 0.008;
   g.beginPath();
-  g.arc(cx, cy, r * 0.036, 0, TAU);
-  g.fill();
-  g.restore();
+  for (let i = 0; i < 32; i++) {
+    const a = i * TAU / 32;
+    for (let j = -1; j <= 1; j++) {
+      const t = a + j * 0.027;
+      const d = j === 0 ? 0.9 : 0.912;
+      g.moveTo(d * Math.cos(t), d * Math.sin(t));
+      g.lineTo(0.941 * Math.cos(t + 0.017), 0.941 * Math.sin(t + 0.017));
+    }
+  }
+  g.stroke();
 }

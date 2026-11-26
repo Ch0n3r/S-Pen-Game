@@ -80,6 +80,7 @@
 У курсоров и рычагов, управляемых дельтами, последнее положение сохраняется: чтобы вернуть руль, сделайте встречное движение. У самого экрана BIRD HUNT и INK RUNES могут вести курсор по координатам кончика. В настройках есть чувствительность, сглаживание, музыка, звуки и вибрация.
 
 Если перо теряет связь во время раунда `air`, мост отдаёт `connected: false`: игра ставится на паузу и показывает сообщение.
+В семи воздушных играх при приближении пера появляется подсказка «Отведи S Pen от экрана». Она не ставит игру на паузу и исчезает, когда перо отведено.
 
 ## Магазин и прогресс
 
@@ -96,18 +97,22 @@
 
 ## Музыка
 
-Треки из `web/public/music/` воспроизводятся через `<audio>`. Автор всех треков — Kevin MacLeod ([incompetech.com](https://incompetech.com/)), лицензия [Creative Commons Attribution 4.0 (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/). Файлы обрезаны и перекодированы. Указание автора в игре («Об игре») нужно сохранять.
+Треки из `web/public/music/` воспроизводятся через `<audio>` без подключения к сети. Музыка меню и семи игр в воздухе — Kevin MacLeod ([incompetech.com](https://incompetech.com/)), лицензия [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Эти записи обрезаны и перекодированы; указание автора в игре нужно сохранять. Для четырёх игр у экрана написаны отдельные инструментальные темы без сторонних записей.
 
 | Экран | Трек |
 |---|---|
 | меню | Newer Wave (`menu.mp3`) |
-| SKY DRIFTER, LUMINOUS SHOAL | Voxel Revolution (`sky.mp3`) |
-| TILT RACER, PAPER REGATTA | Movement Proposition (`race.mp3`) |
+| SKY DRIFTER | Voxel Revolution (`sky.mp3`) |
+| TILT RACER | Movement Proposition (`race.mp3`) |
 | BIRD HUNT | Fluffing a Duck (`hunt.mp3`) |
-| INK RUNES, KINTSUGI | Five Armies (`runes.mp3`) |
+| INK RUNES | Five Armies (`runes.mp3`) |
 | MARBLE MAZE | Carefree (`maze.mp3`) |
 | NEON BLOCKS | Getting it Done (`blocks.mp3`) |
-| MOON COURIER, ECHO SONAR | Floating Cities (`lander.mp3`) |
+| MOON COURIER | Floating Cities (`lander.mp3`) |
+| LUMINOUS SHOAL | Sunlit Shoal (`shoal.mp3`) |
+| ECHO SONAR | Sonar Bloom (`echo.mp3`) |
+| KINTSUGI | Gold in the Cracks (`inlay.mp3`) |
+| PAPER REGATTA | Paper Sail Regatta (`regatta.mp3`) |
 
 ## Возрождение за рекламу
 

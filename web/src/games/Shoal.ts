@@ -617,7 +617,7 @@ export class Shoal implements Scene {
   }
 
   private lureRadius(lure: Lure) {
-    return clamp(Math.min(this.w, this.h) * 0.33, 76, 147) * (lure.perks & Perk.Beam ? 1.28 : 1);
+    return clamp(Math.min(this.w, this.h) * 0.33, 76, 147) / 1.5 * (lure.perks & Perk.Beam ? 1.28 : 1);
   }
 
   private aggroRadius() {

@@ -114,7 +114,7 @@ export class Shell {
       // действие, и «перезарядка» или «форсаж» слишком легко превращались
       // в случайную паузу. Для паузы есть отдельная кнопка на экране.
       ctx.input.onEvent((kind) => {
-        if (!this.isActive(ctx)) return;
+        if (!this.isActive(ctx) || this.sceneName === 'shoal') return;
         // На паузе и на экране итога кнопка стилуса — «продолжить»
         // или «ещё раз»: без неё пришлось бы тянуться пальцем к экрану.
         if (kind === 'button_tap' && (this.phase === 'paused' || this.phase === 'over')) {

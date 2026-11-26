@@ -17,7 +17,7 @@ const HELP_ROWS: Record<string, HelpRow[]> = {
   maze:    [{ g: 'move', label: 'наклон доски' }, { g: 'hold', label: 'тормоз · ровно' }],
   blocks:  [{ g: 'moveX', label: 'ракетка' }, { g: 'press', label: 'запуск' }, { g: 'hold', label: 'ускорение' }],
   lander:  [{ g: 'moveX', label: 'крен — держится' }, { g: 'hold', label: 'тяга' }],
-  shoal:   [{ g: 'hover', label: 'приманка над стеклом' }, { g: 'hoverHold', label: 'удержи — созвать рой' }],
+  shoal:   [{ g: 'hover', label: 'веди стаю над стеклом' }],
   echo:    [{ g: 'hover', label: 'взмах над стеклом' }, { g: 'hoverHold', label: 'замри над находкой' }],
   inlay:   [{ g: 'ink', label: 'веди по трещине' }, { g: 'inkFlick', label: 'соединяй по порядку' }],
   regatta: [{ g: 'ink', label: 'рисуй порывы ветра' }, { g: 'inkFlick', label: 'веди лодку к буйкам' }],

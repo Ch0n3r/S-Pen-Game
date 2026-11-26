@@ -128,6 +128,46 @@ export class PenInput {
   };
   private surfaceInput = new SurfaceInput();
   readonly surface: SurfaceState = this.surfaceInput.state;
+
+  // Только для подсказки: курсор мыши и режим SurfaceInput здесь не при чём.
+  private domPenId: number | null = null;
+  private nativeNearSurface = false;
+  private nativeSurfaceSeq: number | undefined;
+  private nativeProximityInvalidated = false;
+  private windowBlurred = false;
+
+  get penNearSurface(): boolean {
+    return this.proximityActive &&
+      (this.domPenId !== null || (this.nativeNearSurface && !this.nativeProximityInvalidated));
+  }
+
+  private get proximityActive(): boolean {
+    return !this.windowBlurred && !document.hidden;
+  }
+
+  private clearPenProximity(): void {
+    this.domPenId = null;
+    // pollState возвращает один и тот же снимок до следующего события дигитайзера.
+    if (this.nativeNearSurface) this.nativeProximityInvalidated = true;
+  }
+
+  private updateNativeProximity(payload: NativeSurfacePayload | null): void {
+    if (typeof payload?.hover !== 'boolean' && typeof payload?.contact !== 'boolean') {
+      this.nativeNearSurface = false;
+      return;
+    }
+    const near = payload.hover === true || payload.contact === true;
+    const seq = Number.isFinite(payload.seq) ? payload.seq : undefined;
+    // WebView может дублировать сигнал пера через DOM, не прислав pointerleave.
+    if (!near && this.nativeNearSurface) this.domPenId = null;
+    if (!near || (seq !== undefined && seq !== this.nativeSurfaceSeq)) {
+      this.nativeProximityInvalidated = false;
+    }
+    this.nativeSurfaceSeq = seq;
+    this.nativeNearSurface = near;
+    if (!this.proximityActive) this.clearPenProximity();
+  }
+
   private everConnected = false;
 
   private fx = new OneEuroFilter(1.1, 0.010);
@@ -466,6 +506,7 @@ export class PenInput {
         if (typeof j.hdist === 'number' && Number.isFinite(j.hdist)) s.hoverDistance = clamp(j.hdist, 0, 1);
         if (typeof j.pressure === 'number' && Number.isFinite(j.pressure)) s.pressure = clamp(j.pressure, 0, 1);
         this.surfaceInput.updateFromNative(j);
+        this.updateNativeProximity(j);
         s.source = 'native';
         s.nativeReady = true;
         nativeOk = true;
@@ -473,6 +514,7 @@ export class PenInput {
     }
     if (!nativeOk) {
       this.surfaceInput.updateFromNative(null);
+      this.updateNativeProximity(null);
       if (this.pointerTiltFresh) {
         rx = this.pointerTiltX; ry = this.pointerTiltY;
         s.source = 'pointer';
@@ -575,8 +617,26 @@ export class PenInput {
   private bindFallbacks() {
     const c = this.canvas;
 
-    const normalizeEvent = (e: PointerEvent) => {
+    const forgetPen = (e: PointerEvent) => {
+      if (e.pointerType === 'pen' && e.pointerId === this.domPenId) this.clearPenProximity();
+    };
+    const trackPen = (e: PointerEvent, r: DOMRect) => {
+      if (e.pointerType !== 'pen' || !this.proximityActive) return;
+      // Захваченный указатель присылает события и за пределами canvas.
+      if (e.clientX >= r.left && e.clientX < r.left + r.width &&
+          e.clientY >= r.top && e.clientY < r.top + r.height) {
+        if (e.type !== 'pointerup') this.domPenId = e.pointerId;
+      } else {
+        forgetPen(e);
+      }
+    };
+    c.addEventListener('pointerenter', (e) => {
+      if (e.pointerType === 'pen') trackPen(e, c.getBoundingClientRect());
+    }, { passive: true });
+
+    const normalizeEvent = (e: PointerEvent, trackProximity = true) => {
       const r = c.getBoundingClientRect();
+      if (trackProximity) trackPen(e, r);
       const x = r.width > 0 ? clamp((e.clientX - r.left) / r.width, 0, 1) : this.state.hoverX;
       const y = r.height > 0 ? clamp((e.clientY - r.top) / r.height, 0, 1) : this.state.hoverY;
       const pressure = Number.isFinite(e.pressure) ? clamp(e.pressure, 0, 1) : 0;
@@ -685,17 +745,20 @@ export class PenInput {
       endUiPointer(e, 'up', x, y);
     });
     c.addEventListener('pointercancel', (e) => {
-      const { x, y } = normalizeEvent(e);
+      forgetPen(e);
+      const { x, y } = normalizeEvent(e, false);
       this.surfaceInput.handlePointerCancel(e, x, y);
       endUiPointer(e, 'cancel', x, y);
     });
     c.addEventListener('lostpointercapture', (e) => {
       this.surfaceInput.handleLostPointerCapture(e);
       if (this.uiPointerId === e.pointerId) {
+        forgetPen(e);
         endUiPointer(e, 'cancel', this.state.hoverX, this.state.hoverY);
       }
     });
     c.addEventListener('pointerleave', (e) => {
+      forgetPen(e);
       this.state.hover = false;
       this.surfaceInput.handlePointerLeave(e);
     });
@@ -727,6 +790,7 @@ export class PenInput {
     });
     addEventListener('keyup', (e) => { this.keys.delete(e.code); recalc(); });
     const cancelAll = () => {
+      this.clearPenProximity();
       this.keys.clear();
       recalc();
       this.pointerButton = false;
@@ -739,7 +803,11 @@ export class PenInput {
         for (const l of this.pointerListeners) l('cancel', this.state.hoverX, this.state.hoverY);
       }
     };
-    addEventListener('blur', cancelAll);
+    addEventListener('blur', () => {
+      this.windowBlurred = true;
+      cancelAll();
+    });
+    addEventListener('focus', () => { this.windowBlurred = false; });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) cancelAll();
     });

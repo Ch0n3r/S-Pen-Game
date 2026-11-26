@@ -620,8 +620,8 @@ export class Title implements Scene {
         'над экраном (hover без BLE) и на стекле (касание).',
         'В браузере работает мышь, перо и Space / Enter.',
         'Рекорды хранятся локально и в Google Play Играх.',
-        '',
-        'Музыка: Kevin MacLeod (incompetech.com, CC-BY 4.0).',
+        'Темы четырёх игр у экрана написаны для S Pen Arcade.',
+        'Остальная музыка: Kevin MacLeod (incompetech.com, CC-BY 4.0).'
       ];
       lines.forEach((line, i) => {
         r.text(line, px + 22, top + 4 + i * 19, i === 0 ? 13.5 : 11.8, i === 0 ? SEA_GLASS : PAPER_WHITE, 'left', i === 0 ? 700 : 500);

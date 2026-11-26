@@ -45,6 +45,8 @@ interface Boat {
   py: number;
   vx: number;
   vy: number;
+  gustX: number;
+  gustY: number;
   angle: number;
   prevAngle: number;
   bank: number;
@@ -59,8 +61,8 @@ interface Boat {
   perks: number;
   paper: string;
   shade: string;
-  fold: string;
-  sail: string;
+  well: string;
+  rim: string;
 }
 
 type WireBoat = [x: number, y: number, vx: number, vy: number, angle: number, bank: number,
@@ -113,10 +115,12 @@ const BOAT_R = 16;
 const CATCH_RADIUS = 76;
 const MIN_FLICK_DIST = 14;
 const MAX_FLICK_DIST = 190;
-const MIN_IMPULSE = 145;
-const MAX_IMPULSE = 420;
+const MIN_IMPULSE = 115;
+const MAX_IMPULSE = 335;
 const MAX_SPEED = 470;
-const WATER_DRAG = 1.32;
+const GUST_SETTLE = 0.11;
+const WATER_DRAG = 0.92;
+const SPEED_DRAG = 0.32;
 const START_TIME = 40;
 const MAX_TIME = 55;
 const REEF_PENALTY = 2.5;
@@ -169,9 +173,9 @@ function wireFlick(m: Record<string, unknown>): WindFlick | null {
 
 function newBoat(): Boat {
   return {
-    x: 0, y: 0, px: 0, py: 0, vx: 0, vy: 0, angle: 0, prevAngle: 0, bank: 0, spin: 0,
+    x: 0, y: 0, px: 0, py: 0, vx: 0, vy: 0, gustX: 0, gustY: 0, angle: 0, prevAngle: 0, bank: 0, spin: 0,
     shock: 0, wake: 0, streak: 0, streakTimer: 0, score: 0, cleared: 0, coins: 0, perks: 0,
-    paper: COL_PAPER, shade: '#D5E2DA', fold: '#A9C2BC', sail: '#FFFFFF',
+    paper: COL_PAPER, shade: '#B8CBC4', well: '#7E9996', rim: '#FCFFF9',
   };
 }
 
@@ -379,16 +383,16 @@ export class Regatta implements Scene {
     b.perks = perks;
     if (paper === b.paper) return;
     b.paper = paper;
-    b.shade = mixHex(paper, COL_INK, 0.21);
-    b.fold = mixHex(paper, COL_INK, 0.37);
-    b.sail = mixHex(paper, '#FFFFFF', 0.36);
+    b.shade = mixHex(paper, COL_INK, 0.24);
+    b.well = mixHex(paper, COL_INK, 0.5);
+    b.rim = mixHex(paper, '#FFFFFF', 0.56);
   }
 
   private steadyBoat(b: Boat, x: number, y: number, angle: number) {
     b.x = b.px = x;
     b.y = b.py = y;
     b.angle = b.prevAngle = angle;
-    b.vx = b.vy = b.bank = b.spin = b.wake = b.shock = 0;
+    b.vx = b.vy = b.gustX = b.gustY = b.bank = b.spin = b.wake = b.shock = 0;
   }
 
   private revive() {
@@ -633,20 +637,14 @@ export class Regatta implements Scene {
     const ux = dx / d, uy = dy / d, strength = flickStrength(d);
     const b = this.boats[p];
     const impulse = (MIN_IMPULSE + strength * (MAX_IMPULSE - MIN_IMPULSE)) * (b.perks & WIDE_SAIL ? 1.15 : 1);
-    b.vx += ux * impulse;
-    b.vy += uy * impulse;
-    this.capBoatSpeed(b);
+    this.queueGust(b, ux * impulse, uy * impulse);
 
     if (this.multiplayer) {
       const rival = this.boats[other(p)];
       const along = clamp((rival.x - sx) * ux + (rival.y - sy) * uy, 0, Math.min(d, MAX_FLICK_DIST));
       const gap = Math.hypot(rival.x - sx - ux * along, rival.y - sy - uy * along);
       const wash = impulse * 0.48 * clamp(1 - gap / 46, 0, 1);
-      if (wash > 0) {
-        rival.vx += ux * wash;
-        rival.vy += uy * wash;
-        this.capBoatSpeed(rival);
-      }
+      if (wash > 0) this.queueGust(rival, ux * wash, uy * wash);
       this.emitEffect({
         k: 'gust', p,
         sx: rounded(sx / this.worldW), sy: rounded(sy / this.worldH),
@@ -656,6 +654,17 @@ export class Regatta implements Scene {
     }
     this.hasMoved = true;
     this.showGust(ctx, p, sx, sy, ex, ey, strength, pr);
+  }
+
+  private queueGust(b: Boat, x: number, y: number) {
+    b.gustX += x;
+    b.gustY += y;
+    const pending = Math.hypot(b.gustX, b.gustY);
+    // Bound stacked flicks so excess input at the speed cap doesn't bank a long push.
+    if (pending > MAX_GUST_SPEED) {
+      b.gustX *= MAX_GUST_SPEED / pending;
+      b.gustY *= MAX_GUST_SPEED / pending;
+    }
   }
 
   private showGust(ctx: SceneContext, p: Skipper, sx: number, sy: number, ex: number, ey: number, st: number, pr: number) {
@@ -810,10 +819,18 @@ export class Regatta implements Scene {
       ay += (-ny * pull + ty * swirl) * flow;
       yaw += dir * (3 + 9 * depth) * (1 - sling * 0.95) * flow;
     }
-    b.spin = damp(b.spin, yaw, 0.09, dt);
-    const drag = Math.exp(-WATER_DRAG * dt);
-    b.vx = (b.vx + ax * dt) * drag;
-    b.vy = (b.vy + ay * dt) * drag;
+    b.spin = damp(b.spin, yaw, 0.14, dt);
+    // Spend the gust over several ticks. Lighter drag at low speed keeps the
+    // coasting range of a flick even though its initial shove is smaller.
+    const remaining = Math.exp(-dt / GUST_SETTLE);
+    const gustRate = (1 - remaining) / dt;
+    const dragRate = WATER_DRAG + SPEED_DRAG * Math.min(1, Math.hypot(b.vx, b.vy) / MAX_SPEED);
+    const drag = Math.exp(-dragRate * dt);
+    const flow = (1 - drag) / dragRate;
+    b.vx = b.vx * drag + (ax + b.gustX * gustRate) * flow;
+    b.vy = b.vy * drag + (ay + b.gustY * gustRate) * flow;
+    b.gustX *= remaining;
+    b.gustY *= remaining;
     this.capBoatSpeed(b);
     b.x += b.vx * dt;
     b.y += b.vy * dt;
@@ -906,13 +923,15 @@ export class Regatta implements Scene {
 
   private trimBoat(b: Boat, dt: number) {
     b.prevAngle = b.angle;
-    if (Math.hypot(b.vx, b.vy) > 12) {
-      const steer = Math.max(0.03, 1 - Math.abs(b.spin) / 7);
-      b.angle = angleLerp(b.angle, Math.atan2(b.vy, b.vx), 1 - Math.exp(-9 * steer * dt));
+    const speed = Math.hypot(b.vx, b.vy);
+    let turn = b.spin * dt;
+    if (speed > 8) {
+      const steer = smoothstep(clamp((speed - 8) / 56, 0, 1)) * Math.max(0.03, 1 - Math.abs(b.spin) / 7);
+      const nose = angleLerp(b.angle, Math.atan2(b.vy, b.vx), 1 - Math.exp(-5.6 * steer * dt));
+      turn += nose - b.angle;
     }
-    b.angle += b.spin * dt;
-    b.bank = damp(b.bank, clamp((b.angle - b.prevAngle) * 18, -1, 1) * 0.55, 0.1, dt);
-    b.angle %= TAU;
+    b.angle = (b.angle + turn) % TAU;
+    b.bank = damp(b.bank, clamp(turn / (4 * dt), -1, 1) * 0.55, 0.16, dt);
     this.addWake(b, dt);
   }
 
@@ -1603,7 +1622,6 @@ export class Regatta implements Scene {
   private drawPaperBoat(r: SceneContext['r'], p: Skipper, blend: number) {
     const g = r.ctx;
     const b = this.boats[p];
-    const speed = Math.hypot(b.vx, b.vy);
     const x = b.px + (b.x - b.px) * blend;
     const y = b.py + (b.y - b.py) * blend;
     if (b.shock > 0) {
@@ -1615,90 +1633,106 @@ export class Regatta implements Scene {
     g.translate(x, y);
     g.rotate(angleLerp(b.prevAngle, b.angle, blend));
 
-    // Тень на воде
     g.fillStyle = 'rgba(7, 21, 32, 0.45)';
     g.beginPath();
-    g.moveTo(22, 4);
-    g.lineTo(-14, -12);
-    g.lineTo(-10, 4);
-    g.lineTo(-14, 15);
-    g.closePath();
+    g.ellipse(0, 5, 22, 11, 0, 0, TAU);
     g.fill();
 
-    // Лёгкий крен при повороте
-    const scaleY = 1 - Math.abs(b.bank) * 0.25;
-    g.scale(1, scaleY);
-
-    // Левый борт корпуса (чуть темнее для объёма сгиба)
+    g.scale(1, 1 - Math.abs(b.bank) * 0.2);
+    g.lineJoin = 'round';
+    // The flat keel and two lifted ends read as a hull before the folds are drawn.
     g.fillStyle = b.shade;
+    g.strokeStyle = 'rgba(16, 40, 58, 0.66)';
+    g.lineWidth = 1.4;
     g.beginPath();
-    g.moveTo(21, 0);
-    g.lineTo(-15, -12);
-    g.lineTo(-10, 0);
+    g.moveTo(-22, -9);
+    g.lineTo(-12, -6);
+    g.lineTo(13, -6);
+    g.lineTo(24, -11);
+    g.lineTo(20, 1);
+    g.lineTo(12, 13);
+    g.lineTo(-13, 13);
+    g.lineTo(-20, 3);
     g.closePath();
     g.fill();
-
-    // Правый борт корпуса
-    g.fillStyle = b.paper;
-    g.beginPath();
-    g.moveTo(21, 0);
-    g.lineTo(-10, 0);
-    g.lineTo(-15, 12);
-    g.closePath();
-    g.fill();
-
-    // Внутренний сгиб лодочки
-    g.fillStyle = b.fold;
-    g.beginPath();
-    g.moveTo(12, 0);
-    g.lineTo(-10, -5);
-    g.lineTo(-7, 0);
-    g.lineTo(-10, 5);
-    g.closePath();
-    g.fill();
-
-    // Центральный треугольный парус-грань
-    g.fillStyle = b.sail;
-    g.beginPath();
-    g.moveTo(9, 0);
-    g.lineTo(-5, -8);
-    g.lineTo(-4, 0);
-    g.closePath();
-    g.fill();
-
-    g.fillStyle = b.paper === COL_PAPER ? '#FFD7C4' : b.shade;
-    g.beginPath();
-    g.moveTo(9, 0);
-    g.lineTo(-4, 0);
-    g.lineTo(-5, 8);
-    g.closePath();
-    g.fill();
-
-    // Чёткие линии сгибов бумаги
-    g.strokeStyle = 'rgba(16, 40, 58, 0.35)';
-    g.lineWidth = 1;
-    g.beginPath();
-    g.moveTo(21, 0);
-    g.lineTo(-10, 0);
-    g.moveTo(21, 0);
-    g.lineTo(-15, -12);
-    g.lineTo(-10, 0);
-    g.lineTo(-15, 12);
-    g.closePath();
     g.stroke();
 
-    // Вымпел на носу, колеблется от скорости
-    const flutter = Math.sin(this.t * (8 + speed * 0.04)) * Math.min(4, 1 + speed * 0.012);
-    g.fillStyle = this.multiplayer ? teamColor(p) : COL_ACCENT;
+    // Dark open well, framed by two narrow turned-over gunwales.
+    g.fillStyle = b.well;
     g.beginPath();
-    g.moveTo(9, 0);
-    g.lineTo(2, -2.5 + flutter * 0.4);
-    g.lineTo(3, 1.5 + flutter * 0.4);
+    g.moveTo(-22, -9);
+    g.lineTo(-11, -3);
+    g.lineTo(13, -3);
+    g.lineTo(24, -11);
+    g.lineTo(18, 0);
+    g.lineTo(12, 5);
+    g.lineTo(-10, 5);
+    g.lineTo(-15, 1);
     g.closePath();
     g.fill();
 
+    g.fillStyle = b.rim;
+    g.beginPath();
+    g.moveTo(-22, -9);
+    g.lineTo(-12, -6);
+    g.lineTo(13, -6);
+    g.lineTo(24, -11);
+    g.lineTo(13, -3);
+    g.lineTo(-11, -3);
+    g.closePath();
+    g.fill();
+
+    // A peaked center tuck rises from the well; the ridge separates its paper faces.
+    g.fillStyle = b.shade;
+    g.beginPath();
+    g.moveTo(-10, 5);
+    g.lineTo(-1, -17);
+    g.lineTo(12, 5);
+    g.closePath();
+    g.fill();
+    g.stroke();
+    g.fillStyle = b.rim;
+    g.beginPath();
+    g.moveTo(-10, 5);
+    g.lineTo(-1, -17);
+    g.lineTo(1, 5);
+    g.closePath();
+    g.fill();
+
+    // Leave the swept end panels shaded; the broad near face shows the actual skin.
+    g.fillStyle = b.paper;
+    g.beginPath();
+    g.moveTo(-15, 1);
+    g.lineTo(-10, 5);
+    g.lineTo(12, 5);
+    g.lineTo(18, 0);
+    g.lineTo(10, 13);
+    g.lineTo(-12, 13);
+    g.closePath();
+    g.fill();
+
+    g.strokeStyle = b.rim;
+    g.lineWidth = 1.4;
+    g.beginPath();
+    g.moveTo(-22, -9);
+    g.lineTo(-15, 1);
+    g.lineTo(-10, 5);
+    g.lineTo(12, 5);
+    g.lineTo(18, 0);
+    g.lineTo(24, -11);
+    g.stroke();
+
+    // A small stripe on the bow keeps player identity separate from the paper tint.
+    g.strokeStyle = this.multiplayer ? teamColor(p) : COL_ACCENT;
+    g.lineWidth = 2;
+    g.lineCap = 'round';
+    g.beginPath();
+    g.moveTo(12, 8.5);
+    g.lineTo(16.5, 4.5);
+    g.stroke();
+
     g.restore();
-    if (this.multiplayer) r.label(`P${p + 1}`, x, y + 23, 11, teamColor(p), 'center', 800);
+    if (this.multiplayer) r.label(`P${p + 1}`, x, y + 29, 11, teamColor(p), 'center', 800);
   }
 
   private drawWindStrokeTrail(g: CanvasRenderingContext2D, strength: number, pressure: number) {

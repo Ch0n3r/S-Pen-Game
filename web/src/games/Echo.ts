@@ -38,9 +38,12 @@ const FOSSIL_BY_KIND: Record<FossilKind, FossilMeta> = {
   coral: FOSSILS[6],
 };
 
-// Both devices play in the same chart units, regardless of viewport aspect ratio.
-const CHART_W = 360;
-const CHART_H = 540;
+// Keep one wide chart in solo and duel. Each viewport fits it uniformly;
+// only local input/rendering use that fit, never the shared simulation.
+const CHART_W = 700;
+const CHART_H = 300;
+const CHART_COLUMNS = 5;
+const CHART_ROWS = 3;
 const CHART_DIAGONAL = Math.hypot(CHART_W, CHART_H);
 const BASE_TIME = 60;
 const TIME_BONUS = 12;
@@ -573,11 +576,11 @@ export class Echo implements Scene {
     this.view.h = ctx.h;
     this.view.linked = this.linked;
     const top = this.linked ? 110 : 72;
-    const chartH = Math.max(1, ctx.h - top - 52);
-    const scale = Math.max(0.001, Math.min((ctx.w - 16) / CHART_W, chartH / CHART_H));
+    const availableH = Math.max(1, ctx.h - top - 52);
+    const scale = Math.max(0.001, Math.min((ctx.w - 16) / CHART_W, availableH / CHART_H));
     this.view.scale = scale;
     this.view.x = (ctx.w - CHART_W * scale) / 2;
-    this.view.y = top + (chartH - CHART_H * scale) / 2;
+    this.view.y = top + (availableH - CHART_H * scale) / 2;
     ctx.r.camX = ctx.w / 2;
     ctx.r.camY = ctx.h / 2;
   }
@@ -587,11 +590,12 @@ export class Echo implements Scene {
     const targetCount = targetCountFor(board);
     const decoyCount = decoyCountFor(board);
     const pool = FOSSILS.map(f => f.kind);
-    const cells = Array.from({ length: 16 }, (_, i) => i);
+    const cells = Array.from({ length: CHART_COLUMNS * CHART_ROWS }, (_, i) => i);
     shuffle(pool, rng);
     shuffle(cells, rng);
     if (board === 1) {
-      const central = cells.findIndex(i => i === 5 || i === 6 || i === 9 || i === 10);
+      const middleRow = Math.floor(CHART_ROWS / 2) * CHART_COLUMNS;
+      const central = cells.findIndex(i => i > middleRow && i < middleRow + CHART_COLUMNS - 1);
       const first = cells[0];
       cells[0] = cells[central];
       cells[central] = first;
@@ -616,8 +620,8 @@ export class Echo implements Scene {
         : pool[targetCount + (i - targetCount) % (pool.length - targetCount)];
       this.specimens.push({
         id: i + 1, kind, role, owner: -1,
-        x: (cell % 4 + 0.5) * CHART_W / 4 + (rng() - 0.5) * 14,
-        y: (Math.floor(cell / 4) + 0.5) * CHART_H / 4 + (rng() - 0.5) * 34,
+        x: (cell % CHART_COLUMNS + 0.5) * CHART_W / CHART_COLUMNS + (rng() - 0.5) * 34,
+        y: (Math.floor(cell / CHART_COLUMNS) + 0.5) * CHART_H / CHART_ROWS + (rng() - 0.5) * 14,
         rot: (rng() - 0.5) * 0.65, r: 20 + rng() * 2,
         silt: board > 1 ? 1 : 0, slowSettle: false, reveal: 0, flash: 0,
       });
@@ -797,8 +801,14 @@ export class Echo implements Scene {
       dropLens(p);
       return;
     }
-    const x = clamp((surface.x * ctx.w - this.view.x) / this.view.scale, 0, CHART_W);
-    const y = clamp((surface.y * ctx.h - this.view.y) / this.view.scale, 0, CHART_H);
+    const view = this.view;
+    const x = (surface.x * view.w - view.x) / view.scale;
+    const y = (surface.y * view.h - view.y) / view.scale;
+    // Hover over the HUD or portrait letterbox is not a sweep along the chart rim.
+    if (x < 0 || x > CHART_W || y < 0 || y > CHART_H) {
+      dropLens(p);
+      return;
+    }
     if (!p.on) {
       p.x = p.prevX = x;
       p.y = p.prevY = y;
@@ -858,8 +868,8 @@ export class Echo implements Scene {
   private movePlumes() {
     for (const cloud of this.plumes) {
       const a = this.boardAge * cloud.rate + cloud.phase;
-      cloud.x = cloud.anchorX + Math.sin(a) * 84;
-      cloud.y = cloud.anchorY + Math.sin(a * 0.7 + cloud.phase) * 119;
+      cloud.x = cloud.anchorX + Math.sin(a) * 119;
+      cloud.y = cloud.anchorY + Math.sin(a * 0.7 + cloud.phase) * 84;
     }
   }
 
@@ -1017,6 +1027,7 @@ export class Echo implements Scene {
   }
 
   private presentFind(ctx: SceneContext, s: Specimen, points: number, extraTime: number) {
+    this.layout(ctx);
     const { x, y, scale } = this.view;
     const mine = s.owner === this.seat;
     const amber = s.role === 'amber';
@@ -1575,9 +1586,10 @@ export class Echo implements Scene {
       const amber = !contact && !warning && this.amberOpen();
       if (amber) detail = `Редкий янтарь · ${Math.ceil(this.amberUntil - this.boardAge)} с · +${AMBER_COINS} монет`;
       const pw = Math.min(w - 20, 378);
-      r.panel((w - pw) / 2, h - 48, pw, 38, 10, 0.78);
-      r.text(title, w / 2, h - (detail ? 34 : 29), narrow ? 11.5 : 12.5, color, 'center', 700);
-      if (detail) r.text(detail, w / 2, h - 20, 10, amber ? AMBER : '#EBF2EA', 'center', 600);
+      const hintY = Math.min(h - 48, this.view.y + CHART_H * this.view.scale + 8);
+      r.panel((w - pw) / 2, hintY, pw, 38, 10, 0.78);
+      r.text(title, w / 2, hintY + (detail ? 14 : 19), narrow ? 11.5 : 12.5, color, 'center', 700);
+      if (detail) r.text(detail, w / 2, hintY + 28, 10, amber ? AMBER : '#EBF2EA', 'center', 600);
     }
     r.restore();
   }
