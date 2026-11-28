@@ -624,7 +624,7 @@ export class Title implements Scene {
       r.text('Чини фарфор штрихами по стеклу.', x, bodyY + line * 2, 15, PAPER_WHITE, 'left', 500);
 
       r.text('Играй один или позови друга на гонку.', x, bodyY + line * 3.5, 14, PAPER_WHITE, 'left', 500);
-      r.text('Вдвоём играйте на двух телефонах рядом.', x, bodyY + line * 4.5, 14, PAPER_WHITE, 'left', 500);
+      r.text('Для двоих — два телефона рядом.', x, bodyY + line * 4.5, 14, PAPER_WHITE, 'left', 500);
 
       r.text('Музыка семи игр и меню: Kevin MacLeod', x, py + ph - 84, 11.5, MUTED, 'left', 500);
       r.text('incompetech.com · CC BY 4.0 · Записи сокращены.', x, py + ph - 68, 11.5, MUTED, 'left', 500);
