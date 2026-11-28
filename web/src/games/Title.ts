@@ -613,23 +613,21 @@ export class Title implements Scene {
       drawIcon(g, 'donate', this.actionBox.x + 26, this.actionBox.y + bh / 2, 8.5, INK_DEEP);
       r.text('ПОДДЕРЖАТЬ', this.actionBox.x + bw / 2 + 10, this.actionBox.y + bh / 2 + 1, 13.5, INK_DEEP, 'center', 800);
     } else {
-      const lines = [
-        `S Pen Arcade · версия ${VERSION}`,
-        '',
-        '11 мини-игр в трёх режимах: в воздухе,',
-        'над экраном (hover без BLE) и на стекле (касание).',
-        'В браузере работает мышь, перо и Space / Enter.',
-        'Рекорды хранятся локально и в Google Play Играх.',
-        'Темы четырёх игр у экрана написаны для S Pen Arcade.',
-        'Остальная музыка: Kevin MacLeod (incompetech.com, CC-BY 4.0).'
-      ];
-      lines.forEach((line, i) => {
-        r.text(line, px + 22, top + 4 + i * 19, i === 0 ? 13.5 : 11.8, i === 0 ? SEA_GLASS : PAPER_WHITE, 'left', i === 0 ? 700 : 500);
-      });
+      const x = px + 22;
+      const line = clamp((ph - 120) / 9, 16, 21);
+      r.text(`Версия ${VERSION}`, px + pw - 58, py + 28, 12, MUTED, 'right', 500);
+      r.text('11 мини-игр для S Pen', x, top + 5, 21, SEA_GLASS, 'left', 750);
 
-      let ads = '';
-      try { ads = window.AdsNative?.status?.() ?? ''; } catch { ads = ''; }
-      if (ads) r.text(`реклама: ${ads}`.slice(0, 64), px + 22, py + ph - 64, 10, MUTED, 'left', 500);
+      const bodyY = top + 5 + line * 1.5;
+      r.text('Рисуй руны прямо в воздухе.', x, bodyY, 15, PAPER_WHITE, 'left', 500);
+      r.text('Веди стаю рыб, не касаясь экрана.', x, bodyY + line, 15, PAPER_WHITE, 'left', 500);
+      r.text('Чини фарфор штрихами по стеклу.', x, bodyY + line * 2, 15, PAPER_WHITE, 'left', 500);
+
+      r.text('Играй один или позови друга на гонку.', x, bodyY + line * 3.5, 14, PAPER_WHITE, 'left', 500);
+      r.text('Вдвоём играйте на двух телефонах рядом.', x, bodyY + line * 4.5, 14, PAPER_WHITE, 'left', 500);
+
+      r.text('Музыка семи игр и меню: Kevin MacLeod', x, py + ph - 84, 11.5, MUTED, 'left', 500);
+      r.text('incompetech.com · CC BY 4.0 · Записи сокращены.', x, py + ph - 68, 11.5, MUTED, 'left', 500);
 
       const btnW = Math.min(180, (pw - 52) / 2), btnH = 38;
       this.reviewBox = { x: px + 20, y: py + ph - btnH - 14, w: btnW, h: btnH };

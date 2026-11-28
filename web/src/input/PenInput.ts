@@ -80,7 +80,7 @@ declare global {
       requestProgress(): void;
     };
     /** Реклама за награду. Есть только в APK. */
-    AdsNative?: { showRewarded(requestId: number): void; status?(): string };
+    AdsNative?: { showRewarded(requestId: number): void };
     /** RuStore SDK: обновления и отзывы. */
     RuStoreNative?: {
       isAvailable(): boolean;
