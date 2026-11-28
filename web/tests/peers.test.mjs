@@ -219,6 +219,67 @@ describe('linked peers through real arcade scenes', { concurrency: false }, () =
     until(() => !h.thrustR && !g.thrustR, 12, 'guest release shuts down the engine on both peers');
   });
 
+  function captureFlightPreview(peer) {
+    const g = peer.ctx.r.ctx;
+    const orig = {
+      beginPath: g.beginPath, moveTo: g.moveTo, lineTo: g.lineTo,
+      arc: g.arc, setLineDash: g.setLineDash, stroke: g.stroke,
+    };
+    let current = [], dash = [], arcAt = null, preview = null, touchdown = null;
+    g.beginPath = () => { current = []; arcAt = null; };
+    g.moveTo = (x, y) => { current.push({ x, y }); };
+    g.lineTo = (x, y) => { current.push({ x, y }); };
+    g.arc = (x, y) => { arcAt = { x, y }; };
+    g.setLineDash = pattern => { dash = pattern; };
+    g.stroke = () => {
+      if (dash.length > 0 && current.length > 1) preview = current.map(point);
+      else if (preview && dash.length === 0 && arcAt) touchdown = point(arcAt);
+    };
+    try { peer.draw(); } finally { Object.assign(g, orig); }
+    return { points: preview ?? [], touchdown };
+  }
+
+  scene('MoonCourier', 'Moon Courier renders identical coasting landing preview whether throttle is held or released', ({ host, guest, step }) => {
+    const h = host.scene;
+    const startY = h.y;
+    host.pen('move', 0.3, 0.5);
+    host.pen('move', 0.7, 0.5);
+    host.key('Space', true);
+    guest.key('Space', true);
+    step(18);
+    assert.ok(!h.landed && h.y < startY - 2 && Math.abs(h.vx) > 1, 'airborne with lateral motion');
+    assert.ok(h.thrusting && host.ctx.pen.button, 'throttle is actively held');
+
+    const held = captureFlightPreview(host);
+    assert.ok(held.points.length >= 10, 'nonempty projected landing path');
+    assert.ok(held.touchdown, 'touchdown marker rendered');
+    const start = held.points[0], mid = held.points[Math.floor(held.points.length / 2)], end = held.points.at(-1);
+    near(held.touchdown.x, end.x, 1e-6, 'touchdown x matches path end');
+    near(held.touchdown.y, end.y, 1e-6, 'touchdown y matches path end');
+    assert.ok(Math.abs(end.x - start.x) > 1 && end.y > start.y, 'coast projects laterally toward terrain');
+    assert.ok(Math.abs((end.x - start.x) * (mid.y - start.y) - (end.y - start.y) * (mid.x - start.x)) > 1, 'coast trajectory is curved');
+
+    host.key('Space', false);
+    guest.key('Space', false);
+    host.ctx.input.sample(1 / 60);
+    h.thrustL = h.thrustR = h.thrusting = false;
+    assert.ok(!host.ctx.pen.button && !h.thrusting, 'throttle released at identical motion state');
+
+    const released = captureFlightPreview(host);
+    assert.deepEqual(released.points, held.points, 'all projected points match with throttle held vs released');
+    assert.deepEqual(released.touchdown, held.touchdown, 'touchdown point matches with throttle held vs released');
+
+    const vxBefore = h.vx, vyBefore = h.vy;
+    host.key('Space', true);
+    guest.key('Space', true);
+    step(10);
+    assert.ok(Math.hypot(h.vx - vxBefore, h.vy - vyBefore) > 1, 'real thrust changes actual velocity');
+    const updated = captureFlightPreview(host);
+    assert.ok(updated.points.length >= 10 && updated.touchdown, 'updated forecast rendered');
+    assert.notDeepEqual(updated.points, held.points, 'forecast updates when velocity changes');
+    assert.ok(distance(updated.touchdown, held.touchdown) > 1, 'touchdown shifts when velocity changes');
+  });
+
   scene('Shoal', 'Luminous Shoal attracts the same fish with the guest lure and clears it on leave', ({ host, guest, step, until }) => {
     const h = host.scene, g = guest.scene;
     until(() => g.fish.length > 0 && g.hostRunning, 18, 'guest received the running reef');

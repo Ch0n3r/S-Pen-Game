@@ -666,14 +666,11 @@ export class MoonCourier implements Scene {
     const foot = this.foot, spread = MoonCourier.FOOT_SPREAD * ship.scale;
     if (this.y + foot >= this.contactY(this.x, spread)) return;
 
-    // Hold commanded controls, including the guest's latest local input rather than its network echo.
-    const left = guest ? this.thrustL : ctx.pen.button;
-    const right = twin && (guest ? ctx.pen.button : fresh && this.guestThrust);
     const lever = twin ? clamp((guest ? this.hostLever : this.localLever)
       + 0.5 * (guest ? this.localLever : fresh ? this.guestLever : 0), -1, 1) : this.lever;
     const s: FlightMotion = { x: this.x, y: this.y, vx: this.vx, vy: this.vy,
       angle: this.angle, angVel: this.angVel, lever, fuel: this.fuel };
-    const strength = this.world.wind, gravity = this.gravity(), burnFactor = this.burnFactor(ctx);
+    const strength = this.world.wind, gravity = this.gravity();
     const dt = Engine.STEP;
     let wind = this.wind, gust = this.gust, t = guest ? this.hostFlightT : this.t;
 
@@ -690,7 +687,8 @@ export class MoonCourier implements Scene {
         wind = this.stepWind(wind, strength, gust, t, dt);
       }
       const x0 = s.x, y0 = s.y + foot;
-      this.stepFlightForces(s, dt, ship, gravity, wind, burnFactor, twin, left, right);
+      // Project a cutoff now: keep the ship's momentum, but neither engine fires during the preview.
+      this.stepFlightForces(s, dt, ship, gravity, wind, 1, twin, false, false);
       this.moveFlight(s, dt);
       if (s.y + foot >= this.contactY(s.x, spread)) {
         hit = true;
