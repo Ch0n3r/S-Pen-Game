@@ -15,6 +15,7 @@ import com.google.android.gms.ads.rewarded.RewardedAd as AdMobRewardedAd
 import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
 import com.my.target.ads.Reward
 import com.my.target.ads.RewardedAd as MyTargetRewardedAd
+import com.my.target.common.MyTargetManager
 import com.my.target.common.models.IAdLoadingError
 
 /**
@@ -34,6 +35,7 @@ class AdsBridge(
     companion object {
         private const val TAG = "AdsBridge"
         private const val RETRY_DELAY_MS = 30_000L
+        private const val TEST_ADMOB_REWARDED_UNIT = "ca-app-pub-3940256099942544/5224354917"
     }
 
     private enum class Network { ADMOB, MY_TARGET }
@@ -69,9 +71,20 @@ class AdsBridge(
         }
     }
 
+    private val admobUnitId: String by lazy {
+        try {
+            activity.getString(R.string.admob_rewarded_unit).trim()
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    private val admobEnabled: Boolean
+        get() = admobUnitId.isNotEmpty() && admobUnitId != TEST_ADMOB_REWARDED_UNIT
+
     fun start() {
-        loadAdMob()
         loadMyTarget()
+        if (admobEnabled) loadAdMob()
     }
 
     fun onResume() {
@@ -121,7 +134,7 @@ class AdsBridge(
     }
 
     private fun loadAdMob() {
-        if (destroyed || admobLoading || admobAd != null) return
+        if (destroyed || !admobEnabled || admobLoading || admobAd != null) return
         handler.removeCallbacks(retryAdMob)
         admobLoading = true
         try {
@@ -141,7 +154,7 @@ class AdsBridge(
             status = "загрузка AdMob"
             AdMobRewardedAd.load(
                 activity,
-                activity.getString(R.string.admob_rewarded_unit),
+                admobUnitId,
                 AdRequest.Builder().build(),
                 object : RewardedAdLoadCallback() {
                     override fun onAdLoaded(loaded: AdMobRewardedAd) {
@@ -149,7 +162,7 @@ class AdsBridge(
                             if (!destroyed) {
                                 admobAd = loaded
                                 admobLoading = false
-                                status = "готова (AdMob)"
+                                if (!isReady(Network.MY_TARGET)) status = "готова (AdMob)"
                             }
                         }
                     }
@@ -158,7 +171,7 @@ class AdsBridge(
                         activity.runOnUiThread {
                             if (!destroyed) {
                                 admobLoading = false
-                                status = "AdMob недоступен (${error.code})"
+                                if (!isReady(Network.MY_TARGET)) status = "AdMob недоступен (${error.code})"
                                 Log.i(TAG, "AdMob error ${error.code}: ${error.message}")
                                 scheduleRetry(retryAdMob)
                             }
@@ -168,7 +181,7 @@ class AdsBridge(
             )
         } catch (e: Throwable) {
             admobLoading = false
-            status = "ошибка AdMob: ${e.message}"
+            if (!isReady(Network.MY_TARGET)) status = "ошибка AdMob: ${e.message}"
             Log.w(TAG, "loadAdMob: ${e.message}")
             scheduleRetry(retryAdMob)
         }
@@ -178,9 +191,12 @@ class AdsBridge(
         if (destroyed || myTargetSlotId <= 0 || myTargetLoading || myTargetAd != null) return
         handler.removeCallbacks(retryMyTarget)
         myTargetLoading = true
-        status = "загрузка myTarget"
+        if (!isReady(Network.ADMOB)) status = "загрузка VK"
         var current: MyTargetRewardedAd? = null
         try {
+            if (!MyTargetManager.isSdkInitialized()) {
+                MyTargetManager.initSdk(activity.applicationContext)
+            }
             val ad = MyTargetRewardedAd(myTargetSlotId, activity)
             current = ad
             myTargetAd = ad
@@ -189,13 +205,15 @@ class AdsBridge(
                     activity.runOnUiThread {
                         if (!destroyed && myTargetAd === rewardedAd && myTargetLoading) {
                             myTargetLoading = false
-                            status = "готова (myTarget)"
+                            status = "готова (VK)"
+                            Log.i(TAG, "myTarget loaded (slot=$myTargetSlotId)")
                         }
                     }
                 }
 
                 override fun onNoAd(reason: IAdLoadingError, rewardedAd: MyTargetRewardedAd) {
-                    activity.runOnUiThread { finishMyTarget(rewardedAd, "myTarget: ${reason.message}") }
+                    Log.i(TAG, "myTarget noAd (${reason.code}): ${reason.message}")
+                    activity.runOnUiThread { finishMyTarget(rewardedAd, "VK: ${reason.message} (${reason.code})") }
                 }
 
                 override fun onClick(rewardedAd: MyTargetRewardedAd) {}
@@ -207,7 +225,8 @@ class AdsBridge(
                 }
 
                 override fun onFailedToShow(rewardedAd: MyTargetRewardedAd) {
-                    activity.runOnUiThread { finishMyTarget(rewardedAd, "ошибка показа myTarget") }
+                    Log.w(TAG, "myTarget failedToShow (slot=$myTargetSlotId)")
+                    activity.runOnUiThread { finishMyTarget(rewardedAd, "ошибка показа VK") }
                 }
 
                 override fun onDismiss(rewardedAd: MyTargetRewardedAd) {
@@ -260,7 +279,7 @@ class AdsBridge(
         if (dismissed) {
             loadMyTarget()
         } else {
-            status = error ?: "myTarget не показан"
+            status = error ?: "VK не показан"
             scheduleRetry(retryMyTarget)
         }
         if (wasShowing) {
@@ -269,7 +288,12 @@ class AdsBridge(
     }
 
     @JavascriptInterface
-    fun status(): String = status
+    fun status(): String = when {
+        myTargetSlotId <= 0 && !admobEnabled -> "отключена"
+        isReady(Network.MY_TARGET) -> "готова (VK)"
+        isReady(Network.ADMOB) -> "готова (AdMob)"
+        else -> status
+    }
 
     @JavascriptInterface
     fun showRewarded(requestId: Int) {
@@ -286,16 +310,14 @@ class AdsBridge(
             activeRequestId = requestId
             triedFallback = false
             ++showGen
-            if (!isReady(Network.MY_TARGET) && !isReady(Network.ADMOB)) {
-                loadMyTarget()
-                loadAdMob()
-            }
+            if (!isReady(Network.MY_TARGET)) loadMyTarget()
+            if (admobEnabled && !isReady(Network.ADMOB)) loadAdMob()
             waitAndShow(8)
         }
     }
 
     private fun isReady(network: Network): Boolean = when (network) {
-        Network.ADMOB -> admobAd != null
+        Network.ADMOB -> admobEnabled && admobAd != null
         Network.MY_TARGET -> myTargetAd != null && !myTargetLoading && !myTargetShowing
     }
 
@@ -303,7 +325,7 @@ class AdsBridge(
         if (destroyed || !showInFlight || generation != showGen) return
         when {
             isReady(Network.MY_TARGET) -> showWhenResumed(Network.MY_TARGET)
-            isReady(Network.ADMOB) -> showWhenResumed(Network.ADMOB)
+            isReady(Network.ADMOB) && (myTargetSlotId <= 0 || !myTargetLoading || triesLeft <= 4) -> showWhenResumed(Network.ADMOB)
             triesLeft <= 0 || (!admobLoading && !myTargetLoading) -> reply(true)
             else -> handler.postDelayed({ waitAndShow(triesLeft - 1, generation) }, 500L)
         }
@@ -382,7 +404,7 @@ class AdsBridge(
         myTargetDisplayed = false
         myTargetEarned = false
         try {
-            current.show()
+            current.show(activity)
         } catch (e: Throwable) {
             Log.w(TAG, "show myTarget: ${e.message}")
             finishMyTarget(current, "ошибка показа myTarget: ${e.message}")
