@@ -211,9 +211,11 @@ export class PenInput {
   private lastTouchAt = -1e9;
   /** Когда от пера последний раз пришло хоть что-то (движение, кнопка), мс. */
   private lastPenSignalAt = performance.now();
-  /** Сколько секунд перо молчит. В браузере — всегда 0. */
+  /** Сколько секунд перо молчит. В браузере — всегда 0.
+   *  Цифровое перо без BLE не «молчит»: у него просто нет этого канала. */
   penSilentFor(): number {
     if (this.state.source !== 'native') return 0;
+    if (this.state.button || !this.everConnected) return 0;
     return (performance.now() - this.lastPenSignalAt) / 1000;
   }
   /** Считать перо «живым» с этого момента (после паузы, отсчёта). */
@@ -488,7 +490,7 @@ export class PenInput {
         btn = !!j.button;
         const dx = typeof j.dx === 'number' && Number.isFinite(j.dx) ? j.dx : 0;
         const dy = typeof j.dy === 'number' && Number.isFinite(j.dy) ? j.dy : 0;
-        if (dx !== 0 || dy !== 0 || btn !== this.prevButton || j.hover) this.lastPenSignalAt = performance.now();
+        if (dx !== 0 || dy !== 0 || btn || btn !== this.prevButton || j.hover) this.lastPenSignalAt = performance.now();
         if (typeof j.connected === 'boolean') {
           if (j.connected) this.everConnected = true;
           s.penLost = this.everConnected && !j.connected;

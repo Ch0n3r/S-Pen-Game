@@ -1,7 +1,7 @@
 import { duel } from '../core/Duel';
 import { owns, Scene, SceneContext } from '../core/Engine';
 import { Shell } from '../core/Shell';
-import { clamp, lerp, makeRng, TAU } from '../core/math';
+import { clamp, damp, lerp, makeRng, TAU } from '../core/math';
 import type { StrokeKind } from '../input/SurfaceInput';
 
 interface NormPt {
@@ -100,6 +100,7 @@ const ARC_SCALE = 10000;
 const FRACTION_SCALE = 65535;
 const STATE_INTERVAL_MS = 55;
 const PATH_INTERVAL_MS = 35;
+const REMOTE_TIP_HALF = 0.022;
 const CONTACT_HEARTBEAT_MS = 220;
 const CONTACT_TIMEOUT_MS = 1200;
 const MAX_SAMPLES = 16;
@@ -177,6 +178,7 @@ export class Inlay implements Scene {
   private hostOpen = false;
   private inputEpoch = 0;
   private hostTips: [BrushTip | null, BrushTip | null] = [null, null];
+  private remoteTipView = { active: false, stage: -1, id: 0, seam: -1, x: 0, y: 0, pressure: 0 };
 
   // Визуальная обратная связь
   private hintText = 'Ведите перо от золотой точки по трещине';
@@ -266,6 +268,7 @@ export class Inlay implements Scene {
     this.cacheKey = '';
     this.slipFxT = 0;
     this.traces[0] = this.traces[1] = this.hostTips[0] = this.hostTips[1] = null;
+    this.remoteTipView.active = false;
   }
 
   private defaultHint(): void {
@@ -305,6 +308,7 @@ export class Inlay implements Scene {
     this.cacheKey = '';
     this.contact = null;
     this.traces[0] = this.traces[1] = this.hostTips[0] = this.hostTips[1] = null;
+    this.remoteTipView.active = false;
     this.defaultHint();
   }
 
@@ -318,6 +322,7 @@ export class Inlay implements Scene {
     if (!this.canTrace || (this.traces[1] && this.shared && now - this.traces[1].heardAt > CONTACT_TIMEOUT_MS)) {
       this.traces[1] = null;
     }
+    this.updateRemoteTipView(dt);
 
     if (playing) {
       this.slipFxT = Math.max(0, this.slipFxT - dt);
@@ -344,10 +349,46 @@ export class Inlay implements Scene {
     this.broadcastBoard();
   }
 
+  private updateRemoteTipView(dt: number): void {
+    const v = this.remoteTipView;
+    if (!this.shared || !this.canTrace) {
+      v.active = false;
+      return;
+    }
+    let id = 0, seam = -1, x = 0, y = 0, pressure = 0;
+    if (this.guest) {
+      const partner = this.hostTips[0];
+      if (!partner) { v.active = false; return; }
+      [id, seam, x, y, pressure] = partner;
+    } else {
+      const remote = this.traces[1];
+      if (!remote) { v.active = false; return; }
+      id = remote.id;
+      seam = remote.seam;
+      x = remote.tip[0];
+      y = remote.tip[1];
+      pressure = remote.tip[2];
+    }
+    if (v.active && v.stage === this.stage && v.id === id && v.seam === seam) {
+      v.x = damp(v.x, x, REMOTE_TIP_HALF, dt);
+      v.y = damp(v.y, y, REMOTE_TIP_HALF, dt);
+      v.pressure = damp(v.pressure, pressure, REMOTE_TIP_HALF, dt);
+    } else {
+      v.active = true;
+      v.stage = this.stage;
+      v.id = id;
+      v.seam = seam;
+      v.x = x;
+      v.y = y;
+      v.pressure = pressure;
+    }
+  }
+
   private finishRound(ctx: SceneContext): void {
     if (this.shell.phase === 'over') return;
     this.endContact(2);
     this.traces[0] = this.traces[1] = null;
+    this.remoteTipView.active = false;
     const player = this.players[this.localPlayer];
     ctx.audio.fail();
     this.shell.finish(ctx, {
@@ -783,6 +824,7 @@ export class Inlay implements Scene {
     this.boardSeq = m.seq;
     this.hostOpen = m.open;
     this.hostTips = [goldTip, silverTip];
+    if (!goldTip || newPlate) this.remoteTipView.active = false;
     this.guestRegistered = m.registered;
     this.players = [p1, p2];
     this.timeLeft = m.clock / 1000;
@@ -854,13 +896,21 @@ export class Inlay implements Scene {
     if (this.canTrace) {
       if (this.guest) {
         const partner = this.hostTips[0];
-        if (partner) this.drawBrush(ctx, lay, GOLD, partner[2], partner[3], partner[4]);
+        if (partner) {
+          const v = this.remoteTipView;
+          const eased = v.active && v.stage === this.stage && v.id === partner[0] && v.seam === partner[1];
+          this.drawBrush(ctx, lay, GOLD, eased ? v.x : partner[2], eased ? v.y : partner[3], eased ? v.pressure : partner[4]);
+        }
         const own = this.contact?.tip;
         if (own) this.drawBrush(ctx, lay, SILVER, own[0], own[1], own[2]);
       } else {
-        for (let i = 0; i < this.traces.length; i++) {
-          const tip = this.traces[i]?.tip;
-          if (tip) this.drawBrush(ctx, lay, i === 0 ? GOLD : SILVER, tip[0], tip[1], tip[2]);
+        const own = this.traces[0]?.tip;
+        if (own) this.drawBrush(ctx, lay, GOLD, own[0], own[1], own[2]);
+        const remote = this.traces[1];
+        if (remote) {
+          const v = this.remoteTipView;
+          const eased = this.shared && v.active && v.stage === this.stage && v.id === remote.id && v.seam === remote.seam;
+          this.drawBrush(ctx, lay, SILVER, eased ? v.x : remote.tip[0], eased ? v.y : remote.tip[1], eased ? v.pressure : remote.tip[2]);
         }
       }
     }

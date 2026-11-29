@@ -98,7 +98,7 @@ export class SkyDrifter implements Scene {
   private trailCount = 0;
   private shell = new Shell('sky', () => this.restart(), () => this.revive());
   private ctxRef: SceneContext | null = null;
-  private rival = { x: 0, y: 0, tx: 0, ty: 0, heading: 0, alive: true, boost: false, shield: 0, at: -Infinity, seq: -1 };
+  private rival = { x: 0, y: 0, tx: 0, ty: 0, heading: 0, th: 0, alive: true, boost: false, shield: 0, at: -Infinity, seq: -1 };
   private duelSeed = 0;
   private flight = { b: false, sh: 0, seed: 0, seq: 0 };
   private claimed = new Set<number>();
@@ -189,6 +189,12 @@ export class SkyDrifter implements Scene {
     this.trailCount = 0;
     this.distance = 0; this.score = 0; this.combo = 1; this.comboTimer = 0;
     this.alive = true; this.deadTimer = 0; this.spawnCursor = SkyDrifter.COLUMN_ORIGIN; this.lastOrbAt = 0; this.lastSpinnerAt = 0;
+    this.rival.x = 0;
+    this.rival.y = 0;
+    this.rival.tx = 0;
+    this.rival.ty = 0;
+    this.rival.heading = 0;
+    this.rival.th = 0;
     this.rival.alive = true;
     this.rival.boost = false;
     this.rival.shield = 0;
@@ -237,6 +243,7 @@ export class SkyDrifter implements Scene {
     if (liveRival) {
       this.rival.x = damp(this.rival.x, this.rival.tx, 0.06, dt);
       this.rival.y = damp(this.rival.y, this.rival.ty, 0.06, dt);
+      this.rival.heading = damp(this.rival.heading, this.rival.heading + angleDiff(this.rival.heading, this.rival.th), 0.06, dt);
     }
     this.drafting = false;
     if (!playing) return;
@@ -601,9 +608,9 @@ export class SkyDrifter implements Scene {
     if (t === 'pos' && finite(x) && finite(y) && finite(a) && typeof b === 'boolean'
       && finite(sh) && Number.isInteger(sh) && sh >= 0 && sh <= 2) {
       const now = performance.now();
-      if (now - rival.at >= 750) { rival.x = x; rival.y = y; }
+      if (now - rival.at >= 750) { rival.x = x; rival.y = y; rival.heading = a; }
       rival.tx = x; rival.ty = y;
-      rival.heading = a;
+      rival.th = a;
       rival.boost = b;
       rival.shield = sh;
       rival.at = now;
@@ -613,6 +620,9 @@ export class SkyDrifter implements Scene {
       rival.seq = seq;
     } else if (t === 'evt' && e === 'crash' && finite(x) && finite(y)) {
       rival.alive = this.drafting = rival.boost = false;
+      rival.x = rival.tx = x;
+      rival.y = rival.ty = y;
+      rival.heading = rival.th;
       rival.seq = seq;
       ctx.r.burst(x, y, 38, 320, '#ff8a5c', 0.8, 160);
     }

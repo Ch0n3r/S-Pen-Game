@@ -24,9 +24,18 @@ const HELP_ROWS: Record<string, HelpRow[]> = {
 };
 
 /** Вся справка по управлению — в одном месте: её показывают и отсчёт, и «?» в меню. */
-export const HELP: Record<string, GameHelp> = Object.fromEntries(
+const HELP: Record<string, GameHelp> = Object.fromEntries(
   GAMES.map((g) => [g.id, { title: g.title, color: g.color, rows: HELP_ROWS[g.id] ?? [] }]),
 );
+
+const TANDEM_LANDER_HELP: GameHelp = {
+  ...HELP.lander,
+  rows: [{ g: 'hold', label: 'кнопка — свой двигатель' }],
+};
+
+export function helpFor(id: string, paired: boolean): GameHelp | undefined {
+  return paired && id === 'lander' ? TANDEM_LANDER_HELP : HELP[id];
+}
 
 /**
  * Перо: остриё в начале координат, корпус уходит вверх. Объёмное —

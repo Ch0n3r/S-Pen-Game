@@ -1,7 +1,7 @@
 import { SceneContext, persist } from './Engine';
 import { clamp, TAU } from './math';
 import { duel } from './Duel';
-import { drawGesture, drawHelpRow, GameHelp, HELP } from './Gestures';
+import { drawGesture, drawHelpRow, GameHelp, helpFor } from './Gestures';
 import { ArcadeMode, GAMES, MODE_LABEL, modeOf } from './ArcadeCatalog';
 
 export type Phase = 'countdown' | 'playing' | 'paused' | 'over';
@@ -68,7 +68,7 @@ export class Shell {
   ) {
     this.mode = modeOf(sceneName);
     const cat = GAMES.find(g => g.id === sceneName);
-    this.info = HELP[sceneName] ?? {
+    this.info = helpFor(sceneName, false) ?? {
       title: cat?.title ?? sceneName.toUpperCase(),
       color: cat?.color ?? SEA_GLASS,
       rows: [],
@@ -207,8 +207,10 @@ export class Shell {
     }
     if (this.phase === 'playing' && duel.connected) duel.reportScore(this.score());
     // В воздушном режиме перо молчит 3с — возможно, разрядилось: пауза и подсказка.
-    // В hover и ink режимах тайм-аута тишины нет.
-    if (this.mode === 'air' && this.phase === 'playing' && ctx.input.penSilentFor() > 3) {
+    // В hover и ink режимах тайм-аута нет. В дуэте пилоты MOON COURIER правят
+    // только кнопками и могут законно не шевелить перо.
+    const idlePauseOk = !(duel.connected && this.sceneName === 'lander');
+    if (this.mode === 'air' && idlePauseOk && this.phase === 'playing' && ctx.input.penSilentFor() > 3) {
       this.penQuiet = true;
       this.pause(ctx);
     }
@@ -431,7 +433,8 @@ export class Shell {
       r.vignette(0.45);
 
       const compact = h <= 360;
-      const hasHints = this.firstCountdown && (this.info.rows.length > 0 || this.promptText.length > 0);
+      const help = helpFor(this.sceneName, this.pairedMatch !== null) ?? this.info;
+      const hasHints = this.firstCountdown && (help.rows.length > 0 || this.promptText.length > 0);
       const cx = w / 2;
       const rad = compact && hasHints ? 36 : 48;
       const cy = hasHints ? (compact ? 58 : Math.min(h * 0.28, 130)) : h / 2;
@@ -461,7 +464,7 @@ export class Shell {
         const pw = Math.min(w - 24, 460);
         const headH = 34;
         const icon = compact ? 42 : 50;
-        const bodyH = this.info.rows.length > 0 ? icon * 1.3 + (compact ? 38 : 44) : 56;
+        const bodyH = help.rows.length > 0 ? icon * 1.3 + (compact ? 38 : 44) : 56;
         const ph = Math.min(h - (cy + rad + 16) - 10, headH + bodyH);
         const px = cx - pw / 2;
         const py = Math.min(h - ph - 10, cy + rad + 18);
@@ -486,10 +489,10 @@ export class Shell {
         g.lineWidth = 1;
         g.beginPath(); g.moveTo(px + 12, py + headH); g.lineTo(px + pw - 12, py + headH); g.stroke();
 
-        if (this.info.rows.length > 0) {
-          const cell = Math.min(130, (pw - 24) / this.info.rows.length);
+        if (help.rows.length > 0) {
+          const cell = Math.min(130, (pw - 24) / help.rows.length);
           const rowY = py + headH + (ph - headH) * 0.44;
-          drawHelpRow(r, this.info, cx, rowY, this.t, cell, icon);
+          drawHelpRow(r, help, cx, rowY, this.t, cell, icon);
         } else if (this.promptText) {
           r.text(this.promptText, cx, py + headH + (ph - headH) / 2, 12.5, SEA_GLASS, 'center', 600);
         }

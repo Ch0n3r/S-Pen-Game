@@ -192,7 +192,7 @@ export class BirdHunt implements Scene {
   private hostPhase = 0; // 0 waiting/paused, 1 playing, 2 between waves, 3 choosing, 4 finished
   private roundCoins = 0;
   private upgradeLog = '';
-  private peer = { ready: false, ax: 0.5, ay: 0.42, muzzle: 0, kick: 0, recoil: 0, spin: 0, heat: 0 };
+  private peer = { ready: false, ax: 0.5, ay: 0.42, tx: 0.5, ty: 0.42, muzzle: 0, kick: 0, recoil: 0, spin: 0, heat: 0 };
   private peerMods = BirdHunt.baseMods();
   private recoil = 0;
   /** Отдача — визуальный подброс прицела, сам затухает. */
@@ -423,7 +423,7 @@ export class BirdHunt implements Scene {
     this.lastPeerEvent = -1;
     this.lastSnapshot = -1; this.snapshotAt = 0; this.snapshotClock = 1 / 18;
     this.hostPhase = 0; this.roundCoins = 0; this.upgradeLog = '';
-    this.peer = { ready: false, ax: 0.5, ay: 0.42, muzzle: 0, kick: 0, recoil: 0, spin: 0, heat: 0 };
+    this.peer = { ready: false, ax: 0.5, ay: 0.42, tx: 0.5, ty: 0.42, muzzle: 0, kick: 0, recoil: 0, spin: 0, heat: 0 };
     this.peerMods = BirdHunt.baseMods();
     this.clouds.length = 0;
     for (let i = 0; i < 7; i++) {
@@ -465,9 +465,13 @@ export class BirdHunt implements Scene {
   }
 
   private acceptPeer(ax: number, ay: number, wpn: Weapon) {
+    if (!this.peer.ready) {
+      this.peer.ax = ax;
+      this.peer.ay = ay;
+    }
     this.peer.ready = true;
-    this.peer.ax = ax;
-    this.peer.ay = ay;
+    this.peer.tx = ax;
+    this.peer.ty = ay;
     if (wpn !== this.peerMods.weapon) this.peerMods = this.modsFromLog(wpn, this.upgradeLog);
   }
 
@@ -929,6 +933,10 @@ export class BirdHunt implements Scene {
     this.kick = damp(this.kick, 0, 0.07, dt);
     this.recoil = damp(this.recoil, 0, 0.08, dt);
     this.muzzle = damp(this.muzzle, 0, 0.04, dt);
+    if (this.peer.ready) {
+      this.peer.ax = damp(this.peer.ax, this.peer.tx, 0.03, dt);
+      this.peer.ay = damp(this.peer.ay, this.peer.ty, 0.03, dt);
+    }
     this.peer.kick = damp(this.peer.kick, 0, 0.07, dt);
     this.peer.recoil = damp(this.peer.recoil, 0, 0.08, dt);
     this.peer.muzzle = damp(this.peer.muzzle, 0, 0.04, dt);

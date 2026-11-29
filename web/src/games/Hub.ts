@@ -4,7 +4,7 @@ import { Scene, SceneContext, gameUnlocked, persist, unlockGame } from '../core/
 import { GAME_PRICES } from '../core/version';
 import { duel } from '../core/Duel';
 import { drawIcon, IconId } from '../core/Icons';
-import { drawGesture, drawHelpRow, HELP } from '../core/Gestures';
+import { drawGesture, drawHelpRow, helpFor } from '../core/Gestures';
 import { buyOrEquip, Item, itemsOf } from '../core/Shop';
 import { clamp, damp, lerp, makeRng, TAU } from '../core/math';
 
@@ -1019,7 +1019,7 @@ export class Hub implements Scene {
     }
 
     r.text(sel.title, w / 2, py + 28, 16, sel.color, 'center', 800);
-    const help = HELP[sel.id];
+    const help = helpFor(sel.id, duel.connected);
     if (help) {
       drawHelpRow(r, help, w / 2, py + ph * 0.44, this.t, Math.min(130, (pw - 30) / help.rows.length), 62);
     } else {

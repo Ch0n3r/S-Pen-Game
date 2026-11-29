@@ -56,6 +56,7 @@ const SURGE_RADIUS = 110;
 const AMBER_COINS = 7;
 const HYDRO_DELAY = 4.5;
 const NET_INTERVAL = 45;
+const PEER_LENS_HALF = 0.022;
 const LENS_TIMEOUT = 235;
 const BLUE = '#9ED8FF';
 const MINT = '#A0F2DB';
@@ -155,7 +156,7 @@ function makePilot(): Pilot {
 }
 
 const lensBoost = (p: Pilot) => (p.perks & WIDE_LENS) !== 0 ? 1.28 : 1;
-const lensRadius = (p: Pilot) => 77 * (0.94 + (1 - p.distance) * 0.12) * lensBoost(p);
+const lensRadius = (p: Pilot, distance = p.distance) => 77 * (0.94 + (1 - distance) * 0.12) * lensBoost(p);
 const lockRadius = (s: Specimen) => s.r + 12;
 const targetCountFor = (board: number) => board === 1 ? 2 : board <= 3 ? 3 : 4;
 const decoyCountFor = (board: number) => board === 1 ? 3 : Math.min(7, 3 + board);
@@ -464,6 +465,7 @@ export class Echo implements Scene {
   private linked = false;
   private seat: Seat = 0;
   private pilots: [Pilot, Pilot] = [makePilot(), makePilot()];
+  private peerView = { x: CHART_W / 2, y: CHART_H / 2, distance: 0.4, active: false };
   private sentSeq = 0;
   private receivedSeq = 0;
   private receivedAt = -Infinity;
@@ -534,6 +536,7 @@ export class Echo implements Scene {
       | (owns(ctx.save, 'echo_focus') ? FAST_FOCUS : 0)
       | (owns(ctx.save, 'echo_time') ? EXTRA_TIME : 0);
     this.pilots = [makePilot(), makePilot()];
+    this.peerView.active = false;
     this.self.perks = perks;
     this.sentSeq = this.receivedSeq = 0;
     this.nextPacketAt = this.receivedAt = -Infinity;
@@ -771,13 +774,20 @@ export class Echo implements Scene {
         resetScan(this.self);
       }
     }
+    this.updatePeerView(playing, dt);
 
     if (this.linked && this.seat === 1) {
       if (!this.over) {
         if (!wasOn && this.self.on) this.nextPacketAt = -Infinity;
         this.sendHover(wasOn && !this.self.on);
       }
-      if (playing && this.hostPlaying) this.animate(dt);
+      if (playing && this.hostPlaying) {
+        if (this.hasHovered && this.boardClearT <= 0 && this.timeLeft > 0) {
+          this.boardAge += dt;
+          this.movePlumes();
+        }
+        this.animate(dt);
+      }
       return;
     }
 
@@ -819,6 +829,23 @@ export class Echo implements Scene {
     }
     p.on = true;
     p.distance = Number.isFinite(surface.distance) ? clamp(surface.distance, 0, 1) : 0.4;
+  }
+
+  private updatePeerView(playing: boolean, dt: number) {
+    if (!this.linked || !this.peer.on || !playing || this.over || (this.seat === 1 && !this.hostPlaying)) {
+      this.peerView.active = false;
+      return;
+    }
+    if (!this.peerView.active) {
+      this.peerView.x = this.peer.x;
+      this.peerView.y = this.peer.y;
+      this.peerView.distance = this.peer.distance;
+      this.peerView.active = true;
+    } else {
+      this.peerView.x = damp(this.peerView.x, this.peer.x, PEER_LENS_HALF, dt);
+      this.peerView.y = damp(this.peerView.y, this.peer.y, PEER_LENS_HALF, dt);
+      this.peerView.distance = damp(this.peerView.distance, this.peer.distance, PEER_LENS_HALF, dt);
+    }
   }
 
   private tickChart(ctx: SceneContext, dt: number) {
@@ -1159,6 +1186,7 @@ export class Echo implements Scene {
       if (!m.on) {
         guest.stroke = m.stroke;
         dropLens(guest);
+        this.peerView.active = false;
         return;
       }
       guest.x = m.x * CHART_W;
@@ -1168,6 +1196,7 @@ export class Echo implements Scene {
         resetScan(guest);
         guest.prevX = guest.x;
         guest.prevY = guest.y;
+        this.peerView.active = false;
       }
       guest.stroke = m.stroke;
       guest.on = true;
@@ -1211,6 +1240,7 @@ export class Echo implements Scene {
     p.y = lens[1] * CHART_H;
     p.distance = lens[2];
     p.on = playing && lens[3];
+    if (!p.on || board !== this.board) this.peerView.active = false;
     p.perks = lens[4];
     ctx.save.coins += guest[3] - this.self.coins;
     const scanning = this.self.on && this.shell.phase === 'playing' && ctx.input.surface.phase === 'hover'
@@ -1261,8 +1291,11 @@ export class Echo implements Scene {
     const live = this.shell.phase === 'playing' && !this.over && (!this.linked || this.seat === 0 || this.hostPlaying);
     const mine = live && this.self.on && ctx.input.surface.phase === 'hover';
     const theirs = live && this.linked && this.peer.on;
-    const ownRadius = lensRadius(this.self), peerRadius = lensRadius(this.peer);
-    const cross = mine && theirs && Math.hypot(this.self.x - this.peer.x, this.self.y - this.peer.y) < ownRadius + peerRadius;
+    const peerX = this.peerView.active ? this.peerView.x : this.peer.x;
+    const peerY = this.peerView.active ? this.peerView.y : this.peer.y;
+    const peerDist = this.peerView.active ? this.peerView.distance : this.peer.distance;
+    const ownRadius = lensRadius(this.self), peerRadius = lensRadius(this.peer, peerDist);
+    const cross = mine && theirs && Math.hypot(this.self.x - peerX, this.self.y - peerY) < ownRadius + peerRadius;
 
     r.clear('#0C1F2E');
     r.camera();
@@ -1277,14 +1310,14 @@ export class Echo implements Scene {
     g.strokeRect(0.75, 0.75, CHART_W - 1.5, CHART_H - 1.5);
 
     if (mine) r.glow(this.self.x, this.self.y, ownRadius * 1.22, BLUE, 0.21);
-    if (theirs) r.glow(this.peer.x, this.peer.y, peerRadius * 1.22, VIOLET, 0.17);
+    if (theirs) r.glow(peerX, peerY, peerRadius * 1.22, VIOLET, 0.17);
     if (cross) {
       g.save();
       g.beginPath();
       g.arc(this.self.x, this.self.y, ownRadius, 0, TAU);
       g.clip();
       g.globalAlpha = 0.11 + 0.065 * (1 + Math.sin(this.t * 10));
-      r.circle(this.peer.x, this.peer.y, peerRadius, MINT);
+      r.circle(peerX, peerY, peerRadius, MINT);
       g.restore();
     }
 
@@ -1296,7 +1329,7 @@ export class Echo implements Scene {
       r.ring(p.x, p.y, p.maxR * (0.16 + 0.84 * life), p.color, 1.7);
     }
     g.globalAlpha = 1;
-    if (theirs) this.drawLens(ctx, this.peer, peerRadius, false);
+    if (theirs) this.drawLens(ctx, this.peer, peerRadius, false, peerX, peerY);
     if (mine) {
       this.drawLens(ctx, this.self, ownRadius, true);
       if (target && this.board > 1 && this.timeSinceFind >= HYDRO_DELAY && this.self.scan === -1) {
@@ -1430,9 +1463,8 @@ export class Echo implements Scene {
     }
   }
 
-  private drawLens(ctx: SceneContext, p: Pilot, radius: number, mine: boolean) {
+  private drawLens(ctx: SceneContext, p: Pilot, radius: number, mine: boolean, x = p.x, y = p.y) {
     const g = ctx.r.ctx;
-    const { x, y } = p;
     g.save();
     g.globalAlpha = 1 - 0.43 * this.mudAt(x, y);
     g.strokeStyle = mine ? p.warning > 0 ? COPPER : p.scan !== -1 ? MINT : BLUE : VIOLET;

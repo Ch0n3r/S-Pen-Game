@@ -6,23 +6,26 @@ import { createTestDevice, serverOptions } from './peer-fixture.mjs';
 const airGames = ['sky', 'race', 'hunt', 'runes', 'maze', 'blocks', 'lander'];
 const otherScenes = ['title', 'hub', 'shoal', 'echo', 'inlay', 'regatta', 'other'];
 const warning = 'Отведи S Pen от экрана';
-let vite, Engine, Renderer, PenInput;
+let vite, Engine, Renderer, PenInput, Shell;
 
 before(async () => {
   vite = await createServer(serverOptions());
   ({ Engine } = await vite.ssrLoadModule('/src/core/Engine.ts'));
   ({ Renderer } = await vite.ssrLoadModule('/src/core/Renderer.ts'));
   ({ PenInput } = await vite.ssrLoadModule('/src/input/PenInput.ts'));
+  ({ Shell } = await vite.ssrLoadModule('/src/core/Shell.ts'));
 });
 after(async () => { await vite?.close(); });
 
 function setup(t, initialScene = 'sky') {
   const { win, doc, canvas, listen, storage } = createTestDevice();
   let nextFrame, updated = 0, suspended = 0;
+  let time = performance.now();
   const restore = [];
   t.after(() => { for (const undo of restore.reverse()) undo(); });
   for (const [key, value] of Object.entries({
     window: win, document: doc, localStorage: storage, addEventListener: listen, devicePixelRatio: 1,
+    performance: { now: () => time },
     requestAnimationFrame: cb => { nextFrame = cb; return 1; },
   })) {
     const previous = Object.getOwnPropertyDescriptor(globalThis, key);
@@ -31,7 +34,7 @@ function setup(t, initialScene = 'sky') {
   }
   const input = new PenInput(canvas);
   const r = new Renderer(canvas);
-  const engine = new Engine(input, r, { music() {}, setMusicOn() {} });
+  const engine = new Engine(input, r, { music() {}, setMusicOn() {}, musicLevel() {}, beep() {}, tick() {} });
   for (const name of [...airGames, ...otherScenes]) {
     engine.register({
       name, enter() {}, update() { updated++; }, render(ctx) { ctx.r.clear('#10283a'); },
@@ -41,10 +44,9 @@ function setup(t, initialScene = 'sky') {
   const text = [];
   r.ctx.fillText = label => text.push(label);
   engine.start(initialScene);
-  let time = performance.now();
   return {
     win, doc, engine, input,
-    native(payload) { win.SPenNative = { pollState: () => JSON.stringify(payload) }; },
+    native(payload) { win.SPenNative = { pollState: () => JSON.stringify(payload), calibrate() {} }; },
     brokenNative() { win.SPenNative = { pollState: () => '{' }; },
     pointer(type, pointerType = 'pen', props = {}) {
       canvas.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), {
@@ -63,6 +65,31 @@ function setup(t, initialScene = 'sky') {
     updates: () => updated,
   };
 }
+
+it('does not pause for an idle digitizer-only pen or a held remote button', t => {
+  const rig = setup(t, 'hub');
+  const shell = new Shell('lander', () => {});
+  rig.engine.register({
+    name: 'lander', enter(ctx) { shell.begin(ctx, 0); },
+    update(ctx, dt) { shell.update(ctx, dt); }, render() {},
+  });
+  rig.native({ connected: false });
+  rig.engine.switchTo('lander');
+  for (let i = 0; i < 240; i++) rig.frame(false);
+  assert.equal(shell.phase, 'playing', 'a device without a remote pen is not a lost connection');
+
+  rig.native({ connected: true, button: true });
+  for (let i = 0; i < 240; i++) rig.frame(false);
+  assert.equal(shell.phase, 'playing', 'holding the remote button is active control even without motion');
+
+  rig.native({ connected: true, button: false });
+  rig.frame(false);
+  assert.equal(shell.phase, 'playing', 'releasing the remote button does not immediately pause');
+
+  for (let i = 0; i < 240; i++) rig.frame(false);
+  assert.equal(shell.phase, 'paused', 'ordinary solo inactivity still pauses');
+  assert.equal(shell.penQuiet, true, 'ordinary solo inactivity sets penQuiet');
+});
 
 it('shows the warning only for the seven catalog air games', t => {
   const rig = setup(t);

@@ -121,7 +121,7 @@ export async function openPeerRig() {
   let frame = 60;
   return {
     close: () => Promise.all([left.close(), right.close()]),
-    async play(name, exercise, { guestChoice, watchControl = false } = {}) {
+    async play(name, exercise, { guestChoice, watchControl = false, stateLink } = {}) {
       const devices = [createTestDevice(), createTestDevice()];
       let active = devices[0];
       const select = d => { active = d; };
@@ -153,11 +153,28 @@ export async function openPeerRig() {
         const host = boot(devices[0], hostModules, select); peers.push(host);
         const guest = boot(devices[1], guestModules, select); peers.push(guest);
         const inbox = [[], []];
+        const delayed = [[], []];
         const controls = [];
+        const isStatePacket = packet => packet.t === 'state' || packet.t === 'in' || packet.t === 'pos';
         const enqueue = to => json => {
+          const packet = (watchControl || stateLink) ? JSON.parse(json) : null;
+          if (stateLink && isStatePacket(packet)) {
+            const info = {
+              to: peers[to],
+              toRole: to === 0 ? 'host' : 'guest',
+              fromRole: to === 0 ? 'guest' : 'host',
+              packet,
+              frame,
+            };
+            if (stateLink.drop?.(info)) return;
+            const delay = typeof stateLink.delay === 'function' ? stateLink.delay(info) : (stateLink.delay ?? 0);
+            if (delay > 0) {
+              delayed[to].push({ at: frame + delay, json, info });
+              return;
+            }
+          }
           inbox[to].push(json);
           if (!watchControl) return;
-          const packet = JSON.parse(json);
           if (['start', 'start_request', 'restart', 'restart_request', 'done'].includes(packet.t)) {
             controls.push({ to: peers[to], packet, redeliver: () => inbox[to].push(json) });
           }
@@ -167,11 +184,40 @@ export async function openPeerRig() {
         function deliver() {
           // FIFO with one delivery boundary per frame. Replies (and new
           // snapshots) cannot sneak through a synchronous recursive link.
-          const batches = inbox.map(queue => queue.splice(0));
-          for (const [i, batch] of batches.entries()) {
+          const batches = inbox.map((queue, i) => {
+            const due = [];
+            if (delayed[i].length > 0) {
+              const keep = [];
+              for (const item of delayed[i]) {
+                if (item.at <= frame) due.push(item);
+                else keep.push(item);
+              }
+              delayed[i] = keep;
+            }
+            return { due, immediate: queue.splice(0) };
+          });
+          for (const [i, { due, immediate }] of batches.entries()) {
             select(peers[i]);
-            for (const json of batch) {
+            for (const item of due) {
+              assert.equal(typeof item.json, 'string', 'transport carries serialized packets, not object references');
+              stateLink?.onDeliver?.({ ...item.info, deliveredAt: frame });
+              peers[i].duel.injectMessage(item.json);
+            }
+            for (const json of immediate) {
               assert.equal(typeof json, 'string', 'transport carries serialized packets, not object references');
+              if (stateLink?.onDeliver) {
+                const packet = JSON.parse(json);
+                if (isStatePacket(packet)) {
+                  stateLink.onDeliver({
+                    to: peers[i],
+                    toRole: i === 0 ? 'host' : 'guest',
+                    fromRole: i === 0 ? 'guest' : 'host',
+                    packet,
+                    frame,
+                    deliveredAt: frame,
+                  });
+                }
+              }
               peers[i].duel.injectMessage(json);
             }
           }

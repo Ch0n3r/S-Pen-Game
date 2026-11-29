@@ -21,6 +21,7 @@ const CONE_DOT = Math.cos(CONE_HALF);
 const SURGE_TIME = 1;
 const SURGE_RADIUS = 172;
 const HOVER_TTL_MS = 250;
+const HOST_LURE_HALF = 0.022;
 const NET_UNIT = 1000;
 
 const SEA_GLASS = '#A0F2DB';
@@ -225,6 +226,7 @@ export class Shoal implements Scene {
 
   private nurseries: [Nursery, Nursery] = [newNursery(), newNursery()];
   private lures: [Lure, Lure] = [newLure(), newLure()];
+  private hostLureView = { x: 0, y: 0, active: false };
   private paired = false;
   private local: Player = 0;
   private roundSeed = 0;
@@ -591,6 +593,7 @@ export class Shoal implements Scene {
   }
 
   private clearLure(lure: Lure) {
+    if (lure === this.lures[0]) this.hostLureView.active = false;
     lure.active = false;
     lure.glow = lure.vx = lure.vy = lure.speed = lure.jerk = 0;
   }
@@ -1124,8 +1127,16 @@ export class Shoal implements Scene {
     const sx = this.w / NET_UNIT, sy = this.h / NET_UNIT;
     const remote = this.lures[0];
     this.setPerks(0, m.l[3]);
-    if (this.hostRunning && m.l[2] === 1) this.aimLure(remote, m.l[0] * sx, m.l[1] * sy, 0.05);
-    else this.clearLure(remote);
+    const wasActive = remote.active;
+    if (this.hostRunning && m.l[2] === 1) {
+      const tx = m.l[0] * sx, ty = m.l[1] * sy;
+      this.aimLure(remote, tx, ty, 0.05);
+      if (!wasActive) {
+        this.hostLureView.x = tx;
+        this.hostLureView.y = ty;
+        this.hostLureView.active = true;
+      }
+    } else this.clearLure(remote);
 
     for (let i = 0; i < 2; i++) {
       const n = this.nurseries[i];
@@ -1202,6 +1213,19 @@ export class Shoal implements Scene {
       p.angle += angleDiff(p.angle, p.targetAngle) * mix;
     }
     for (const j of this.jellies) this.interpolatePose(j, mix);
+    const hostLure = this.lures[0];
+    if (hostLure.active) {
+      if (!this.hostLureView.active) {
+        this.hostLureView.x = hostLure.x;
+        this.hostLureView.y = hostLure.y;
+        this.hostLureView.active = true;
+      } else {
+        this.hostLureView.x = damp(this.hostLureView.x, hostLure.x, HOST_LURE_HALF, dt);
+        this.hostLureView.y = damp(this.hostLureView.y, hostLure.y, HOST_LURE_HALF, dt);
+      }
+    } else {
+      this.hostLureView.active = false;
+    }
   }
 
   private interpolatePose(p: Pose, mix: number) {
@@ -1696,16 +1720,18 @@ export class Shoal implements Scene {
     const radius = this.lureRadius(lure);
     const prox = 1 - lure.distance * 0.45;
     const a = lure.glow;
-    r.glow(lure.x, lure.y, radius * 0.73, lure.color, 0.30 * a * prox);
-    r.glow(lure.x, lure.y, 25, lure.color, 0.52 * a);
+    const x = this.local === 1 && player === 0 && this.hostLureView.active ? this.hostLureView.x : lure.x;
+    const y = this.local === 1 && player === 0 && this.hostLureView.active ? this.hostLureView.y : lure.y;
+    r.glow(x, y, radius * 0.73, lure.color, 0.30 * a * prox);
+    r.glow(x, y, 25, lure.color, 0.52 * a);
     g.globalAlpha = 0.28 * a;
-    r.ring(lure.x, lure.y, radius, lure.color, 1);
+    r.ring(x, y, radius, lure.color, 1);
     g.globalAlpha = 0.62 * a;
-    r.ring(lure.x, lure.y, 19 + Math.sin(this.t * 4) * 2, lure.color, 1.4);
+    r.ring(x, y, 19 + Math.sin(this.t * 4) * 2, lure.color, 1.4);
     g.globalAlpha = a;
-    r.circle(lure.x, lure.y, 4.5 + prox * 2, lure.color);
-    r.circle(lure.x, lure.y, 2.1, PAPER);
-    if (this.paired) r.label(`P${player + 1}`, lure.x, lure.y + 26, 11, TEAM[player], 'center', 800);
+    r.circle(x, y, 4.5 + prox * 2, lure.color);
+    r.circle(x, y, 2.1, PAPER);
+    if (this.paired) r.label(`P${player + 1}`, x, y + 26, 11, TEAM[player], 'center', 800);
     g.globalAlpha = 1;
   }
 

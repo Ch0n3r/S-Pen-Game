@@ -165,6 +165,92 @@ describe('linked peers through real arcade scenes', { concurrency: false }, () =
       'the guest receives the authoritative spell effect');
   });
 
+  function withCanvasTransform(peer, onDraw) {
+    const r = peer.ctx.r;
+    const g = r.ctx;
+    const orig = {
+      save: g.save, restore: g.restore, setTransform: g.setTransform,
+      transform: g.transform, translate: g.translate, rotate: g.rotate, scale: g.scale,
+    };
+    let m = [1, 0, 0, 1, 0, 0];
+    const stack = [];
+    const mul = (a, b) => [
+      a[0] * b[0] + a[2] * b[1],
+      a[1] * b[0] + a[3] * b[1],
+      a[0] * b[2] + a[2] * b[3],
+      a[1] * b[2] + a[3] * b[3],
+      a[0] * b[4] + a[2] * b[5] + a[4],
+      a[1] * b[4] + a[3] * b[5] + a[5],
+    ];
+    const pt = (x, y) => ({ x: m[0] * x + m[2] * y + m[4], y: m[1] * x + m[3] * y + m[5] });
+    g.save = () => { stack.push([...m]); orig.save(); };
+    g.restore = () => { m = stack.pop() ?? m; orig.restore(); };
+    g.setTransform = (a, b, c, d, e, f) => { m = [a, b, c, d, e, f]; orig.setTransform(a, b, c, d, e, f); };
+    g.transform = (a, b, c, d, e, f) => { m = mul(m, [a, b, c, d, e, f]); orig.transform(a, b, c, d, e, f); };
+    g.translate = (x, y) => { m = mul(m, [1, 0, 0, 1, x, y]); orig.translate(x, y); };
+    g.rotate = rad => { const c = Math.cos(rad), s = Math.sin(rad); m = mul(m, [c, s, -s, c, 0, 0]); orig.rotate(rad); };
+    g.scale = (sx, sy) => { m = mul(m, [sx, 0, 0, sy, 0, 0]); orig.scale(sx, sy); };
+    const cleanup = onDraw(r, () => m, pt);
+    try { peer.draw(); } finally {
+      cleanup();
+      Object.assign(g, orig);
+    }
+  }
+
+  function captureInkRunesPartnerCursor(peer) {
+    let cursor = null;
+    withCanvasTransform(peer, (r, _getM, pt) => {
+      const ring = r.ring;
+      r.ring = function (x, y, rad, color, width) {
+        if (color === '#d8c8ff' && (rad === 7 || rad === 10)) {
+          const p = pt(x, y);
+          cursor = { x: p.x / r.dpr, y: p.y / r.dpr };
+        }
+        return ring.call(r, x, y, rad, color, width);
+      };
+      return () => { r.ring = ring; };
+    });
+    return cursor;
+  }
+
+  it('Ink Runes smooths the partner cursor on frames between 50ms snapshots', () => {
+    const deliveredFrames = new Set();
+    let frameIndex = 0;
+    return rig.play('InkRunes', ({ host, guest, step, until }) => {
+      until(() => host.scene.shell.phase === 'playing', 90, 'countdown over');
+      guest.pen('move', 0.2, 0.5);
+      step(8);
+      const initial = captureInkRunesPartnerCursor(host);
+      assert.ok(initial, 'host renders the initial partner cursor');
+
+      const positions = [initial];
+      let interSnapshotMoves = 0;
+      let quietFrames = 0;
+      for (let i = 1; i <= 15; i++) {
+        frameIndex = i;
+        guest.pen('move', 0.2 + i * 0.035, 0.5);
+        step(1);
+        const pos = captureInkRunesPartnerCursor(host);
+        assert.ok(pos, `partner cursor rendered on frame ${i}`);
+        if (!deliveredFrames.has(i)) {
+          quietFrames++;
+          if (distance(pos, positions.at(-1)) > 0.2) interSnapshotMoves++;
+        }
+        positions.push(pos);
+      }
+      assert.ok(quietFrames >= 6, 'multiple frames occurred between 50ms state snapshots');
+      assert.equal(interSnapshotMoves, quietFrames,
+        'partner cursor draw coordinates advance on every frame between 50ms snapshots');
+      assert.ok(positions.at(-1).x > initial.x + 150, 'partner cursor tracked across the screen');
+    }, {
+      stateLink: {
+        onDeliver({ toRole }) {
+          if (toRole === 'host' && frameIndex > 0) deliveredFrames.add(frameIndex);
+        },
+      },
+    });
+  });
+
   scene('MarbleMaze', 'Marble Maze moves the remote marble on the shared maze, not the idle host marble', ({ host, guest, step, until }) => {
     const h = host.scene, g = guest.scene;
     assert.deepEqual(g.segs, h.segs, 'same walls on both devices');
@@ -242,10 +328,7 @@ describe('linked peers through real arcade scenes', { concurrency: false }, () =
   scene('MoonCourier', 'Moon Courier renders identical coasting landing preview whether throttle is held or released', ({ host, guest, step }) => {
     const h = host.scene;
     const startY = h.y;
-    host.pen('move', 0.3, 0.5);
-    host.pen('move', 0.7, 0.5);
     host.key('Space', true);
-    guest.key('Space', true);
     step(18);
     assert.ok(!h.landed && h.y < startY - 2 && Math.abs(h.vx) > 1, 'airborne with lateral motion');
     assert.ok(h.thrusting && host.ctx.pen.button, 'throttle is actively held');
@@ -279,6 +362,266 @@ describe('linked peers through real arcade scenes', { concurrency: false }, () =
     assert.notDeepEqual(updated.points, held.points, 'forecast updates when velocity changes');
     assert.ok(distance(updated.touchdown, held.touchdown) > 1, 'touchdown shifts when velocity changes');
   });
+
+  function captureMoonCourierDraw(peer) {
+    let cargoScreen = null, cargoWorld = null, angle = null, p1Pod = null, p2Pod = null;
+    withCanvasTransform(peer, (r, getM, pt) => {
+      const { roundRect, circle } = r;
+      r.roundRect = (x, y, w, h, rad, color, stroke) => {
+        if (color === '#ffcc00' && w === 10 && h === 8) {
+          const m = getM();
+          const s = pt(x + w / 2, y + h / 2);
+          cargoScreen = s;
+          cargoWorld = {
+            x: (s.x / r.dpr - r.width / 2 - r.shakeX) / r.camZoom + r.camX,
+            y: (s.y / r.dpr - r.height / 2 - r.shakeY) / r.camZoom + r.camY,
+          };
+          angle = Math.atan2(m[1], m[0]);
+        }
+        return roundRect.call(r, x, y, w, h, rad, color, stroke);
+      };
+      r.circle = (x, y, rad, color) => {
+        if (rad === 3.2) {
+          if (color === '#00e5ff') p1Pod = pt(x, y);
+          else if (color === '#ffb347') p2Pod = pt(x, y);
+        }
+        return circle.call(r, x, y, rad, color);
+      };
+      return () => { r.roundRect = roundRect; r.circle = circle; };
+    });
+    return cargoScreen ? { cargoScreen, cargoWorld, angle, p1Pod, p2Pod } : null;
+  }
+
+  scene('MoonCourier', 'Moon Courier ignores both pens’ motion and banks independently per side button', ({ host, guest, step, until }) => {
+    host.win.SPenNative = { pollState: () => '{"connected":true}' };
+    step(240);
+    assert.equal(host.scene.shell.phase, 'playing', 'an idle button-only pilot does not pause');
+    delete host.win.SPenNative;
+    const startDraw = captureMoonCourierDraw(host);
+    assert.ok(startDraw, 'host draws initial craft');
+
+    // Fire both engines equally while sweeping both pens horizontally.
+    host.key('Space', true);
+    guest.key('Space', true);
+    for (let i = 0; i < 4; i++) {
+      host.pen('move', 0.2 + i * 0.2, 0.5);
+      guest.pen('move', 0.8 - i * 0.2, 0.5);
+      step(6);
+    }
+    const dualHost = captureMoonCourierDraw(host);
+    const dualGuest = captureMoonCourierDraw(guest);
+    assert.ok(dualHost && dualGuest, 'both peers draw airborne craft');
+    assert.ok(dualHost.cargoWorld.y < startDraw.cargoWorld.y - 5, 'craft lifted off');
+    near(dualHost.angle, 0, 0.05, 'host draw angle unaffected by both pens’ motion');
+    near(dualGuest.angle, 0, 0.05, 'guest draw angle unaffected by both pens’ motion');
+    assert.ok(Math.abs(dualHost.cargoWorld.x - startDraw.cargoWorld.x) < 10,
+      'both engines together do not translate the craft off the pad');
+
+    // Left engine only (host button) banks positively.
+    guest.key('Space', false);
+    step(16);
+    const leftHost = captureMoonCourierDraw(host);
+    const leftGuest = captureMoonCourierDraw(guest);
+    assert.ok(leftHost.angle > 0.08 && leftGuest.angle > 0.08,
+      `left button banks both rendered craft positively (${leftHost.angle}, ${leftGuest.angle})`);
+    assert.ok(leftHost.p1Pod.y < leftHost.p2Pod.y && leftGuest.p1Pod.y < leftGuest.p2Pod.y,
+      'left pod rises above right pod on both renders');
+
+    // Right engine only (guest button) banks negatively past neutral.
+    host.key('Space', false);
+    guest.key('Space', true);
+    step(36);
+    guest.key('Space', false);
+    const rightHost = captureMoonCourierDraw(host);
+    const rightGuest = captureMoonCourierDraw(guest);
+    assert.ok(rightHost.angle < -0.08 && rightGuest.angle < -0.08,
+      `right button banks both rendered craft negatively (${rightHost.angle}, ${rightGuest.angle})`);
+    assert.ok(rightHost.p2Pod.y < rightHost.p1Pod.y && rightGuest.p2Pod.y < rightGuest.p1Pod.y,
+      'right pod rises above left pod on both renders');
+
+    // Один двигатель уводит корабль вбок: 96 кадров тяги левым, отключение —
+    // и модуль разбивается далеко от стартовой площадки.
+    guest.key('Space', false);
+    step(12);
+    host.key('Space', true);
+    step(96);
+    host.key('Space', false);
+    const homeX = host.scene.pads[host.scene.homePad].x;
+    until(() => host.scene.dead > 0, 360, 'one engine carries the craft into terrain');
+    assert.ok(Math.abs(host.scene.x - homeX) > 100,
+      `single-engine flight crashed far from the pad (offset ${Math.abs(host.scene.x - homeX).toFixed(0)})`);
+  });
+
+  it('Moon Courier moves the guest hull smoothly between 50ms snapshots and under bounded delay and drop', async () => {
+    let stepIdx = 0;
+    const delivered = new Set();
+    await rig.play('MoonCourier', ({ host, guest, step }) => {
+      host.key('Space', true);
+      step(22);
+      let prev = captureMoonCourierDraw(guest);
+      assert.ok(prev, 'guest draws airborne hull');
+      let quietFrames = 0;
+      let movedQuiet = 0;
+      for (let i = 1; i <= 12; i++) {
+        stepIdx = i;
+        step(1);
+        const cur = captureMoonCourierDraw(guest);
+        assert.ok(cur, `guest draws hull on frame ${i}`);
+        if (!delivered.has(i)) {
+          quietFrames++;
+          if (distance(cur.cargoWorld, prev.cargoWorld) > 0.05) movedQuiet++;
+        }
+        prev = cur;
+      }
+      host.key('Space', false);
+      assert.ok(quietFrames >= 5, 'multiple frames occurred between 50ms snapshots');
+      assert.equal(movedQuiet, quietFrames,
+        'guest hull draw coordinates move on every frame between 50ms snapshots');
+    }, {
+      stateLink: {
+        onDeliver({ toRole }) {
+          if (toRole === 'guest' && stepIdx > 0) delivered.add(stepIdx);
+        },
+      },
+    });
+
+    let guestSnapshots = 0;
+    await rig.play('MoonCourier', ({ host, guest, step }) => {
+      host.key('Space', true);
+      step(22);
+      let prev = captureMoonCourierDraw(guest);
+      assert.ok(prev, 'guest draws hull under delay/drop');
+      let maxErr = 0;
+      for (let i = 1; i <= 18; i++) {
+        step(1);
+        const gDraw = captureMoonCourierDraw(guest);
+        const hDraw = captureMoonCourierDraw(host);
+        assert.ok(gDraw && hDraw, `both draw hull on delayed/dropped frame ${i}`);
+        assert.ok(distance(gDraw.cargoWorld, prev.cargoWorld) > 0.05,
+          `guest hull keeps moving on frame ${i} despite 2-frame delay and 1/3 packet drop`);
+        maxErr = Math.max(maxErr, distance(gDraw.cargoWorld, hDraw.cargoWorld));
+        prev = gDraw;
+      }
+      host.key('Space', false);
+      assert.ok(maxErr < 60, `bounded render divergence under delay/drop (${maxErr.toFixed(1)})`);
+    }, {
+      stateLink: {
+        delay: ({ toRole }) => (toRole === 'guest' ? 2 : 0),
+        drop: ({ toRole, packet }) => toRole === 'guest' && packet.t === 'state' && ++guestSnapshots % 3 === 0,
+      },
+    });
+  });
+
+  it('Moon Courier plays back ~0.6s queued FIFO burst around 90ms behind host without future timestamps', async () => {
+    let queuing = false;
+    let releaseFrame = 0;
+    let burstDelivered = false;
+    await rig.play('MoonCourier', ({ host, guest, step }) => {
+      host.key('Space', true);
+      step(12);
+      const preBurstGuest = captureMoonCourierDraw(guest);
+      assert.ok(preBurstGuest, 'guest draws craft before burst');
+
+      const hostHistory = [];
+      queuing = true;
+      let prevGuest = preBurstGuest;
+      for (let i = 0; i < 42 && !burstDelivered; i++) {
+        step(1);
+        const hDraw = captureMoonCourierDraw(host), gDraw = captureMoonCourierDraw(guest);
+        assert.ok(hDraw && gDraw, `both craft visible on queued frame ${i}`);
+        hostHistory.push(hDraw);
+        if (burstDelivered) assert.ok(gDraw.cargoWorld.y <= prevGuest.cargoWorld.y + 0.1,
+          `FIFO delivery rewound the rising hull: y=${prevGuest.cargoWorld.y.toFixed(2)} → ${gDraw.cargoWorld.y.toFixed(2)}`);
+        prevGuest = gDraw;
+      }
+      queuing = false;
+      assert.ok(burstDelivered, 'received the queued flight states');
+
+      // On the next simulation ticks the hull follows the host ~90ms (5.4 frames) earlier.
+      for (let k = 0; k < 3; k++) {
+        step(1);
+        const hNow = captureMoonCourierDraw(host);
+        assert.ok(hNow, `host draws craft after release ${k}`);
+        hostHistory.push(hNow);
+        const gDraw = captureMoonCourierDraw(guest);
+        assert.ok(gDraw, `guest draws craft after release ${k}`);
+        const targetIdx = hostHistory.length - 1 - 5.4;
+        const i0 = Math.floor(targetIdx), i1 = Math.ceil(targetIdx);
+        const frac = targetIdx - i0;
+        const expected = {
+          x: hostHistory[i0].cargoWorld.x + (hostHistory[i1].cargoWorld.x - hostHistory[i0].cargoWorld.x) * frac,
+          y: hostHistory[i0].cargoWorld.y + (hostHistory[i1].cargoWorld.y - hostHistory[i0].cargoWorld.y) * frac,
+        };
+        const err = distance(gDraw.cargoWorld, expected);
+        assert.ok(err < 5, `guest hull matches host pose ~90ms earlier after burst release (err=${err.toFixed(2)})`);
+        assert.ok(distance(gDraw.cargoWorld, preBurstGuest.cargoWorld) > 15,
+          'guest hull advances past pre-burst pose after release');
+        assert.ok(distance(gDraw.cargoWorld, prevGuest.cargoWorld) > 0.2,
+          `guest hull advances smoothly on post-release frame ${k}`);
+        prevGuest = gDraw;
+      }
+      host.key('Space', false);
+    }, {
+      stateLink: {
+        delay({ toRole, packet, frame }) {
+          if (!queuing || toRole !== 'guest' || packet.t !== 'state') return 0;
+          if (!releaseFrame) releaseFrame = frame + 36;
+          return Math.max(0, releaseFrame - frame);
+        },
+        onDeliver({ toRole, packet, frame, deliveredAt }) {
+          if (toRole === 'guest' && packet.t === 'state' && deliveredAt === releaseFrame && deliveredAt > frame) burstDelivered = true;
+        },
+      },
+    });
+  });
+
+  it('Moon Courier does not interpolate guest hull across respawn or rematch', () =>
+    rig.play('MoonCourier', ({ host, guest, step, until }) => {
+      const h = host.scene, g = guest.scene;
+      const padStart = captureMoonCourierDraw(host);
+      assert.ok(padStart, 'initial pad draw captured');
+
+      // Улететь вбок одним двигателем можно только длинной тягой: короткий
+      // импульс возвращает модуль на ту же площадку.
+      const crashFar = (burnFrames) => {
+        host.key('Space', true);
+        step(burnFrames);
+        host.key('Space', false);
+        until(() => h.dead > 0 && g.dead > 0, 360, 'lander crashes away from pad');
+        assert.ok(Math.abs(h.x - padStart.cargoWorld.x) > 100, 'crashed away from home pad');
+      };
+      crashFar(96);
+
+      // Wait for real respawn back onto the pad; verify immediate snap on first drawn frame.
+      until(() => h.dead <= 0 && h.landed && g.dead <= 0 && g.landed, 120, 'lander respawns on pad');
+      const respawnHost = captureMoonCourierDraw(host);
+      const respawnGuest = captureMoonCourierDraw(guest);
+      assert.ok(respawnHost && respawnGuest, 'both draw respawned craft');
+      assert.ok(distance(respawnGuest.cargoWorld, respawnHost.cargoWorld) < 2,
+        'guest hull snaps to respawn pad without interpolating from crash site');
+      near(respawnGuest.angle, 0, 1e-4, 'guest angle resets cleanly on respawn');
+
+      // Exhaust remaining lives to reach the real end screen and trigger a rematch.
+      for (let life = 0; life < 2; life++) {
+        crashFar(96);
+        if (life === 0) until(() => h.dead <= 0 && g.dead <= 0, 120, 'second respawn');
+      }
+      until(() => h.shell.phase === 'over' && g.shell.phase === 'over', 200, 'both reach end screen');
+      step(30); // Screen intentionally ignores input for the first 450 ms.
+      host.draw(); guest.draw();
+      for (const p of [guest, host]) {
+        const replay = center(p.scene.shell.leftBox);
+        penAt(p, 'down', replay);
+        penAt(p, 'up', replay);
+      }
+      until(() => h.shell.phase === 'playing' && g.shell.phase === 'playing', 240, 'rematch countdown ends');
+      const rematchHost = captureMoonCourierDraw(host);
+      const rematchGuest = captureMoonCourierDraw(guest);
+      assert.ok(rematchHost && rematchGuest, 'both draw rematch craft');
+      assert.ok(distance(rematchGuest.cargoWorld, rematchHost.cargoWorld) < 2,
+        'guest hull snaps to rematch pad without interpolating across rounds');
+      near(rematchGuest.angle, 0, 1e-4, 'guest angle resets cleanly on rematch');
+    }));
 
   scene('Shoal', 'Luminous Shoal attracts the same fish with the guest lure and clears it on leave', ({ host, guest, step, until }) => {
     const h = host.scene, g = guest.scene;

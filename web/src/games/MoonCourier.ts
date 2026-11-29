@@ -10,6 +10,13 @@ const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFi
 const natural = (n: unknown): n is number => finite(n) && Number.isSafeInteger(n) && n >= 0;
 const milli = (n: number) => Math.round(n * 1e3) / 1e3;
 
+interface PoseSample {
+  t: number;
+  x: number; y: number;
+  vx: number; vy: number;
+  angle: number; angVel: number;
+}
+
 /** Локация: цвета, тяготение, ветер. Сменяется каждые три доставки. */
 interface World {
   name: string;
@@ -135,17 +142,25 @@ export class MoonCourier implements Scene {
   private txSeq = 0;
   private rxStateSeq = 0;
   private rxEventSeq = 0;
-  private localLever = 0;
-  private guestLever = 0;
   private guestThrust = false;
   private peerStateAt = -Infinity;
   private sentThrust = false;
   private hostLegs = false;
   private hostTank = false;
-  private hostLever = 0;
   private hostFlightT = 0;
   private fogPath = 0;
-
+  private senderToLocalOffset = 0;
+  private clockMapped = false;
+  private poseBuf: PoseSample[] = Array.from({ length: 12 }, () => ({
+    t: 0, x: 0, y: 0, vx: 0, vy: 0, angle: 0, angVel: 0,
+  }));
+  private poseHead = 0;
+  private poseCount = 0;
+  private previewState: FlightMotion = {
+    x: 0, y: 0, vx: 0, vy: 0, angle: 0, angVel: 0, lever: 0, fuel: 0,
+  };
+  private previewDash: [number, number] = [0, 0];
+  private static readonly NO_DASH: number[] = [];
   private static readonly WORLD = 3200;
   private static readonly STEP = 20;
   private static readonly SAFE_VY = 80;
@@ -156,8 +171,11 @@ export class MoonCourier implements Scene {
   /** Сколько движения пера (в долях экрана) даёт полный крен. */
   private static readonly LEVER_GAIN = 3.2;
   private static readonly MAX_ANGLE = 1.1;
+  private static readonly COOP_BANK = 0.5;
   private static readonly PER_STAGE = 3;
   private static readonly PEER_STALE_MS = 350;
+  private static readonly PLAYBACK_DELAY_MS = 90;
+  private static readonly MAX_EXTRAP_MS = 120;
   private static readonly GUST_HALF_LIFE = 1.6;
   private static readonly PREVIEW_STEPS = Math.ceil(4 / Engine.STEP);
 
@@ -196,6 +214,9 @@ export class MoonCourier implements Scene {
     this.txSeq = this.rxStateSeq = this.rxEventSeq = 0;
     this.sentThrust = this.guestThrust = this.hostLegs = this.hostTank = false;
     this.peerStateAt = -Infinity;
+    this.poseHead = this.poseCount = 0;
+    this.senderToLocalOffset = 0;
+    this.clockMapped = false;
     if (this.duelSeed !== null) this.windPath = 0;
     this.deliveries = 0; this.stage = 0; this.score = 0;
     this.lives = owns(ctx.save, 'lander_life') ? 4 : 3;
@@ -289,7 +310,6 @@ export class MoonCourier implements Scene {
     this.x = this.px = p.x;
     this.y = this.py = p.y - this.foot;
     this.vx = 0; this.vy = 0; this.angle = 0; this.angVel = 0; this.lever = 0;
-    this.localLever = this.guestLever = 0;
     this.landed = true;
     this.thrusting = false;
     this.thrustL = false; this.thrustR = false;
@@ -334,12 +354,76 @@ export class MoonCourier implements Scene {
     duel.sendEvent({ k: 'thr', on, seed: this.duelSeed, q: ++this.txSeq });
   }
 
+  private pushPoseSample(t: number, x: number, y: number, vx: number, vy: number, angle: number, angVel: number) {
+    const slot = this.poseBuf[this.poseHead];
+    slot.t = t; slot.x = x; slot.y = y;
+    slot.vx = vx; slot.vy = vy;
+    slot.angle = angle; slot.angVel = angVel;
+    this.poseHead = (this.poseHead + 1) % this.poseBuf.length;
+    if (this.poseCount < this.poseBuf.length) this.poseCount++;
+  }
+
+  private sampleGuestPose(now: number) {
+    const count = this.poseCount;
+    if (count === 0) return;
+    const buf = this.poseBuf;
+    const len = buf.length;
+    const oldest = (this.poseHead - count + len) % len;
+    const newest = (this.poseHead - 1 + len) % len;
+    const targetT = now - this.senderToLocalOffset - MoonCourier.PLAYBACK_DELAY_MS;
+
+    if (targetT <= buf[oldest].t) {
+      const s = buf[oldest];
+      this.x = s.x; this.y = s.y;
+      this.vx = s.vx; this.vy = s.vy;
+      this.angle = s.angle; this.angVel = s.angVel;
+      return;
+    }
+
+    if (targetT >= buf[newest].t) {
+      const s = buf[newest];
+      const aheadMs = targetT - s.t;
+      if (!this.landed && this.dead <= 0 && this.warp <= 0 && !this.over && aheadMs > 0) {
+        const dtSec = Math.min(aheadMs, MoonCourier.MAX_EXTRAP_MS) / 1000;
+        const ex = clamp(s.x + s.vx * dtSec, 40, MoonCourier.WORLD - 40);
+        let ey = s.y + s.vy * dtSec;
+        const minFootY = this.contactY(ex, MoonCourier.FOOT_SPREAD * this.ship.scale) - this.foot;
+        if (ey > minFootY) ey = minFootY;
+        this.x = ex; this.y = ey;
+        this.vx = s.vx; this.vy = s.vy;
+        this.angle = clamp(s.angle + s.angVel * dtSec, -MoonCourier.MAX_ANGLE, MoonCourier.MAX_ANGLE);
+        this.angVel = s.angVel;
+      } else {
+        this.x = s.x; this.y = s.y;
+        this.vx = s.vx; this.vy = s.vy;
+        this.angle = s.angle; this.angVel = s.angVel;
+      }
+      return;
+    }
+
+    for (let k = 0; k < count - 1; k++) {
+      const s0 = buf[(oldest + k) % len];
+      const s1 = buf[(oldest + k + 1) % len];
+      if (targetT >= s0.t && targetT <= s1.t) {
+        const span = s1.t - s0.t;
+        const u = span > 0 ? (targetT - s0.t) / span : 1;
+        this.x = lerp(s0.x, s1.x, u);
+        this.y = lerp(s0.y, s1.y, u);
+        this.vx = lerp(s0.vx, s1.vx, u);
+        this.vy = lerp(s0.vy, s1.vy, u);
+        this.angle = lerp(s0.angle, s1.angle, u);
+        this.angVel = lerp(s0.angVel, s1.angVel, u);
+        return;
+      }
+    }
+  }
+
   private sendFlightState(ctx: SceneContext) {
     if (this.duelSeed !== duel.seed) return;
     duel.sendState({
       seed: this.duelSeed, q: ++this.txSeq,
-      x: Math.round(this.x), y: Math.round(this.y), vx: milli(this.vx), vy: milli(this.vy),
-      a: milli(this.angle), av: milli(this.angVel), lv: milli(this.lever), hl: milli(this.localLever),
+      x: Math.round(this.x * 10) / 10, y: Math.round(this.y * 10) / 10, vx: milli(this.vx), vy: milli(this.vy),
+      a: milli(this.angle), av: milli(this.angVel),
       fu: milli(this.fuel), tl: this.thrustL, tr: this.thrustR,
       dl: this.deliveries, st: this.stage, li: this.lives, tg: this.target, sc: this.score,
       dd: Math.ceil(Math.max(0, this.dead) * 1e3) / 1e3,
@@ -348,6 +432,7 @@ export class MoonCourier implements Scene {
       ld: this.landed, hp: this.homePad, lg: this.hasLandingLegs(ctx),
       tk: this.burnFactor(ctx) < 1, ft: milli(this.t), gu: milli(this.gust),
       wi: milli(this.wind), wp: Math.round(this.windPath), fp: Math.round(this.fogPath),
+      ts: Math.round(performance.now()),
     }, 50);
   }
 
@@ -363,9 +448,8 @@ export class MoonCourier implements Scene {
 
     if (duel.isHost) {
       if (q <= this.rxStateSeq) return;
-      if (m.t === 'in' && typeof m.th === 'boolean' && finite(m.lv)) {
+      if (m.t === 'in' && typeof m.th === 'boolean') {
         this.guestThrust = m.th;
-        this.guestLever = clamp(m.lv, -1, 1);
       } else if (m.t === 'evt' && m.k === 'thr' && typeof m.on === 'boolean') {
         this.guestThrust = m.on;
       } else return;
@@ -379,34 +463,63 @@ export class MoonCourier implements Scene {
   };
 
   private receiveFlightState(ctx: SceneContext, m: Record<string, unknown>, q: number) {
-    const { x, y, vx, vy, a, av, lv, hl, fu, tl, tr, dl, st, li, tg, sc, dd, wr, ld, hp, lg, tk, ft, gu, wi, wp, fp } = m;
+    const { x, y, vx, vy, a, av, fu, tl, tr, dl, st, li, tg, sc, dd, wr, ld, hp, lg, tk, ft, gu, wi, wp, fp, ts } = m;
     if (!finite(x) || !finite(y) || !finite(vx) || !finite(vy) || !finite(a) || !finite(av)
-        || !finite(lv) || Math.abs(lv) > 1 || !finite(hl) || Math.abs(hl) > 1
         || !finite(fu) || fu < 0 || fu > 100
         || typeof tl !== 'boolean' || typeof tr !== 'boolean' || typeof ld !== 'boolean' || typeof lg !== 'boolean'
         || !natural(dl) || !natural(st) || !natural(li) || li > 4 || !natural(sc)
         || !natural(tg) || tg >= this.pads.length || !natural(hp) || hp >= this.pads.length
         || typeof tk !== 'boolean' || !finite(ft) || ft < 0 || !finite(gu) || Math.abs(gu) > 1.3
-        || !finite(dd) || dd < 0 || !finite(wr) || wr < 0 || !finite(wi) || !finite(wp) || !finite(fp)) return;
+        || !finite(dd) || dd < 0 || !finite(wr) || wr < 0 || !finite(wi) || !finite(wp) || !finite(fp)
+        || !finite(ts) || ts < 0) return;
+
+    const now = performance.now();
+    const wasStale = now - this.peerStateAt >= MoonCourier.PEER_STALE_MS;
+    const changedWorld = st !== this.stage;
+    const snap = this.poseCount === 0 || changedWorld
+      || (!this.landed && ld)
+      || (this.dead <= 0 && dd > 0)
+      || (this.dead > 0 && dd === 0)
+      || (this.warp > 0 && wr === 0);
 
     this.rxStateSeq = q;
-    this.peerStateAt = performance.now();
-    const changedWorld = st !== this.stage;
+    this.peerStateAt = now;
     if (changedWorld) {
       this.stage = st;
       this.buildWorld();
       ctx.r.camX = x; ctx.r.camY = y - 60;
     }
-    if (this.fuel > 0 && fu === 0) { this.say('ТОПЛИВО КОНЧИЛОСЬ', '#ff8080'); ctx.audio.fail(); }
-    this.x = this.px = x; this.y = this.py = y;
-    this.vx = vx; this.vy = vy; this.angle = a; this.angVel = av; this.lever = lv; this.fuel = fu;
-    this.thrustL = tl; this.thrustR = tr; this.thrusting = tl || tr;
+    if (!wasStale && this.fuel > 0 && fu === 0) { this.say('ТОПЛИВО КОНЧИЛОСЬ', '#ff8080'); ctx.audio.fail(); }
+    this.lever = 0;
+    this.fuel = fu;
+    const inactive = dd > 0 || wr > 0 || (li === 0 && dd === 0) || fu <= 0;
+    this.thrustL = inactive ? false : tl;
+    this.thrustR = inactive ? false : tr;
+    this.thrusting = this.thrustL || this.thrustR;
     this.deliveries = dl; this.lives = li; this.target = tg; this.score = sc;
     this.dead = dd; this.warp = wr; this.over = li === 0 && dd === 0;
     this.landed = ld; this.homePad = hp; this.hostLegs = lg;
-    this.hostTank = tk; this.hostLever = hl; this.hostFlightT = ft; this.gust = gu;
-    if (ld || dd > 0 || wr > 0) this.localLever = 0;
+    this.hostTank = tk; this.hostFlightT = ft; this.gust = gu;
     this.wind = wi; this.windPath = wp; this.fogPath = fp;
+
+    const rawOffset = now - ts;
+    // Оценку смещения часов инициализируем по первому пакету раунда и держим
+    // минимум (now - ts): запоздавший или отложенный в очереди пакет не должен
+    // сдвигать воспроизведение назад или уводить метки времени в будущее.
+    if (!this.clockMapped || rawOffset < this.senderToLocalOffset) {
+      this.senderToLocalOffset = rawOffset;
+      this.clockMapped = true;
+    }
+    // После паузы в связи старейший пакет очереди может быть позади уже нарисованного корабля.
+    // Обновляем историю, но сразу переносим корпус только при смене состояния самого модуля.
+    if (snap || wasStale) this.poseHead = this.poseCount = 0;
+    const lastIdx = (this.poseHead + this.poseBuf.length - 1) % this.poseBuf.length;
+    const sampleT = this.poseCount ? Math.max(ts, this.poseBuf[lastIdx].t) : ts;
+    this.pushPoseSample(sampleT, x, y, vx, vy, a, av);
+    if (snap) {
+      this.x = this.px = x; this.y = this.py = y;
+      this.vx = vx; this.vy = vy; this.angle = a; this.angVel = av;
+    }
   }
 
   private receiveFlightEvent(ctx: SceneContext, m: Record<string, unknown>, q: number) {
@@ -418,26 +531,32 @@ export class MoonCourier implements Scene {
       this.deliveryFx(ctx, m.x, m.y, m.gain, m.soft);
       if (m.jump) ctx.r.flash('#ffffff', 0.9);
     } else if (m.k === 'crash' && finite(m.x) && finite(m.y) && typeof m.why === 'string' && m.why.length < 80) {
+      this.thrustL = this.thrustR = this.thrusting = false;
       this.crashFx(ctx, m.x, m.y, m.why);
     } else if (m.k === 'warp' && natural(m.st)) {
+      this.thrustL = this.thrustR = this.thrusting = false;
       this.announceWorld(ctx, m.st);
     } else return;
     this.rxEventSeq = q;
   }
 
-  private updateGuest(ctx: SceneContext, dt: number, dx: number) {
+  private updateGuest(ctx: SceneContext, dt: number) {
     if (this.duelSeed !== duel.seed) return;
-    this.localLever = this.landed || this.dead > 0 || this.warp > 0
-      ? 0 : clamp(this.localLever + dx * MoonCourier.LEVER_GAIN, -1, 1);
     const th = ctx.pen.button;
     this.sendThrustEdge(th);
-    duel.sendState({ t: 'in', th, lv: milli(this.localLever), seed: this.duelSeed, q: ++this.txSeq }, 45);
+    duel.sendState({ t: 'in', th, seed: this.duelSeed, q: ++this.txSeq }, 45);
+    const now = performance.now();
+    const fresh = now - this.peerStateAt < MoonCourier.PEER_STALE_MS;
+    if (!fresh) {
+      this.thrustL = this.thrustR = this.thrusting = false;
+    }
     if (this.dead <= 0 && this.warp <= 0) {
-      if (this.thrusting && performance.now() - this.peerStateAt < MoonCourier.PEER_STALE_MS) this.twinExhaust(ctx, dt);
+      this.px = this.x; this.py = this.y;
+      this.sampleGuestPose(now);
+      if (this.thrusting && fresh) this.twinExhaust(ctx, dt);
       this.trackCamera(ctx, dt);
     }
   }
-
   update(ctx: SceneContext, dt: number) {
     this.ctxRef = ctx;
     const playing = this.shell.update(ctx, dt);
@@ -459,7 +578,7 @@ export class MoonCourier implements Scene {
         this.shell.finish(ctx, { title: 'МОДУЛИ КОНЧИЛИСЬ', score: this.score, note: `доставок: ${this.deliveries} · ${this.world.name}` });
       }
     } else if (guest) {
-      this.updateGuest(ctx, dt, dx);
+      this.updateGuest(ctx, dt);
     } else {
       this.fly(ctx, dt, dx, twin);
     }
@@ -470,6 +589,7 @@ export class MoonCourier implements Scene {
     const { pen, r, audio } = ctx;
 
     if (this.warp > 0) {
+      this.thrustL = this.thrustR = this.thrusting = false;
       // перелёт на следующую локацию: экран белеет, мир строится заново
       const before = this.warp;
       this.warp -= dt;
@@ -485,6 +605,7 @@ export class MoonCourier implements Scene {
     }
 
     if (this.dead > 0) {
+      this.thrustL = this.thrustR = this.thrusting = false;
       this.dead -= dt;
       if (this.dead <= 0) {
         if (this.lives <= 0) { this.over = true; return; }
@@ -537,18 +658,12 @@ export class MoonCourier implements Scene {
     if (this.landed) {
       this.angle = damp(this.angle, 0, 0.05, dt);
       this.angVel = 0; this.lever = 0;
-      if (twin) this.localLever = 0;
       if (wantThrust) { this.landed = false; this.vy = -25; }
     }
 
     if (!this.landed) {
-      // --- крен: перо двигает рычаг, маневровые доворачивают корпус -------------
-      if (twin) {
-        this.localLever = clamp(this.localLever + dx * MoonCourier.LEVER_GAIN, -1, 1);
-        this.lever = clamp(this.localLever + (hasGuestInput ? this.guestLever * 0.5 : 0), -1, 1);
-      } else {
-        this.lever = clamp(this.lever + dx * MoonCourier.LEVER_GAIN, -1, 1);
-      }
+      // --- крен: в одиночной игре пером, в дуэте — только кнопками двигателей --
+      this.lever = twin ? 0 : clamp(this.lever + dx * MoonCourier.LEVER_GAIN, -1, 1);
       const oldVx = this.vx, oldVy = this.vy;
       const turnPush = this.stepFlightForces(this, dt, ship, this.gravity(), this.wind,
         wantThrust ? this.burnFactor(ctx) : 1, twin, twin ? this.thrustL : wantThrust, this.thrustR);
@@ -603,10 +718,12 @@ export class MoonCourier implements Scene {
     // A firing engine gets the whole tick even if its fuel runs out partway through.
     const hasFuel = s.fuel > 0;
     const thrust = hasFuel && (left || right) ? (twin && left !== right ? 0.55 : 1) : 0;
-    const targetVel = hasFuel ? clamp((s.lever * MoonCourier.MAX_ANGLE - s.angle) * 3.2, -ship.turn, ship.turn) : 0;
+    const targetAngle = twin
+      ? (hasFuel && left !== right ? (left ? MoonCourier.COOP_BANK : -MoonCourier.COOP_BANK) : 0)
+      : s.lever * MoonCourier.MAX_ANGLE;
+    const targetVel = hasFuel ? clamp((targetAngle - s.angle) * 3.2, -ship.turn, ship.turn) : 0;
     const prevVel = s.angVel;
     s.angVel = damp(s.angVel, targetVel, ship.lag, dt);
-    if (thrust > 0 && twin && left !== right) s.angVel += (left ? 2.4 : -2.4) * dt;
     s.angle += s.angVel * dt;
 
     const deltaVel = s.angVel - prevVel;
@@ -666,10 +783,10 @@ export class MoonCourier implements Scene {
     const foot = this.foot, spread = MoonCourier.FOOT_SPREAD * ship.scale;
     if (this.y + foot >= this.contactY(this.x, spread)) return;
 
-    const lever = twin ? clamp((guest ? this.hostLever : this.localLever)
-      + 0.5 * (guest ? this.localLever : fresh ? this.guestLever : 0), -1, 1) : this.lever;
-    const s: FlightMotion = { x: this.x, y: this.y, vx: this.vx, vy: this.vy,
-      angle: this.angle, angVel: this.angVel, lever, fuel: this.fuel };
+    const s = this.previewState;
+    s.x = this.x; s.y = this.y; s.vx = this.vx; s.vy = this.vy;
+    s.angle = this.angle; s.angVel = this.angVel;
+    s.lever = twin ? 0 : this.lever; s.fuel = this.fuel;
     const strength = this.world.wind, gravity = this.gravity();
     const dt = Engine.STEP;
     let wind = this.wind, gust = this.gust, t = guest ? this.hostFlightT : this.t;
@@ -709,10 +826,12 @@ export class MoonCourier implements Scene {
     g.strokeStyle = hit ? (safe ? '#7dffb0' : '#ff9f6b') : '#c9d6ff';
     g.lineWidth = 1.5 / camZoom;
     g.globalAlpha = 0.75;
-    g.setLineDash([5 / camZoom, 4 / camZoom]);
+    this.previewDash[0] = 5 / camZoom;
+    this.previewDash[1] = 4 / camZoom;
+    g.setLineDash(this.previewDash);
     g.stroke();
     if (hit) {
-      g.setLineDash([]);
+      g.setLineDash(MoonCourier.NO_DASH);
       g.globalAlpha = 1;
       g.beginPath();
       g.arc(s.x, s.y + foot, 3 / camZoom, 0, TAU);
@@ -793,6 +912,7 @@ export class MoonCourier implements Scene {
       if (this.deliveries % MoonCourier.PER_STAGE === 0) {
         // три доставки — летим на следующую локацию
         this.warp = 1.4;
+        this.thrustL = this.thrustR = this.thrusting = false;
         this.score += 500;
         r.flash('#ffffff', 0.9);
       } else {
@@ -811,6 +931,7 @@ export class MoonCourier implements Scene {
   private crash(ctx: SceneContext, why: string) {
     this.lives--;
     this.dead = 1.3;
+    this.thrustL = this.thrustR = this.thrusting = false;
     this.crashFx(ctx, this.x, this.y, why);
     if (duel.connected) {
       this.sendFlightEvent({ k: 'crash', x: Math.round(this.x), y: Math.round(this.y), why });
@@ -1068,7 +1189,7 @@ export class MoonCourier implements Scene {
 
     r.drawParticles();
     // Эффект приземного выхлопа (пыль и поток вдоль реголита при малой высоте)
-    if (this.dead <= 0 && !this.over && this.thrusting) {
+    if (this.dead <= 0 && !this.over && this.warp <= 0 && this.thrusting) {
       const alt = this.ground(this.x) - this.y;
       if (alt > 0 && alt < 95 * ship.scale) {
         const k = 1 - alt / (95 * ship.scale);
@@ -1306,21 +1427,28 @@ export class MoonCourier implements Scene {
 
       // Сдвоенные двигатели (Кооператив: P1 левый / P2 правый)
       const ey = 66;
-      r.roundRect(bx - 10, ey, 95, 17, 4, this.thrustL ? 'rgba(0,229,255,0.22)' : 'rgba(255,255,255,0.06)');
-      r.circle(bx - 2, ey + 8.5, 3.5, this.thrustL ? '#00e5ff' : '#556677');
-      r.text('P1 ЛЕВЫЙ', bx + 6, ey + 12, 9, this.thrustL ? '#00e5ff' : '#8899aa', 'left', 700);
+      const guest = !duel.isHost;
+      const localBtn = this.shell.phase === 'playing' && !this.over && this.dead <= 0 && this.warp <= 0
+        && this.fuel > 0 && (this.ctxRef?.pen.button ?? false);
+      const showL = this.thrustL;
+      const showR = guest ? localBtn : this.thrustR;
+      r.roundRect(bx - 10, ey, 95, 17, 4, showL ? 'rgba(0,229,255,0.22)' : 'rgba(255,255,255,0.06)');
+      r.circle(bx - 2, ey + 8.5, 3.5, showL ? '#00e5ff' : '#556677');
+      r.text('P1 ЛЕВЫЙ', bx + 6, ey + 12, 9, showL ? '#00e5ff' : '#8899aa', 'left', 700);
 
-      r.roundRect(bx + 95, ey, 95, 17, 4, this.thrustR ? 'rgba(255,179,71,0.22)' : 'rgba(255,255,255,0.06)');
-      r.circle(bx + 103, ey + 8.5, 3.5, this.thrustR ? '#ffb347' : '#556677');
-      r.text('P2 ПРАВЫЙ', bx + 111, ey + 12, 9, this.thrustR ? '#ffb347' : '#8899aa', 'left', 700);
+      r.roundRect(bx + 95, ey, 95, 17, 4, showR ? 'rgba(255,179,71,0.22)' : 'rgba(255,255,255,0.06)');
+      r.circle(bx + 103, ey + 8.5, 3.5, showR ? '#ffb347' : '#556677');
+      r.text('P2 ПРАВЫЙ', bx + 111, ey + 12, 9, showR ? '#ffb347' : '#8899aa', 'left', 700);
 
-      // рычаг крена: где он стоит и где сейчас корпус
+      // индикатор крена: заданный крен от двигателей и текущий угол корпуса
       {
         const gx = w / 2 - 60, gy = 89, gw = 120;
+        const bankCmd = this.fuel > 0 && showL !== showR
+          ? (showL ? MoonCourier.COOP_BANK : -MoonCourier.COOP_BANK) : 0;
         r.roundRect(gx, gy, gw, 5, 2.5, 'rgba(255,255,255,0.16)');
         r.roundRect(gx + gw / 2 - 0.5, gy - 2, 1, 9, 0, 'rgba(255,255,255,0.4)');
         r.roundRect(gx + gw / 2 - 2 + (this.angle / MoonCourier.MAX_ANGLE) * (gw / 2 - 2), gy - 1, 4, 7, 2, 'rgba(255,255,255,0.55)');
-        r.roundRect(gx + gw / 2 - 3 + this.lever * (gw / 2 - 3), gy - 3, 6, 11, 3, '#5ad2ff');
+        r.roundRect(gx + gw / 2 - 3 + (bankCmd / MoonCourier.MAX_ANGLE) * (gw / 2 - 3), gy - 3, 6, 11, 3, '#5ad2ff');
       }
     } else {
       // Классический одиночный приборный щиток (адаптивный под портретный экран)
@@ -1380,6 +1508,9 @@ export class MoonCourier implements Scene {
 
     if (this.landed && this.dead <= 0 && !this.over && this.warp <= 0) {
       drawGesture(r, 'hold', w / 2, h * 0.36, 46, '#ffb347', this.t);
+      if (duel.connected) {
+        r.text('КНОПКА: СВОЙ ДВИГАТЕЛЬ · ОБА: ПРЯМО', w / 2, h * 0.36 + 38, 11, '#c9d6ff', 'center', 700);
+      }
     }
     if (this.note) {
       g.globalAlpha = clamp(this.note.t * 2.5, 0, 1);

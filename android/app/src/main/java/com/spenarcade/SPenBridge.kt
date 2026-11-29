@@ -116,10 +116,11 @@ class SPenBridge(
      * без Air Actions игра работает на hover-наклоне.
      */
     @Volatile private var connecting = false
+    @Volatile private var remoteUnavailable = false
 
     /** Перо вернули на связь (зарядили, включили Bluetooth) — подключаемся заново. */
     fun reconnectIfNeeded() {
-        if (!connected && !connecting) connect { }
+        if (!remoteUnavailable && !connected && !connecting) connect { }
     }
 
     private var attempts = 0
@@ -134,7 +135,7 @@ class SPenBridge(
      * (ограниченное число раз, чтобы не дёргать сервис вечно).
      */
     private fun watchdog() {
-        if (connecting || attempts >= 6) return
+        if (remoteUnavailable || connecting || attempts >= 6) return
         val now = System.nanoTime()
         if (now - lastRetryNs < 4_000_000_000L) return
         val silent = connected && airMotionAvailable && airEvents == 0L &&
@@ -156,20 +157,28 @@ class SPenBridge(
     }
 
     fun connect(onReady: (Boolean) -> Unit) {
-        connecting = true
-        lastRetryNs = System.nanoTime()
-        val remote = try {
-            SpenRemote.getInstance()
-        } catch (e: Throwable) {
-            Log.w(TAG, "S Pen Framework недоступен: ${e.message}")
-            connecting = false
+        if (remoteUnavailable) {
             onReady(false)
             return
         }
-
-        airMotionAvailable = remote.isFeatureEnabled(SpenRemote.FEATURE_TYPE_AIR_MOTION)
-        if (!airMotionAvailable) {
-            Log.w(TAG, "Air Actions не поддерживаются этим устройством")
+        connecting = true
+        lastRetryNs = System.nanoTime()
+        val remote = try {
+            SpenRemote.getInstance().takeIf {
+                airMotionAvailable = it.isFeatureEnabled(SpenRemote.FEATURE_TYPE_AIR_MOTION)
+                airMotionAvailable || it.isFeatureEnabled(SpenRemote.FEATURE_TYPE_BUTTON)
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "S Pen Framework недоступен: ${e.message}")
+            null
+        }
+        if (remote == null) {
+            // Эти возможности относятся к устройству, а не к заряду или связи пера.
+            remoteUnavailable = true
+            Log.i(TAG, "S Pen Remote недоступен; остаётся ввод с дигитайзера")
+            connecting = false
+            onReady(false)
+            return
         }
 
         remote.setConnectionStateChangeListener { state ->
@@ -200,6 +209,7 @@ class SPenBridge(
                 }
 
                 override fun onFailure(error: Int) {
+                    if (error == SpenRemote.Error.UNSUPPORTED_DEVICE) remoteUnavailable = true
                     val reason = when (error) {
                         SpenRemote.Error.UNSUPPORTED_DEVICE -> "устройство не поддерживается"
                         SpenRemote.Error.CONNECTION_FAILED -> "не удалось подключиться"
@@ -550,7 +560,7 @@ class SPenBridge(
                 airMotionUnit?.let { m.unregisterSpenEventListener(it) }
                 buttonUnit?.let { m.unregisterSpenEventListener(it) }
             }
-            SpenRemote.getInstance().disconnect(activity)
+            if (!remoteUnavailable) SpenRemote.getInstance().disconnect(activity)
         } catch (e: Throwable) {
             Log.w(TAG, "disconnect(): ${e.message}")
         }

@@ -3,7 +3,7 @@ import { Scene, SceneContext, owns } from '../core/Engine';
 import { Shell } from '../core/Shell';
 import { buildRuneRecognizer, buildRuneTemplates, Pt } from '../core/GestureRecognizer';
 import { PointerCursor } from '../input/PointerCursor';
-import { clamp, compact, makeRng, TAU } from '../core/math';
+import { clamp, compact, damp, lerp, makeRng, TAU } from '../core/math';
 
 type FoeType = 'imp' | 'knight' | 'bat' | 'golem' | 'frost' | 'shaman' | 'boss';
 
@@ -18,6 +18,9 @@ const ELEM: Record<Elem, { name: string; color: string; symbol: string }> = {
 };
 /** Данные отрисовки: гостю не нужны скорость, маршрут или таймеры ИИ. */
 interface FoeView extends Pt {
+  id: number;
+  px: number; py: number;
+  tx: number; ty: number;
   r: number; hp: number; maxHp: number; type: FoeType;
   frozen: number; burn: number; wob: number; hurt: number;
   /** Оберег шамана и босса и оглушение после его сбития. */
@@ -34,7 +37,9 @@ interface Foe extends FoeView {
   /** Чтобы «иммунитет» и «×2» не сыпались каждый кадр. */
   msgT: number;
 }
-interface Bolt { x: number; y: number; vx: number; vy: number; life: number; }
+interface BoltView extends Pt { id: number; px: number; py: number; tx: number; ty: number; }
+interface Bolt { id: number; x: number; y: number; vx: number; vy: number; life: number; }
+interface CursorView extends Pt { px: number; py: number; tx: number; ty: number; drawing: boolean; }
 
 type Rune = 'fire' | 'ice' | 'shield' | 'chain' | 'vortex';
 const RUNES: Rune[] = ['fire', 'ice', 'chain', 'vortex', 'shield'];
@@ -116,12 +121,14 @@ interface CoopRound {
   lastSentAt: number;
   seenState: number;
   seenEvent: number;
-  cursor: (Pt & { drawing: boolean }) | null;
+  cursor: CursorView | null;
   partnerRune: Rune | null;
   pendingCast: { player: Player; rune: Rune; at: number } | null;
   coins: number;
   foes: FoeView[];
-  bolts: Pt[];
+  foesBack: FoeView[];
+  bolts: BoltView[];
+  boltsBack: BoltView[];
 }
 
 const FUSION_WINDOW = 4;
@@ -136,8 +143,10 @@ const FOE_TYPES: readonly FoeType[] = ['imp', 'knight', 'bat', 'golem', 'frost',
 const WARDS: readonly Elem[] = ['fire', 'ice', 'elec', 'air', 'steam'];
 // Ограничиваем только призыв босса в коопе, чтобы все враги влезали в каждый снимок (<1.5 КБ).
 const COOP_FOE_LIMIT = 40;
-// [type, x, y, hp/1000, flags]: лёд, огонь, оглушение, вспышка | оберег | фаза анимации.
-type FoePacket = [type: number, x: number, y: number, health: number, flags: number];
+const COOP_EASE_HALF = 0.035;
+// [id, type, x, y, hp/1000, flags]: лёд, огонь, оглушение, вспышка | оберег | фаза анимации.
+type FoePacket = [id: number, type: number, x: number, y: number, health: number, flags: number];
+type BoltPacket = [id: number, x: number, y: number];
 type FxPacket = [x: number, y: number, radius: number, life: number, color: string, ...points: number[]];
 type VortexPacket = [x: number, y: number, time: number, fire: boolean];
 const wirePos = (p: number, size: number) => Math.round(clamp(p / Math.max(1, size), 0, 1) * 1000) / 1000;
@@ -181,6 +190,8 @@ export class InkRunes implements Scene {
   private foes: Foe[] = [];
   private bolts: Bolt[] = [];
   private fx: Fx[] = [];
+  private nextFoeId = 1;
+  private nextBoltId = 1;
   private hp = 100;
   private maxHp = 100;
   private shield = 0;
@@ -253,8 +264,10 @@ export class InkRunes implements Scene {
     const ctx = this.ctxRef!;
     this.coop = duel.connected ? {
       role: duel.isHost ? 1 : 2, seed: duel.seed, sent: 0, lastSentAt: -Infinity,
-      seenState: 0, seenEvent: 0, cursor: null, partnerRune: null, pendingCast: null, coins: 0, foes: [], bolts: [],
+      seenState: 0, seenEvent: 0, cursor: null, partnerRune: null, pendingCast: null, coins: 0,
+      foes: [], foesBack: [], bolts: [], boltsBack: [],
     } : null;
+    this.nextFoeId = 1; this.nextBoltId = 1;
     this.coopFusionT = 0; this.coopFusionName = '';
     this.rng = makeRng(this.coop?.seed ?? ((Date.now() & 0xffff) | 3));
 
@@ -519,14 +532,14 @@ export class InkRunes implements Scene {
       const foes = this.foes.map((f): FoePacket => {
         const flags = (f.frozen > 0 ? 1 : 0) | (f.burn > 0 ? 2 : 0) | (f.stun > 0 ? 4 : 0) | (f.hurt > 0.03 ? 8 : 0)
           | ((f.ward ? WARDS.indexOf(f.ward) + 1 : 0) << 4) | (Math.floor(f.wob / TAU * 8) << 7);
-        return [FOE_TYPES.indexOf(f.type), wirePos(f.x, ctx.w), wirePos(f.y, ctx.h),
+        return [f.id, FOE_TYPES.indexOf(f.type), wirePos(f.x, ctx.w), wirePos(f.y, ctx.h),
           Math.round(clamp(f.hp / f.maxHp, 0, 1) * 1000), flags];
       });
       const book = this.books[1];
       duel.sendState({
         ...cursor, hp: Math.max(0, this.hp), mh: this.maxHp, sh: this.shield, wv: this.wave,
         kl: this.kills, sc: this.score, ov: this.over, foes,
-        bolts: this.bolts.map(b => [wirePos(b.x, ctx.w), wirePos(b.y, ctx.h)]),
+        bolts: this.bolts.map((b): BoltPacket => [b.id, wirePos(b.x, ctx.w), wirePos(b.y, ctx.h)]),
         mp: Math.round(book.mana * 10) / 10, cd: RUNES.map(r => Math.ceil(book.cooldowns[r] * 20) / 20),
         cn: coop.coins, uc: this.unlocked.length, hc: Math.ceil(this.healCd * 10) / 10,
         fr: Math.max(0, Math.round(this.fireRing * 10) / 10),
@@ -547,7 +560,17 @@ export class InkRunes implements Scene {
       if (m.n <= coop.seenState || !inRange(cx, 0, 1) || !inRange(cy, 0, 1) || typeof dr !== 'boolean') return;
       if (coop.role === 2 && !this.applyCoopWorld(ctx, coop, m)) return;
       coop.seenState = m.n;
-      coop.cursor = { x: cx, y: cy, drawing: dr };
+      if (coop.cursor) {
+        coop.cursor.tx = cx;
+        coop.cursor.ty = cy;
+        coop.cursor.drawing = dr;
+        if (this.shell.phase === 'countdown') {
+          coop.cursor.x = cx; coop.cursor.y = cy;
+          coop.cursor.px = cx; coop.cursor.py = cy;
+        }
+      } else {
+        coop.cursor = { x: cx, y: cy, px: cx, py: cy, tx: cx, ty: cy, drawing: dr };
+      }
       return;
     }
     // Снимки и события могут прийти в разном порядке и не вытесняют друг друга.
@@ -574,25 +597,17 @@ export class InkRunes implements Scene {
     if (vr !== null && !isVortexPacket(vr)) return false;
     if (!isList(m.foes) || m.foes.length > COOP_FOE_LIMIT || !isList(m.bolts) || m.bolts.length > 4) return false;
 
-    const foes: FoeView[] = [];
     for (const row of m.foes) {
-      if (!isList(row) || row.length !== 5) return false;
-      const [kind, x, y, health, flags] = row;
-      if (!count(kind, FOE_TYPES.length - 1) || !inRange(x, 0, 1) || !inRange(y, 0, 1)
+      if (!isList(row) || row.length !== 6) return false;
+      const [id, kind, x, y, health, flags] = row;
+      if (!count(id) || id === 0 || !count(kind, FOE_TYPES.length - 1) || !inRange(x, 0, 1) || !inRange(y, 0, 1)
           || !count(health, 1000) || !count(flags, 1023)) return false;
-      const ward = (flags >> 4) & 7;
-      if (ward > WARDS.length) return false;
-      const type = FOE_TYPES[kind];
-      foes.push({ x, y, type, r: FOE[type].r, hp: health, maxHp: 1000,
-        frozen: flags & 1, burn: flags & 2, stun: flags & 4, hurt: (flags & 8) ? 0.12 : 0,
-        ward: WARDS[ward - 1] ?? null, wob: (flags >> 7) * TAU / 8 });
+      if (((flags >> 4) & 7) > WARDS.length) return false;
     }
-    const bolts: Pt[] = [];
     for (const row of m.bolts) {
-      if (!isList(row) || row.length !== 2 || !inRange(row[0], 0, 1) || !inRange(row[1], 0, 1)) return false;
-      bolts.push({ x: row[0], y: row[1] });
+      if (!isList(row) || row.length !== 3) return false;
+      if (!count(row[0]) || row[0] === 0 || !inRange(row[1], 0, 1) || !inRange(row[2], 0, 1)) return false;
     }
-
     if (this.shell.phase === 'playing') {
       if (ov && !this.over) {
         const c = this.core(ctx);
@@ -605,7 +620,61 @@ export class InkRunes implements Scene {
     }
     this.hp = hp; this.maxHp = mh; this.shield = sh;
     this.wave = wv; this.kills = kl; this.score = sc; this.over = ov;
-    coop.foes = foes; coop.bolts = bolts;
+    const snap = this.shell.phase === 'countdown';
+    const nextFoes = coop.foesBack;
+    nextFoes.length = 0;
+    for (const row of m.foes as FoePacket[]) {
+      const [id, kind, x, y, health, flags] = row;
+      const type = FOE_TYPES[kind];
+      const ward = (flags >> 4) & 7;
+      let view: FoeView | null = null;
+      for (let i = 0; i < coop.foes.length; i++) {
+        if (coop.foes[i].id === id) { view = coop.foes[i]; break; }
+      }
+      if (view) {
+        view.tx = x; view.ty = y;
+        view.type = type; view.r = FOE[type].r;
+        view.hp = health; view.maxHp = 1000;
+        view.frozen = flags & 1; view.burn = flags & 2; view.stun = flags & 4;
+        view.hurt = (flags & 8) ? 0.12 : 0;
+        view.ward = WARDS[ward - 1] ?? null;
+        view.wob = (flags >> 7) * TAU / 8;
+        if (snap) { view.x = x; view.y = y; view.px = x; view.py = y; }
+      } else {
+        view = {
+          id, x, y, px: x, py: y, tx: x, ty: y,
+          type, r: FOE[type].r, hp: health, maxHp: 1000,
+          frozen: flags & 1, burn: flags & 2, stun: flags & 4,
+          hurt: (flags & 8) ? 0.12 : 0,
+          ward: WARDS[ward - 1] ?? null,
+          wob: (flags >> 7) * TAU / 8,
+        };
+      }
+      nextFoes.push(view);
+    }
+    coop.foesBack = coop.foes;
+    coop.foes = nextFoes;
+    coop.foesBack.length = 0;
+
+    const nextBolts = coop.boltsBack;
+    nextBolts.length = 0;
+    for (const row of m.bolts as BoltPacket[]) {
+      const [id, x, y] = row;
+      let view: BoltView | null = null;
+      for (let i = 0; i < coop.bolts.length; i++) {
+        if (coop.bolts[i].id === id) { view = coop.bolts[i]; break; }
+      }
+      if (view) {
+        view.tx = x; view.ty = y;
+        if (snap) { view.x = x; view.y = y; view.px = x; view.py = y; }
+      } else {
+        view = { id, x, y, px: x, py: y, tx: x, ty: y };
+      }
+      nextBolts.push(view);
+    }
+    coop.boltsBack = coop.bolts;
+    coop.bolts = nextBolts;
+    coop.boltsBack.length = 0;
     ctx.save.coins += cn - coop.coins;
     coop.coins = cn;
     if (uc !== this.unlocked.length) {
@@ -899,7 +968,7 @@ export class InkRunes implements Scene {
 
     if (this.over) {
       this.finishRound(ctx, dt);
-      if (role) this.sendCoopState(ctx);
+      if (role) { this.easeCoop(dt); this.sendCoopState(ctx); }
       return;
     }
 
@@ -948,8 +1017,30 @@ export class InkRunes implements Scene {
     if (this.coopFusionT > 0) this.coopFusionT -= dt;
 
     if (role !== 2) this.updateWorld(ctx, dt);
-    if (role) this.sendCoopState(ctx);
+    if (role) { this.easeCoop(dt); this.sendCoopState(ctx); }
     r.camX = ctx.w / 2; r.camY = ctx.h / 2;
+  }
+
+  private easeCoop(dt: number) {
+    const coop = this.coop;
+    if (!coop) return;
+    const c = coop.cursor;
+    if (c) {
+      c.px = c.x; c.py = c.y;
+      c.x = damp(c.x, c.tx, COOP_EASE_HALF, dt);
+      c.y = damp(c.y, c.ty, COOP_EASE_HALF, dt);
+    }
+    if (coop.role !== 2) return;
+    for (const f of coop.foes) {
+      f.px = f.x; f.py = f.y;
+      f.x = damp(f.x, f.tx, COOP_EASE_HALF, dt);
+      f.y = damp(f.y, f.ty, COOP_EASE_HALF, dt);
+    }
+    for (const b of coop.bolts) {
+      b.px = b.x; b.py = b.y;
+      b.x = damp(b.x, b.tx, COOP_EASE_HALF, dt);
+      b.y = damp(b.y, b.ty, COOP_EASE_HALF, dt);
+    }
   }
 
   private tickBook(book: Spellbook, dt: number, manaRate: number | null) {
@@ -1105,7 +1196,7 @@ export class InkRunes implements Scene {
         if (f.t2 <= 0) {
           f.t2 = 5;
           const sp = 190;
-          this.bolts.push({ x: f.x, y: f.y + 10, vx: (dx / dist) * sp, vy: (dy / dist) * sp, life: 4 });
+          this.bolts.push({ id: this.nextBoltId++, x: f.x, y: f.y + 10, vx: (dx / dist) * sp, vy: (dy / dist) * sp, life: 4 });
           audio.shot();
         }
       } else if (!held) {
@@ -1199,8 +1290,10 @@ export class InkRunes implements Scene {
              : type === 'shaman' ? 240 + w * 28
              : type === 'frost' ? 46 + w * 5
              : 50 + w * 5;
+    const sx = clamp(x, 24, ctx.w - 24);
     this.foes.push({
-      x: clamp(x, 24, ctx.w - 24), y,
+      id: this.nextFoeId++,
+      x: sx, y, px: sx, py: y, tx: sx, ty: y,
       r: FOE[type].r, hp, maxHp: hp,
       speed: type === 'imp' ? 46 + w * 1.6
            : type === 'golem' ? 22 + w * 0.4
@@ -1413,11 +1506,12 @@ export class InkRunes implements Scene {
     }
   }
 
-  render(ctx: SceneContext, _alpha: number) {
+  render(ctx: SceneContext, alpha: number) {
     const { r } = ctx;
     const g = r.ctx;
     const w = ctx.w, h = ctx.h;
     const coop = this.coop, guest = coop?.role === 2;
+    const a = clamp(alpha, 0, 1);
     const hallIdx = this.hall();
     const hall = HALLS[hallIdx];
     this.ensureBg(ctx, hallIdx);
@@ -1524,10 +1618,18 @@ export class InkRunes implements Scene {
     // враги: дальние раньше, ближние поверх
     const foes = guest ? coop.foes : this.foes;
     foes.sort((a, b) => a.y - b.y);
-    for (const f of foes) this.drawFoe(ctx, f, guest ? f.x * w : f.x, guest ? f.y * h : f.y);
+    for (const f of foes) {
+      const fx = guest ? lerp(f.px, f.x, a) * w : f.x;
+      const fy = guest ? lerp(f.py, f.y, a) * h : f.y;
+      this.drawFoe(ctx, f, fx, fy);
+    }
 
     for (const b of guest ? coop.bolts : this.bolts) {
-      const x = guest ? b.x * w : b.x, y = guest ? b.y * h : b.y;
+      let { x, y } = b;
+      if ('px' in b) {
+        x = lerp(b.px, x, a) * w;
+        y = lerp(b.py, y, a) * h;
+      }
       r.glow(x, y, 34, '#ff7a3c', 0.9);
       r.circle(x, y, 8, '#ffe08a');
     }
@@ -1575,7 +1677,7 @@ export class InkRunes implements Scene {
     // курсор союзного мага (только в дуэли)
     const partner = coop?.cursor;
     if (partner) {
-      const px = partner.x * w, py = partner.y * h;
+      const px = lerp(partner.px, partner.x, a) * w, py = lerp(partner.py, partner.y, a) * h;
       r.glow(px, py, partner.drawing ? 34 : 26, '#c8b6ff', partner.drawing ? 0.85 : 0.6);
       r.ring(px, py, partner.drawing ? 10 : 7, '#d8c8ff', 2);
       r.circle(px, py, 2.5, '#ffffff');
