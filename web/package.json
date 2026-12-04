@@ -1,11 +1,12 @@
 {
   "name": "spen-arcade",
   "private": true,
-  "version": "0.9.7",
+  "version": "0.10.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "test": "node --test",
     "preview": "vite preview"
   },
   "devDependencies": {

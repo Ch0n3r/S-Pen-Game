@@ -11,6 +11,10 @@ import { InkRunes } from './games/InkRunes';
 import { MarbleMaze } from './games/MarbleMaze';
 import { NeonBlocks } from './games/NeonBlocks';
 import { MoonCourier } from './games/MoonCourier';
+import { Shoal } from './games/Shoal';
+import { Echo } from './games/Echo';
+import { Inlay } from './games/Inlay';
+import { Regatta } from './games/Regatta';
 
 const canvas = document.getElementById('game') as HTMLCanvasElement;
 
@@ -27,7 +31,11 @@ const engine = new Engine(input, renderer, audio)
   .register(new InkRunes())
   .register(new MarbleMaze())
   .register(new NeonBlocks())
-  .register(new MoonCourier());
+  .register(new MoonCourier())
+  .register(new Shoal())
+  .register(new Echo())
+  .register(new Inlay())
+  .register(new Regatta());
 
 /**
  * WebAudio и DeviceOrientation в вебе разрешено включать только из

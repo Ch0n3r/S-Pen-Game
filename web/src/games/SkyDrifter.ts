@@ -19,6 +19,9 @@ const ZONES: Zone[] = [
   { name: 'РАССВЕТ', sky: ['#2a1c4a', '#7a3f70', '#e08a52'], far: ['#4a2c5e', '#5e3464'], rock: ['#3b2748', '#1c1226'], rim: '#ffb07a', stone: '#6a4a5e', sun: '#ffb070', mote: '#ffe2b0' },
 ];
 interface Orb { x: number; y: number; taken: boolean; }
+type Pickup = Ring | Orb;
+type PickupKind = 'ring' | 'orb';
+const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
 /**
  * SKY DRIFTER — самолёт в процедурном каньоне.
@@ -39,6 +42,7 @@ export class SkyDrifter implements Scene {
   private noiseTop = makeNoise1D(1);
   private noiseBot = makeNoise1D(2);
   private rng = makeRng(3);
+  private courseRng = this.rng;
 
   // самолёт
   private px = 0; private py = 0;
@@ -79,15 +83,34 @@ export class SkyDrifter implements Scene {
   /** Звёзды дальнего плана. Хранятся в мировых координатах и зацикливаются
    *  по мере полёта — так не нужен бесконечный массив. */
   private stars: { x: number; y: number; z: number }[] = [];
+  private motes: { x: number; y: number; r: number; z: number; phase: number }[] = [];
+
+  // Кольцевой буфер декоративных инверсионных следов (без аллокаций в кадре).
+  private static readonly TRAIL_LEN = 32;
+  private trailX = new Float32Array(SkyDrifter.TRAIL_LEN);
+  private trailY = new Float32Array(SkyDrifter.TRAIL_LEN);
+  private trailTopX = new Float32Array(SkyDrifter.TRAIL_LEN);
+  private trailTopY = new Float32Array(SkyDrifter.TRAIL_LEN);
+  private trailBotX = new Float32Array(SkyDrifter.TRAIL_LEN);
+  private trailBotY = new Float32Array(SkyDrifter.TRAIL_LEN);
+  private trailBoost = new Uint8Array(SkyDrifter.TRAIL_LEN);
+  private trailHead = 0;
+  private trailCount = 0;
   private shell = new Shell('sky', () => this.restart(), () => this.revive());
   private ctxRef: SceneContext | null = null;
-  private rival: { x: number; y: number; vy: number; heading: number } = { x: 0, y: 0, vy: 0, heading: 0 };
+  private rival = { x: 0, y: 0, tx: 0, ty: 0, heading: 0, th: 0, alive: true, boost: false, shield: 0, at: -Infinity, seq: -1 };
+  private duelSeed = 0;
+  private flight = { b: false, sh: 0, seed: 0, seq: 0 };
+  private claimed = new Set<number>();
+  private pending = new Map<number, Pickup>();
   private drafting = false;
   private draftTimer = 0;
-  private rivalAheadDist = 0;
 
   /** Сколько мира впереди старта держим пустым, px. */
   private static readonly SAFE_ZONE = 900;
+  private static readonly COLUMN_ORIGIN = 200;
+  private static readonly COLUMN_STEP = 170;
+  private static readonly ORB_GAP = 2600;
 
   private static readonly BASE_SPEED = 250;
   private static readonly BOOST_SPEED = 480;
@@ -105,6 +128,12 @@ export class SkyDrifter implements Scene {
   enter(ctx: SceneContext) {
     this.ctxRef = ctx;
     this.restart();
+    if (duel.connected) duel.on(this.onDuelMessage);
+  }
+
+  exit() {
+    duel.off(this.onDuelMessage);
+    this.ctxRef = null;
   }
 
   suspend(ctx: SceneContext) { this.shell.pause(ctx); }
@@ -116,6 +145,14 @@ export class SkyDrifter implements Scene {
     this.noiseTop = makeNoise1D(seed);
     this.noiseBot = makeNoise1D(seed ^ 0x9e37);
     this.rng = makeRng(seed);
+    this.duelSeed = duel.connected ? seed : 0;
+    // Never let exhaust, drafting, or a pilot's shield change the shared spawn stream.
+    this.courseRng = duel.connected ? makeRng(seed ^ 0x3c6e) : this.rng;
+    if (duel.connected) this.t = 0;
+    this.flight.seed = this.duelSeed;
+    this.flight.seq = 0;
+    this.claimed.clear();
+    this.pending.clear();
 
     // Старт строго по центру коридора: раньше самолёт появлялся на y=0,
     // а коридор в этой точке мог быть смещён шумом — и раунд начинался
@@ -137,12 +174,34 @@ export class SkyDrifter implements Scene {
     for (let i = 0; i < 120; i++) {
       this.stars.push({ x: this.rng() * 2400, y: this.rng(), z: 0.1 + this.rng() * 0.4 });
     }
+    this.motes.length = 0;
+    const decorRng = makeRng(seed ^ 0x51a7);
+    for (let i = 0; i < 28; i++) {
+      this.motes.push({
+        x: decorRng() * 2400,
+        y: decorRng(),
+        r: 1.2 + decorRng() * 2.2,
+        z: 0.28 + decorRng() * 0.25,
+        phase: decorRng() * TAU,
+      });
+    }
+    this.trailHead = 0;
+    this.trailCount = 0;
     this.distance = 0; this.score = 0; this.combo = 1; this.comboTimer = 0;
-    this.alive = true; this.deadTimer = 0; this.spawnCursor = 200; this.lastOrbAt = 0; this.lastSpinnerAt = 0;
-    this.rival = { x: -60, y: this.py, vy: 0, heading: 0 };
+    this.alive = true; this.deadTimer = 0; this.spawnCursor = SkyDrifter.COLUMN_ORIGIN; this.lastOrbAt = 0; this.lastSpinnerAt = 0;
+    this.rival.x = 0;
+    this.rival.y = 0;
+    this.rival.tx = 0;
+    this.rival.ty = 0;
+    this.rival.heading = 0;
+    this.rival.th = 0;
+    this.rival.alive = true;
+    this.rival.boost = false;
+    this.rival.shield = 0;
+    this.rival.at = -Infinity;
+    this.rival.seq = -1;
     this.drafting = false;
     this.draftTimer = 0;
-    this.rivalAheadDist = 0;
 
     this.prevHeading = this.heading;
     this.camX = this.px + 180;
@@ -179,7 +238,15 @@ export class SkyDrifter implements Scene {
 
   update(ctx: SceneContext, dt: number) {
     this.ctxRef = ctx;
-    if (!this.shell.update(ctx, dt)) return;
+    const playing = this.shell.update(ctx, dt);
+    const liveRival = this.hasLiveRival();
+    if (liveRival) {
+      this.rival.x = damp(this.rival.x, this.rival.tx, 0.06, dt);
+      this.rival.y = damp(this.rival.y, this.rival.ty, 0.06, dt);
+      this.rival.heading = damp(this.rival.heading, this.rival.heading + angleDiff(this.rival.heading, this.rival.th), 0.06, dt);
+    }
+    this.drafting = false;
+    if (!playing) return;
     const { pen, r, audio } = ctx;
     this.t += dt;
 
@@ -204,6 +271,9 @@ export class SkyDrifter implements Scene {
     // --- форсаж с перегревом ---------------------------------------------
     const wantBoost = pen.button && !this.overheated;
     if (wantBoost && !this.boosting) audio.boost();
+    if (duel.connected && wantBoost !== this.boosting) {
+      duel.sendEvent({ e: 'boost', b: wantBoost, seed: this.duelSeed, seq: ++this.flight.seq });
+    }
     this.boosting = wantBoost;
     if (wantBoost) {
       this.heat = clamp(this.heat + dt * (owns(ctx.save, 'sky_cool') ? 0.26 : 0.4), 0, 1);
@@ -269,6 +339,21 @@ export class SkyDrifter implements Scene {
       r.spawn(this.px - ca * 16, this.py - sa * 16, -ca * 60, -sa * 60 + (this.rng() - 0.5) * 20,
         0.3, 2.5, '#9fd8ff', { drag: 2 });
     }
+    // Запись декоративного инверсионного следа крыльев и сопла
+    {
+      const squash = Math.cos(clamp(this.roll, -1, 1) * 0.9);
+      const wx = -14, wyt = -14 * squash - 3, wyb = 14 * squash + 4;
+      const idx = this.trailHead;
+      this.trailX[idx] = this.px - ca * 18;
+      this.trailY[idx] = this.py - sa * 18;
+      this.trailTopX[idx] = this.px + ca * wx - sa * wyt;
+      this.trailTopY[idx] = this.py + sa * wx + ca * wyt;
+      this.trailBotX[idx] = this.px + ca * wx - sa * wyb;
+      this.trailBotY[idx] = this.py + sa * wx + ca * wyb;
+      this.trailBoost[idx] = wantBoost ? 1 : 0;
+      this.trailHead = (idx + 1) % SkyDrifter.TRAIL_LEN;
+      if (this.trailCount < SkyDrifter.TRAIL_LEN) this.trailCount++;
+    }
 
     // --- столкновения -------------------------------------------------------
     const m = this.mid(this.px), hw = this.halfWidth(this.px);
@@ -331,90 +416,61 @@ export class SkyDrifter implements Scene {
       }
       // Магнит из магазина: кольцо засчитывается и при пролёте рядом.
       const reach = owns(ctx.save, 'sky_magnet') ? 60 : 4;
-      if (Math.abs(dx) < 18 && Math.abs(ring.y - this.py) < ring.r + reach) {
-        ring.taken = true;
-        this.combo = Math.min(this.combo + 1, 12);
-        this.comboTimer = 4;
-        const gain = 50 * this.combo;
-        this.score += gain;
-        ctx.save.coins += 1;
-        audio.pickup();
-        r.popup(ring.x, ring.y - ring.r - 8, `+${gain}`, '#ffd166');
-        r.burst(ring.x, ring.y, 16, 220, '#ffd166', 0.5);
-        ctx.input.vibrate(12);
-      }
+      if (Math.abs(dx) < 18 && Math.abs(ring.y - this.py) < ring.r + reach) this.collect(ctx, ring);
     }
 
     for (const orb of this.orbs) {
       if (orb.taken) continue;
       const dx = orb.x - this.px, dy = orb.y - this.py;
-      if (dx * dx + dy * dy < 30 * 30) {
-        orb.taken = true;
-        this.shield = Math.min(this.shield + 1, owns(ctx.save, 'perk_shield') ? 2 : 1);
-        this.shieldFlash = 0.5;
-        this.score += 100;
-        audio.pickup();
-        r.popup(orb.x, orb.y - 22, 'ЩИТ', '#8fd6ff');
-        r.burst(orb.x, orb.y, 18, 200, '#8fd6ff', 0.5);
-      }
+      if (dx * dx + dy * dy < 30 * 30) this.collect(ctx, orb);
     }
 
     this.comboTimer -= dt;
     if (this.comboTimer <= 0 && this.combo > 1) this.combo = 1;
 
     // --- второй пилот / соперник в каньоне (только в дуэли) -------------------
-    if (duel.connected) {
-      duel.reportPos(this.px, this.py, this.heading, { score: this.score });
-      const o = duel.opp;
-      if (o) {
-        this.rival.x = damp(this.rival.x, o.x, 0.1, dt);
-        this.rival.y = damp(this.rival.y, o.y, 0.1, dt);
-        this.rival.heading = Number(o.a) || 0;
-
-        // Физическая коллизия самолётов (толчок крыльями)
-        const cdx = this.px - this.rival.x;
-        const cdy = this.py - this.rival.y;
-        const cdist = Math.hypot(cdx, cdy);
-        const colRadius = 28;
-        if (cdist < colRadius && cdist > 0.001) {
-          const nx = cdx / cdist;
-          const ny = cdy / cdist;
-          const pen = colRadius - cdist;
-          this.px += nx * pen * 0.6;
-          this.py += ny * pen * 0.6;
-          this.vy += ny * 140;
-          this.speed = clamp(this.speed + nx * 40, SkyDrifter.MIN_SPEED, SkyDrifter.BOOST_SPEED);
-          audio.hit();
-          ctx.input.vibrate(28);
-          r.addShake(5);
-          r.burst((this.px + this.rival.x) / 2, (this.py + this.rival.y) / 2, 14, 220, '#aee4ff', 0.4);
-          r.popup(this.px, this.py - 24, 'ТОЛЧОК КРЫЛОМ!', '#aee4ff', 14);
-        }
-
-        // Спутная струя (драфтинг за хвостом соперника)
-        const inWakeX = this.rival.x - 220 < this.px && this.px < this.rival.x - 22;
-        const inWakeY = Math.abs(this.py - this.rival.y) < 34;
-        if (inWakeX && inWakeY) {
-          this.drafting = true;
-          this.speed = Math.min(this.speed + 220 * dt, SkyDrifter.BOOST_SPEED + 60);
-          this.score += 45 * dt;
-          this.draftTimer += dt;
-          if (this.rng() < 0.35) {
-            r.spawn(this.px, this.py, -180, (this.rng() - 0.5) * 40, 0.3, 3, '#7dffb0');
-          }
-          if (this.draftTimer > 1.4) {
-            this.draftTimer = 0;
-            r.popup(this.px, this.py - 24, '⚡ ДРАФТИНГ +СКОРОСТЬ!', '#7dffb0', 16);
-            audio.pickup();
-          }
-        } else {
-          this.drafting = false;
-        }
-
-        this.rivalAheadDist = (this.rival.x - this.px) / 10;
+    if (liveRival) {
+      // Физическая коллизия самолётов (толчок крыльями)
+      const cdx = this.px - this.rival.x, cdy = this.py - this.rival.y;
+      const cdist = Math.hypot(cdx, cdy);
+      const colRadius = 28;
+      if (cdist < colRadius && cdist > 0.001) {
+        const nx = cdx / cdist, ny = cdy / cdist;
+        const overlap = colRadius - cdist;
+        this.px += nx * overlap * 0.6;
+        this.py += ny * overlap * 0.6;
+        this.vy += ny * 140;
+        this.speed = clamp(this.speed + nx * 40, SkyDrifter.MIN_SPEED, SkyDrifter.BOOST_SPEED);
+        audio.hit();
+        ctx.input.vibrate(28);
+        r.addShake(5);
+        r.burst((this.px + this.rival.x) / 2, (this.py + this.rival.y) / 2, 14, 220, '#aee4ff', 0.4);
+        r.popup(this.px, this.py - 24, 'ТОЛЧОК КРЫЛОМ!', '#aee4ff', 14);
       }
-    } else {
-      this.drafting = false;
+
+      // Спутная струя (драфтинг за хвостом соперника)
+      const gap = this.rival.x - this.px;
+      if (gap > 22 && gap < 220 && Math.abs(this.py - this.rival.y) < 34) {
+        this.drafting = true;
+        this.speed = Math.min(this.speed + 220 * dt, SkyDrifter.BOOST_SPEED + 60);
+        this.score += 45 * dt;
+        this.draftTimer += dt;
+        if (this.rng() < 0.35) {
+          r.spawn(this.px, this.py, -180, (this.rng() - 0.5) * 40, 0.3, 3, '#7dffb0');
+        }
+        if (this.draftTimer > 1.4) {
+          this.draftTimer = 0;
+          r.popup(this.px, this.py - 24, '⚡ ДРАФТИНГ +СКОРОСТЬ!', '#7dffb0', 16);
+          audio.pickup();
+        }
+      }
+    }
+    if (duel.connected) {
+      const flight = this.flight;
+      flight.b = this.boosting;
+      flight.sh = this.shield;
+      flight.seq++;
+      duel.reportPos(this.px, this.py, this.heading, flight);
     }
     this.score += this.speed * dt * 0.08;
 
@@ -439,6 +495,7 @@ export class SkyDrifter implements Scene {
     this.leverX = 0; this.leverY = 0;
     this.shield = Math.max(this.shield, 1); this.shieldFlash = 0.5;
     this.heat = 0; this.overheated = false;
+    this.trailHead = 0; this.trailCount = 0;
     // ближайшие препятствия убираем — иначе возродился бы прямо в камень
     for (const rock of this.rocks) if (rock.x < this.px + 500) rock.dead = true;
     compact(this.spinners, (s) => s.x > this.px + 500);
@@ -460,6 +517,10 @@ export class SkyDrifter implements Scene {
   private crash(ctx: SceneContext, reason: string) {
     this.alive = false;
     this.crashReason = reason;
+    if (duel.connected) {
+      this.boosting = this.drafting = false;
+      duel.sendEvent({ e: 'crash', x: Math.round(this.px), y: Math.round(this.py), seed: this.duelSeed, seq: ++this.flight.seq });
+    }
     ctx.r.burst(this.px, this.py, 70, 520, '#ff6b4a', 1.1, 220);
     ctx.r.burst(this.px, this.py, 24, 260, '#ffd166', 0.8, 120);
     ctx.r.addShake(26);
@@ -468,40 +529,141 @@ export class SkyDrifter implements Scene {
     ctx.input.vibrate(120);
   }
 
+  private hasLiveRival() {
+    return duel.connected && this.rival.alive && performance.now() - this.rival.at < 750;
+  }
+
+  private collect(ctx: SceneContext, pickup: Pickup) {
+    pickup.taken = true;
+    if (duel.connected) {
+      const e = 'r' in pickup ? 'ring' : 'orb';
+      if (!duel.isHost) {
+        // Hide on contact but wait for the host's verdict before awarding a score or shield.
+        this.pending.set(pickup.x, pickup);
+        duel.sendEvent({ e, x: pickup.x, seed: this.duelSeed });
+        return;
+      }
+      if (this.claimed.has(pickup.x)) return;
+      this.claimed.add(pickup.x);
+      duel.sendEvent({ e, x: pickup.x, seed: this.duelSeed, by: 1 });
+    }
+    this.reward(ctx, pickup);
+  }
+
+  private reward(ctx: SceneContext, pickup: Pickup) {
+    const { r, audio } = ctx;
+    if ('r' in pickup) {
+      this.combo = Math.min(this.combo + 1, 12);
+      this.comboTimer = 4;
+      const gain = 50 * this.combo;
+      this.score += gain;
+      ctx.save.coins++;
+      audio.pickup();
+      r.popup(pickup.x, pickup.y - pickup.r - 8, `+${gain}`, '#ffd166');
+      r.burst(pickup.x, pickup.y, 16, 220, '#ffd166', 0.5);
+      ctx.input.vibrate(12);
+    } else {
+      this.shield = Math.min(this.shield + 1, owns(ctx.save, 'perk_shield') ? 2 : 1);
+      this.shieldFlash = 0.5;
+      this.score += 100;
+      audio.pickup();
+      r.popup(pickup.x, pickup.y - 22, 'ЩИТ', '#8fd6ff');
+      r.burst(pickup.x, pickup.y, 18, 200, '#8fd6ff', 0.5);
+    }
+  }
+
+  private receiveClaim(ctx: SceneContext, e: PickupKind, x: number, by: unknown) {
+    // Each procedural column has at most one ring at x and one orb at x + 85.
+    const columnX = e === 'ring' ? x : x - SkyDrifter.COLUMN_STEP / 2;
+    const offset = columnX - SkyDrifter.COLUMN_ORIGIN;
+    if (!Number.isSafeInteger(x) || offset < SkyDrifter.COLUMN_STEP || offset % SkyDrifter.COLUMN_STEP !== 0
+      || (e === 'orb' && columnX <= SkyDrifter.ORB_GAP) || this.claimed.has(x)) return;
+    if (duel.isHost ? by !== undefined : by !== 1 && by !== 2) return;
+
+    // The host accepts the first claim. Keep the ID even if this pilot has not generated it yet.
+    this.claimed.add(x);
+    const items = e === 'ring' ? this.rings : this.orbs;
+    const pickup = items.find(o => o.x === x);
+    if (pickup) pickup.taken = true;
+    if (duel.isHost) {
+      duel.sendEvent({ e, x, seed: this.duelSeed, by: 2 });
+    } else {
+      const pending = this.pending.get(x);
+      this.pending.delete(x);
+      if (by === 2 && pending) this.reward(ctx, pending);
+    }
+  }
+
+  private onDuelMessage = (m: Record<string, unknown>) => {
+    const ctx = this.ctxRef;
+    if (!ctx || !duel.connected || m.game !== this.name || m.seed !== this.duelSeed || duel.seed !== this.duelSeed) return;
+    const { t, e, x, y, a, b, sh, seq } = m;
+    if (t === 'evt' && (e === 'ring' || e === 'orb')) {
+      if (finite(x)) this.receiveClaim(ctx, e, x, m.by);
+      return;
+    }
+
+    const rival = this.rival;
+    if (!rival.alive || !finite(seq) || !Number.isSafeInteger(seq) || seq <= rival.seq) return;
+    if (t === 'pos' && finite(x) && finite(y) && finite(a) && typeof b === 'boolean'
+      && finite(sh) && Number.isInteger(sh) && sh >= 0 && sh <= 2) {
+      const now = performance.now();
+      if (now - rival.at >= 750) { rival.x = x; rival.y = y; rival.heading = a; }
+      rival.tx = x; rival.ty = y;
+      rival.th = a;
+      rival.boost = b;
+      rival.shield = sh;
+      rival.at = now;
+      rival.seq = seq;
+    } else if (t === 'evt' && e === 'boost' && typeof b === 'boolean') {
+      rival.boost = b;
+      rival.seq = seq;
+    } else if (t === 'evt' && e === 'crash' && finite(x) && finite(y)) {
+      rival.alive = this.drafting = rival.boost = false;
+      rival.x = rival.tx = x;
+      rival.y = rival.ty = y;
+      rival.heading = rival.th;
+      rival.seq = seq;
+      ctx.r.burst(x, y, 38, 320, '#ff8a5c', 0.8, 160);
+    }
+  };
+
   /** Генерируем контент только впереди камеры — мир бесконечный. */
   private generateAhead(ctx: SceneContext) {
     const horizon = this.px + ctx.w * 2;
+    const rng = this.courseRng;
+    const shared = duel.connected;
     while (this.spawnCursor < horizon) {
-      this.spawnCursor += 170;
+      this.spawnCursor += SkyDrifter.COLUMN_STEP;
       const x = this.spawnCursor;
       const m = this.mid(x), hw = this.halfWidth(x);
       const top = m - hw, bottom = m + hw, h = hw * 2;
 
       let ringY = NaN;
-      if (this.rng() < 0.55) {
+      if (rng() < 0.55) {
         const r = clamp(h * 0.15, 26, 46);
-        ringY = lerp(top + r + 16, bottom - r - 16, this.rng());
-        this.rings.push({ x, y: ringY, r, taken: false, missed: false });
+        ringY = lerp(top + r + 16, bottom - r - 16, rng());
+        this.rings.push({ x, y: ringY, r, taken: shared && this.claimed.has(x), missed: false });
       }
       // В стартовой зоне препятствий нет: игрок должен успеть взять перо
       // и понять, куда летит, прежде чем появится первый камень.
       if (x < SkyDrifter.SAFE_ZONE) continue;
 
       // Камень стоит между «столбами» колец, а не в одной точке с кольцом.
-      const rx = x + 85;
+      const rx = x + SkyDrifter.COLUMN_STEP / 2;
       const rm = this.mid(rx), rhw = this.halfWidth(rx);
       const rtop = rm - rhw, rbot = rm + rhw, rh = rhw * 2;
 
       // Плотность камней растёт с дистанцией — естественная кривая сложности.
       const rockChance = clamp(0.2 + x / 80000, 0.2, 0.62);
       // Вращающаяся перекладина — с третьего километра, не чаще раза в ~900 px.
-      if (x > 3000 && x - this.lastSpinnerAt > 900 && this.rng() < 0.22) {
+      if (x > 3000 && x - this.lastSpinnerAt > 900 && rng() < 0.22) {
         this.lastSpinnerAt = x;
-        this.spinners.push({ x: rx, y: rm, len: rhw * 0.62, rot: this.rng() * TAU,
-          spin: (this.rng() < 0.5 ? -1 : 1) * (0.9 + Math.min(x / 60000, 0.8)) });
-      } else if (this.rng() < rockChance) {
-        const rr = Math.min(14 + this.rng() * 26, rh * 0.2);
-        let y = lerp(rtop + rr, rbot - rr, this.rng());
+        this.spinners.push({ x: rx, y: rm, len: rhw * 0.62, rot: rng() * TAU,
+          spin: (rng() < 0.5 ? -1 : 1) * (0.9 + Math.min(x / 60000, 0.8)) });
+      } else if (rng() < rockChance) {
+        const rr = Math.min(14 + rng() * 26, rh * 0.2);
+        let y = lerp(rtop + rr, rbot - rr, rng());
         // Не ставим камень прямо за кольцом: взял кольцо — и сразу в скалу.
         if (!Number.isNaN(ringY) && Math.abs(y - ringY) < rr + 46) {
           y = ringY + (ringY > rm ? -1 : 1) * (rr + 60);
@@ -511,14 +673,15 @@ export class SkyDrifter implements Scene {
         const gapTop = y - rr - rtop, gapBot = rbot - (y + rr);
         if (Math.max(gapTop, gapBot) < 84) y = gapTop < gapBot ? rtop + rr * 0.3 : rbot - rr * 0.3;
         // Часть камней «плавает» вверх-вниз: мимо такого надо проскочить вовремя.
-        const moving = x > 2000 && this.rng() < 0.3;
+        const moving = x > 2000 && rng() < 0.3;
         const amp = moving ? Math.min(rh * 0.28, 90) : 0;
         if (moving) y = rm;
-        this.rocks.push({ x: rx, y: clamp(y, rtop, rbot), baseY: clamp(y, rtop, rbot), amp, phase: this.rng() * TAU, r: rr,
-          spin: (this.rng() - 0.5) * 0.8, rot: this.rng() * TAU, dead: false });
-      } else if (this.shield < 1 && x - this.lastOrbAt > 2600 && this.rng() < 0.35) {
+        this.rocks.push({ x: rx, y: clamp(y, rtop, rbot), baseY: clamp(y, rtop, rbot), amp, phase: rng() * TAU, r: rr,
+          spin: (rng() - 0.5) * 0.8, rot: rng() * TAU, dead: false });
+      } else if ((shared || this.shield < 1) && x - this.lastOrbAt > SkyDrifter.ORB_GAP && rng() < 0.35) {
         this.lastOrbAt = x;
-        this.orbs.push({ x: rx, y: lerp(rtop + 50, rbot - 50, this.rng()), taken: false });
+        const y = lerp(rtop + 50, rbot - 50, rng());
+        if (!shared || !this.claimed.has(rx)) this.orbs.push({ x: rx, y, taken: false });
       }
     }
   }
@@ -552,9 +715,17 @@ export class SkyDrifter implements Scene {
       [1, mx(A.sky[2], B.sky[2])],
     ]);
     r.ui();
-    // Светило низко над горизонтом
+    // Светило низко над горизонтом + оптические кольца печатного стола
     const sunX = w * 0.72 - (r.camX * 0.004) % (w * 0.4), sunY = h * 0.5;
-    r.glow(sunX, sunY, 180, blend > 0.5 ? B.sun : A.sun, 0.35);
+    const sunCol = blend > 0.5 ? B.sun : A.sun;
+    r.glow(sunX, sunY, 190, sunCol, 0.36);
+    g.strokeStyle = sunCol;
+    g.globalAlpha = 0.14;
+    g.lineWidth = 1;
+    g.beginPath(); g.arc(sunX, sunY, 44, 0, TAU); g.stroke();
+    g.globalAlpha = 0.07;
+    g.beginPath(); g.arc(sunX, sunY, 82, 0, TAU); g.stroke();
+    g.globalAlpha = 1;
     r.circle(sunX, sunY, 18, '#f2f5ff');
 
     // Звёзды: собственный параллакс, гаснут к рассвету.
@@ -567,23 +738,49 @@ export class SkyDrifter implements Scene {
       const size = 0.8 + st.z * 2.4;
       g.fillRect(sx, sy, size, size);
     }
+    // Дальние пылинки света (детерминированный параллакс)
+    g.fillStyle = blend > 0.5 ? B.mote : A.mote;
+    for (const mt of this.motes) {
+      const sx = ((mt.x - r.camX * mt.z) % 2400 + 2400) % 2400 - 200;
+      if (sx > w + 6) continue;
+      const sy = mt.y * h + Math.sin(this.t * 0.9 + mt.phase) * 4;
+      g.globalAlpha = 0.16;
+      g.fillRect(sx, sy, mt.r, mt.r);
+    }
     g.globalAlpha = 1;
 
-    // Дальние гряды — узкие полосы у верхнего и нижнего края, с параллаксом.
-    // Середина экрана остаётся небу: там летит самолёт и видно светило.
-    for (let layer = 0; layer < 2; layer++) {
-      const k = 0.18 + layer * 0.2;
-      g.fillStyle = mx(A.far[layer], B.far[layer]);
+    // Дальние гряды (3 глубинных слоя) с тонкой солнечной кромкой
+    const farColors = [
+      mixHex(mx(A.sky[1], B.sky[1]), mx(A.far[0], B.far[0]), 0.55),
+      mx(A.far[0], B.far[0]),
+      mx(A.far[1], B.far[1]),
+    ];
+    const farRim = mx(A.rim, B.rim);
+    for (let layer = 0; layer < 3; layer++) {
+      const k = 0.1 + layer * 0.14;
+      g.fillStyle = farColors[layer];
       for (const side of [-1, 1]) {
-        const base = side < 0 ? h * (0.2 - layer * 0.09) : h * (0.8 + layer * 0.09);
+        const base = side < 0 ? h * (0.25 - layer * 0.075) : h * (0.75 + layer * 0.075);
         g.beginPath();
         g.moveTo(-10, side < 0 ? -10 : h + 10);
-        for (let x = -10; x <= w + 30; x += 30) {
+        for (let x = -10; x <= w + 30; x += 28) {
           const u = (x + r.camX * k) * 0.004 + layer * 37 + (side < 0 ? 0 : 91);
-          g.lineTo(x, base + fbm(this.noiseBot, u, 3) * 46 * side - r.camY * k * 0.12);
+          g.lineTo(x, base + fbm(this.noiseBot, u, 3) * (36 + layer * 10) * side - r.camY * k * 0.12);
         }
         g.lineTo(w + 30, side < 0 ? -10 : h + 10);
         g.fill();
+        // Тонкий солнечный контур на дальней гряде
+        g.strokeStyle = farRim;
+        g.globalAlpha = 0.08 + layer * 0.04;
+        g.lineWidth = 1;
+        g.beginPath();
+        for (let x = -10; x <= w + 30; x += 28) {
+          const u = (x + r.camX * k) * 0.004 + layer * 37 + (side < 0 ? 0 : 91);
+          const py = base + fbm(this.noiseBot, u, 3) * (36 + layer * 10) * side - r.camY * k * 0.12;
+          x === -10 ? g.moveTo(x, py) : g.lineTo(x, py);
+        }
+        g.stroke();
+        g.globalAlpha = 1;
       }
     }
     r.restore();
@@ -608,6 +805,12 @@ export class SkyDrifter implements Scene {
     const rock0 = mx(A.rock[0], B.rock[0]);
     const rock1 = mx(A.rock[1], B.rock[1]);
     const rim = mx(A.rim, B.rim);
+    const sunTint = mx(A.sun, B.sun);
+    const strataColors = [
+      mixHex(rock0, rock1, 0.32),
+      mixHex(rock0, rock1, 0.64),
+      rock1,
+    ];
     for (const side of [-1, 1]) {
       const arr = side < 0 ? tops : bots;
       const far = side < 0 ? yTop - 40 : yBot + 40;
@@ -621,18 +824,71 @@ export class SkyDrifter implements Scene {
       g.lineTo(xs[n - 1], far);
       g.closePath();
       g.fill();
-      // слои породы: тот же контур, сдвинутый вглубь
-      g.strokeStyle = 'rgba(255,255,255,0.045)';
-      g.lineWidth = 2;
+
+      // Ступенчатые срезанные пласты породы (слоистая геология каньона)
       for (let d = 1; d <= 3; d++) {
+        g.fillStyle = strataColors[d - 1];
+        g.beginPath();
+        g.moveTo(xs[0], far);
+        for (let i = 0; i < n; i++) {
+          const y = arr[i] + side * (d * 28 + Math.sin(xs[i] * 0.011 + d * 1.7) * 8);
+          g.lineTo(xs[i], y);
+        }
+        g.lineTo(xs[n - 1], far);
+        g.closePath();
+        g.fill();
+
+        g.strokeStyle = d === 1 ? 'rgba(255,255,255,0.09)' : 'rgba(255,255,255,0.05)';
+        g.lineWidth = 1.25;
         g.beginPath();
         for (let i = 0; i < n; i++) {
-          const y = arr[i] + side * (d * 26 + Math.sin(xs[i] * 0.011 + d) * 7);
+          const y = arr[i] + side * (d * 28 + Math.sin(xs[i] * 0.011 + d * 1.7) * 8);
           i === 0 ? g.moveTo(xs[i], y) : g.lineTo(xs[i], y);
         }
         g.stroke();
       }
-      // светящаяся кромка — граница опасности должна читаться мгновенно
+
+      // Детерминированные трещины / вертикальные сколы пластов
+      g.strokeStyle = 'rgba(0,0,0,0.22)';
+      g.lineWidth = 1.5;
+      g.beginPath();
+      for (let i = 1; i < n - 1; i += 3) {
+        const cell = Math.floor(xs[i] / 120);
+        const tilt = ((cell * 37 + (side < 0 ? 7 : 19)) % 24) - 12;
+        g.moveTo(xs[i], arr[i] + side * 4);
+        g.lineTo(xs[i] + tilt, arr[i] + side * 62);
+      }
+      g.stroke();
+
+      // Тёмная внутренняя тень сразу под кромкой
+      g.strokeStyle = 'rgba(0,0,0,0.34)';
+      g.lineWidth = 4;
+      g.lineJoin = 'round';
+      g.beginPath();
+      for (let i = 0; i < n; i++) {
+        const y = arr[i] + side * 3;
+        i === 0 ? g.moveTo(xs[i], y) : g.lineTo(xs[i], y);
+      }
+      g.stroke();
+
+      // Грани скал, ловящие свет светила впереди
+      g.strokeStyle = sunTint;
+      g.lineWidth = 4.5;
+      g.lineCap = 'round';
+      g.globalAlpha = 0.42;
+      g.beginPath();
+      for (let i = 0; i < n - 1; i++) {
+        const lit = side < 0 ? arr[i + 1] < arr[i] - 2 : arr[i + 1] > arr[i] + 2;
+        if (lit) {
+          g.moveTo(xs[i], arr[i]);
+          g.lineTo(xs[i + 1], arr[i + 1]);
+        }
+      }
+      g.stroke();
+      g.lineCap = 'butt';
+      g.globalAlpha = 1;
+
+      // Светящаяся кромка — граница опасности должна читаться мгновенно
       g.strokeStyle = rim;
       g.lineWidth = 3;
       g.lineJoin = 'round';
@@ -664,6 +920,13 @@ export class SkyDrifter implements Scene {
       g.strokeStyle = '#fff3c4';
       g.lineWidth = 1.5;
       g.beginPath(); g.ellipse(ring.x, ring.y, 6, ring.r - 4, 0, 0, TAU); g.stroke();
+      // Оптические риски проходного кольца
+      g.strokeStyle = '#fff3c4';
+      g.lineWidth = 2;
+      g.beginPath();
+      g.moveTo(ring.x, ring.y - ring.r - 4); g.lineTo(ring.x, ring.y - ring.r + 3);
+      g.moveTo(ring.x, ring.y + ring.r - 3); g.lineTo(ring.x, ring.y + ring.r + 4);
+      g.stroke();
     }
 
     for (const orb of this.orbs) {
@@ -688,6 +951,7 @@ export class SkyDrifter implements Scene {
       r.glow(sp.x - ex, sp.y - ey, 22, '#ff5a5a', 0.7);
       r.circle(sp.x, sp.y, 9, '#20263f');
       r.ring(sp.x, sp.y, 9, rim, 2);
+      r.circle(sp.x, sp.y, 3, '#ff5a5a');
     }
 
     for (const rock of this.rocks) {
@@ -710,13 +974,20 @@ export class SkyDrifter implements Scene {
       g.closePath();
       g.fillStyle = mx(A.stone, B.stone);
       g.fill();
+      // Световая грань камня (в сторону светила)
+      g.fillStyle = sunTint;
+      g.globalAlpha = 0.16;
+      g.beginPath();
+      g.arc(rock.r * 0.22, -rock.r * 0.15, rock.r * 0.55, 0, TAU);
+      g.fill();
+      g.globalAlpha = 1;
+      g.fillStyle = 'rgba(0,0,0,0.26)';
+      g.beginPath();
+      g.arc(-rock.r * 0.2, rock.r * 0.22, rock.r * 0.52, 0, TAU);
+      g.fill();
       g.strokeStyle = rim;
       g.lineWidth = 2;
       g.stroke();
-      g.fillStyle = 'rgba(0,0,0,0.22)';
-      g.beginPath();
-      g.arc(rock.r * 0.2, rock.r * 0.2, rock.r * 0.55, 0, TAU);
-      g.fill();
       g.restore();
     }
 
@@ -741,6 +1012,37 @@ export class SkyDrifter implements Scene {
       g.stroke();
     }
 
+    // Декоративные инверсионные следы (крылья + сопло)
+    if (this.alive && this.trailCount > 2) {
+      const start = (this.trailHead - this.trailCount + SkyDrifter.TRAIL_LEN) % SkyDrifter.TRAIL_LEN;
+      g.lineCap = 'round';
+      for (let i = 1; i < this.trailCount; i++) {
+        const i0 = (start + i - 1) % SkyDrifter.TRAIL_LEN;
+        const i1 = (start + i) % SkyDrifter.TRAIL_LEN;
+        const frac = i / this.trailCount;
+        const boosted = this.trailBoost[i1] === 1;
+        // Крыльевые жгуты
+        g.strokeStyle = boosted ? '#ffae73' : '#cfe9ff';
+        g.globalAlpha = frac * (boosted ? 0.34 : 0.2);
+        g.lineWidth = 0.7 + frac * (boosted ? 1.4 : 0.9);
+        g.beginPath();
+        g.moveTo(this.trailTopX[i0], this.trailTopY[i0]);
+        g.lineTo(this.trailTopX[i1], this.trailTopY[i1]);
+        g.moveTo(this.trailBotX[i0], this.trailBotY[i0]);
+        g.lineTo(this.trailBotX[i1], this.trailBotY[i1]);
+        g.stroke();
+        // Спутный след сопла
+        g.strokeStyle = boosted ? '#7fdcff' : '#9fd8ff';
+        g.globalAlpha = frac * (boosted ? 0.28 : 0.12);
+        g.lineWidth = 1 + frac * (boosted ? 2.4 : 1.3);
+        g.beginPath();
+        g.moveTo(this.trailX[i0], this.trailY[i0]);
+        g.lineTo(this.trailX[i1], this.trailY[i1]);
+        g.stroke();
+      }
+      g.globalAlpha = 1;
+      g.lineCap = 'butt';
+    }
     if (this.alive) {
       const ih = this.prevHeading + angleDiff(this.prevHeading, this.heading) * alpha;
       g.save();
@@ -769,9 +1071,15 @@ export class SkyDrifter implements Scene {
       // ближнее крыло
       g.fillStyle = '#c4d3f2';
       g.beginPath(); g.moveTo(6, 2); g.lineTo(-10, 15 * squash + 4); g.lineTo(-15, 13 * squash + 4); g.lineTo(-6, 2); g.closePath(); g.fill();
+      // Кромка крыла и носовой обтекатель
+      g.strokeStyle = 'rgba(255,255,255,0.45)';
+      g.lineWidth = 1;
+      g.beginPath(); g.moveTo(6, 2); g.lineTo(-10, 15 * squash + 4); g.stroke();
       // кабина
       g.fillStyle = '#39b6ee';
       g.beginPath(); g.ellipse(9, -2, 6, 3, -0.1, 0, TAU); g.fill();
+      g.fillStyle = '#d8f4ff';
+      g.beginPath(); g.ellipse(10.5, -2.7, 2.2, 1, -0.1, 0, TAU); g.fill();
       g.restore();
 
       if (this.shield > 0 || this.shieldFlash > 0) {
@@ -785,7 +1093,7 @@ export class SkyDrifter implements Scene {
     }
 
     // соперник (только в дуэли)
-    if (duel.connected) {
+    if (this.hasLiveRival()) {
       const rx = this.rival.x, ry = this.rival.y;
       if (this.drafting) {
         g.strokeStyle = 'rgba(125,255,176,0.5)';
@@ -803,9 +1111,10 @@ export class SkyDrifter implements Scene {
       g.translate(rx, ry);
       g.rotate(this.rival.heading);
       // пламя сопла соперника
-      r.glow(-16, 0, 18, '#ffd166', 0.7);
-      g.fillStyle = '#ffea9f';
-      g.beginPath(); g.moveTo(-12, -4); g.lineTo(-24, 0); g.lineTo(-12, 4); g.closePath(); g.fill();
+      const boost = this.rival.boost;
+      r.glow(-16, 0, boost ? 30 : 18, boost ? '#ff7a4a' : '#ffd166', 0.7);
+      g.fillStyle = boost ? '#ffb38a' : '#ffea9f';
+      g.beginPath(); g.moveTo(-12, -4); g.lineTo(boost ? -45 : -24, 0); g.lineTo(-12, 4); g.closePath(); g.fill();
 
       // силуэт самолёта соперника
       g.fillStyle = '#ffd166';
@@ -822,6 +1131,7 @@ export class SkyDrifter implements Scene {
       g.beginPath(); g.ellipse(9, -2, 6, 3, -0.1, 0, TAU); g.fill();
       g.restore();
       r.glow(rx, ry, 36, '#ffd166', 0.35);
+      if (this.rival.shield > 0) r.ring(rx, ry, 27, '#aee4ff', 1.5);
     }
 
     r.drawPopups();
@@ -837,9 +1147,12 @@ export class SkyDrifter implements Scene {
     r.label(`${(this.distance / 1000).toFixed(2)} км`, 18, 56, 13, '#a9bde8');
 
     // индикатор дуэли / дистанции соперника (только в дуэли)
-    if (duel.connected) {
-      const leading = this.px >= this.rival.x;
-      const gapMeters = Math.abs(this.rivalAheadDist).toFixed(0);
+    if (duel.connected && !this.rival.alive) {
+      r.label('СОПЕРНИК РАЗБИЛСЯ', ctx.w / 2, 30, 13, '#ffd166', 'center', 800);
+    } else if (this.hasLiveRival()) {
+      const gap = this.px - this.rival.x;
+      const leading = gap >= 0;
+      const gapMeters = (Math.abs(gap) / 10).toFixed(0);
       const duelText = leading ? `🥇 1-Е МЕСТО (+${gapMeters}м)` : `🥈 2-Е МЕСТО (−${gapMeters}м)`;
       r.label(duelText, ctx.w / 2, 30, 13, leading ? '#7dffb0' : '#ffd166', 'center', 800);
     }
@@ -859,6 +1172,10 @@ export class SkyDrifter implements Scene {
     const bw = 130, bx = ctx.w - bw - 72, by = 22;
     r.bar(bx, by, bw, 9, this.heat,
       this.overheated ? '#ff4d4d' : this.heat > 0.7 ? '#ff9f5a' : '#5ad2ff', 'rgba(8,12,26,0.6)');
+    const kmh = Math.round(this.speed * 1.8);
+    const spdCol = this.overheated ? '#ff6b6b' : this.boosting ? '#ffae73' : '#cfe0ff';
+    const spdLabel = this.overheated ? `${kmh} км/ч · ПЕРЕГРЕВ` : this.boosting ? `${kmh} км/ч · ФОРСАЖ` : `${kmh} км/ч`;
+    r.label(spdLabel, bx + bw, by + 20, 11, spdCol, 'right', 700);
 
     // положение рычагов: точка в кружке — тангаж по вертикали, ход по горизонтали
     {
@@ -866,7 +1183,7 @@ export class SkyDrifter implements Scene {
       r.circle(cx, cy, R, 'rgba(8,12,26,0.6)');
       r.ring(cx, cy, R, 'rgba(143,214,255,0.5)', 1.5);
       const g2 = r.ctx;
-      g2.strokeStyle = 'rgba(143,214,255,0.25)'; g2.lineWidth = 1;
+      g2.strokeStyle = 'rgba(143,214,255,0.28)'; g2.lineWidth = 1;
       g2.beginPath(); g2.moveTo(cx - R, cy); g2.lineTo(cx + R, cy); g2.moveTo(cx, cy - R); g2.lineTo(cx, cy + R); g2.stroke();
       r.circle(cx + this.leverX * (R - 5), cy + this.leverY * (R - 5), 5, '#5ad2ff');
     }

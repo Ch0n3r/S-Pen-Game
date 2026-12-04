@@ -10,7 +10,8 @@ export type IconId =
   | 'pellets' | 'mag' | 'reload' | 'choke' | 'time' | 'rate' | 'bigshot' | 'coin'
   | 'pierce' | 'slow' | 'crit' | 'explosive' | 'auto' | 'dmg' | 'double' | 'wind'
   | 'shield' | 'magnet' | 'turbine' | 'turbo' | 'tires' | 'heart' | 'paddle'
-  | 'fireball' | 'tank' | 'legs' | 'mana' | 'crystal' | 'book' | 'bridge';
+  | 'fireball' | 'tank' | 'legs' | 'mana' | 'crystal' | 'book' | 'bridge'
+  | 'lure' | 'beacon' | 'current' | 'sonar' | 'lens' | 'gold' | 'brush' | 'sail' | 'rudder' | 'gust';
 
 export function drawIcon(r: Renderer, id: IconId, x: number, y: number, s: number, color: string) {
   const g = r.ctx;
@@ -208,6 +209,95 @@ export function drawIcon(r: Renderer, id: IconId, x: number, y: number, s: numbe
       for (let i = 0; i < 4; i++) { g.fillStyle = color; g.fillRect(-s * 0.95 + i * s * 0.49, -s * 0.2, s * 0.42, s * 0.5); }
       g.strokeStyle = LIGHT; g.lineWidth = Math.max(1.2, s * 0.08);
       g.beginPath(); g.moveTo(-s, -s * 0.36); g.lineTo(s, -s * 0.36); g.stroke();
+      break;
+    }
+    case 'lure': { // световая приманка над водной рябью
+      g.beginPath(); g.ellipse(0, s * 0.61, s * 0.88, s * 0.22, 0, 0, TAU); g.stroke();
+      g.beginPath(); g.moveTo(0, -s * 0.94);
+      g.quadraticCurveTo(s * 0.06, -s * 0.51, s * 0.52, -s * 0.42);
+      g.quadraticCurveTo(s * 0.06, -s * 0.33, 0, s * 0.16);
+      g.quadraticCurveTo(-s * 0.06, -s * 0.33, -s * 0.52, -s * 0.42);
+      g.quadraticCurveTo(-s * 0.06, -s * 0.51, 0, -s * 0.94);
+      g.closePath(); g.fill();
+      dot(0, -s * 0.42, s * 0.12, LIGHT);
+      break;
+    }
+    case 'beacon': { // маяк с расходящимися лучами
+      g.beginPath(); g.moveTo(0, -s * 0.95); g.lineTo(s * 0.44, -s * 0.57); g.lineTo(-s * 0.44, -s * 0.57); g.closePath(); g.fill();
+      g.beginPath(); g.moveTo(-s * 0.24, -s * 0.14); g.lineTo(s * 0.24, -s * 0.14);
+      g.lineTo(s * 0.45, s * 0.84); g.lineTo(-s * 0.45, s * 0.84); g.closePath(); g.fill();
+      g.fillStyle = LIGHT; g.fillRect(-s * 0.18, -s * 0.49, s * 0.36, s * 0.25);
+      g.beginPath(); g.moveTo(-s * 0.48, -s * 0.36); g.lineTo(-s * 0.91, -s * 0.53);
+      g.moveTo(s * 0.48, -s * 0.36); g.lineTo(s * 0.91, -s * 0.53); g.stroke();
+      break;
+    }
+    case 'current': { // пара водных потоков со стрелкой
+      g.beginPath();
+      g.moveTo(-s * 0.9, -s * 0.29); g.bezierCurveTo(-s * 0.37, -s * 0.91, s * 0.19, s * 0.08, s * 0.77, -s * 0.46);
+      g.moveTo(s * 0.42, -s * 0.49); g.lineTo(s * 0.77, -s * 0.46); g.lineTo(s * 0.71, -s * 0.11);
+      g.moveTo(-s * 0.9, s * 0.38); g.bezierCurveTo(-s * 0.37, -s * 0.24, s * 0.19, s * 0.75, s * 0.77, s * 0.21);
+      g.stroke();
+      break;
+    }
+    case 'sonar': { // развёртка со светящейся отметкой
+      for (const q of [0.41, 0.87]) { g.beginPath(); g.arc(0, 0, s * q, 0, TAU); g.stroke(); }
+      g.beginPath(); g.moveTo(0, 0); g.lineTo(s * 0.63, -s * 0.6); g.stroke();
+      dot(-s * 0.52, -s * 0.37, s * 0.14, LIGHT);
+      break;
+    }
+    case 'lens': { // лупа с бликом на стекле
+      g.beginPath(); g.arc(-s * 0.22, -s * 0.22, s * 0.57, 0, TAU); g.stroke();
+      g.strokeStyle = LIGHT;
+      g.beginPath(); g.arc(-s * 0.22, -s * 0.22, s * 0.32, Math.PI * 1.06, Math.PI * 1.48); g.stroke();
+      g.strokeStyle = color; g.lineWidth = Math.max(1.6, s * 0.29);
+      g.beginPath(); g.moveTo(s * 0.22, s * 0.22); g.lineTo(s * 0.76, s * 0.76); g.stroke();
+      break;
+    }
+    case 'gold': { // золотой слиток с освещённой гранью
+      g.beginPath(); g.moveTo(-s * 0.94, s * 0.12); g.lineTo(-s * 0.45, -s * 0.54);
+      g.lineTo(s * 0.52, -s * 0.54); g.lineTo(s * 0.94, s * 0.12);
+      g.lineTo(s * 0.82, s * 0.54); g.lineTo(-s * 0.82, s * 0.54); g.closePath(); g.fill();
+      g.strokeStyle = DARK;
+      g.beginPath(); g.moveTo(-s * 0.84, s * 0.12); g.lineTo(s * 0.84, s * 0.12); g.stroke();
+      g.strokeStyle = LIGHT;
+      g.beginPath(); g.moveTo(-s * 0.31, -s * 0.29); g.lineTo(s * 0.25, -s * 0.29); g.stroke();
+      break;
+    }
+    case 'brush': { // кисть с обоймой и острым ворсом
+      g.rotate(Math.PI / 4);
+      g.lineWidth = Math.max(1.6, s * 0.25);
+      g.beginPath(); g.moveTo(0, -s * 0.93); g.lineTo(0, -s * 0.14); g.stroke();
+      g.beginPath(); g.moveTo(-s * 0.29, s * 0.1); g.lineTo(s * 0.29, s * 0.1);
+      g.quadraticCurveTo(s * 0.47, s * 0.65, -s * 0.26, s); g.quadraticCurveTo(-s * 0.12, s * 0.66, -s * 0.3, s * 0.49);
+      g.quadraticCurveTo(-s * 0.44, s * 0.29, -s * 0.29, s * 0.1); g.fill();
+      g.fillStyle = LIGHT; g.fillRect(-s * 0.31, -s * 0.19, s * 0.62, s * 0.29);
+      break;
+    }
+    case 'sail': { // над корпусом два паруса
+      g.beginPath(); g.moveTo(-s * 0.04, -s * 0.95); g.lineTo(-s * 0.04, s * 0.24); g.lineTo(-s * 0.82, s * 0.24); g.closePath(); g.fill();
+      g.fillStyle = LIGHT;
+      g.beginPath(); g.moveTo(s * 0.15, -s * 0.56); g.lineTo(s * 0.76, s * 0.24); g.lineTo(s * 0.15, s * 0.24); g.closePath(); g.fill();
+      g.fillStyle = color;
+      g.beginPath(); g.moveTo(-s * 0.98, s * 0.43); g.lineTo(s * 0.98, s * 0.43);
+      g.quadraticCurveTo(s * 0.63, s * 0.87, s * 0.43, s * 0.87); g.lineTo(-s * 0.54, s * 0.87); g.closePath(); g.fill();
+      break;
+    }
+    case 'rudder': { // перо руля со штоком и румпелем
+      g.beginPath(); g.moveTo(-s * 0.7, -s * 0.8); g.lineTo(-s * 0.33, -s * 0.49);
+      g.lineTo(-s * 0.33, s * 0.29); g.stroke();
+      g.beginPath(); g.moveTo(-s * 0.33, -s * 0.21); g.lineTo(s * 0.64, -s * 0.11);
+      g.quadraticCurveTo(s * 0.73, s * 0.54, s * 0.4, s * 0.79); g.lineTo(-s * 0.33, s * 0.89); g.closePath(); g.fill();
+      dot(-s * 0.33, -s * 0.49, s * 0.14, LIGHT);
+      break;
+    }
+    case 'gust': { // порыв ветра с завитками
+      g.beginPath();
+      g.moveTo(-s * 0.6, -s * 0.34); g.lineTo(s * 0.26, -s * 0.34);
+      g.quadraticCurveTo(s * 0.67, -s * 0.34, s * 0.6, -s * 0.68); g.quadraticCurveTo(s * 0.47, -s * 0.99, s * 0.16, -s * 0.79);
+      g.moveTo(-s * 0.92, s * 0.04); g.lineTo(s * 0.91, s * 0.04);
+      g.moveTo(-s * 0.55, s * 0.42); g.lineTo(s * 0.27, s * 0.42);
+      g.quadraticCurveTo(s * 0.64, s * 0.42, s * 0.57, s * 0.72); g.quadraticCurveTo(s * 0.45, s * 1.01, s * 0.15, s * 0.83);
+      g.stroke();
       break;
     }
   }

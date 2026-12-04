@@ -43,8 +43,13 @@ class NearbyBridge(
 
     private val client by lazy { Nearby.getConnectionsClient(activity) }
     private var myName = "Игрок"
-    private var peer: String? = null
-    private val names = HashMap<String, String>()
+    @Volatile private var peer: String? = null
+    private class Invitation(val name: String, val incoming: Boolean)
+    private val invitations = HashMap<String, Invitation>()
+    private var generation = 0
+    private var lifecycle: ConnectionLifecycleCallback? = null
+    private var startupPending = false
+    private var deferredStart = false
     private var wantStart = false
 
     private fun permissions(): Array<String> = when {
@@ -64,8 +69,9 @@ class NearbyBridge(
 
     @JavascriptInterface
     fun start(name: String) {
-        myName = name.take(24).ifBlank { "Игрок" }
         activity.runOnUiThread {
+            if (lifecycle != null || wantStart) return@runOnUiThread
+            myName = name.take(24).ifBlank { "Игрок" }
             val missing = permissions().filter {
                 activity.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
             }
@@ -87,48 +93,146 @@ class NearbyBridge(
     }
 
     private fun begin() {
+        if (lifecycle != null) return
+        if (startupPending) {
+            deferredStart = true
+            return
+        }
+        val attempt = ++generation
+        val callback = connectionCallbacks(attempt)
+        lifecycle = callback
+        startupPending = true
         try {
             client.startAdvertising(
-                myName, SERVICE_ID, lifecycle,
+                myName, SERVICE_ID, callback,
                 AdvertisingOptions.Builder().setStrategy(Strategy.P2P_POINT_TO_POINT).build()
-            ).addOnFailureListener { e -> emit("error") { put("m", "объявление: ${e.message}") } }
-            client.startDiscovery(
-                SERVICE_ID, discovery,
-                DiscoveryOptions.Builder().setStrategy(Strategy.P2P_POINT_TO_POINT).build()
-            ).addOnFailureListener { e -> emit("error") { put("m", "поиск: ${e.message}") } }
+            ).addOnCompleteListener { task ->
+                when {
+                    !isCurrent(attempt) -> finishStartup(attempt)
+                    task.isSuccessful -> startDiscovery(attempt)
+                    else -> finishStartup(attempt, "объявление: ${task.exception?.message ?: "не запущено"}")
+                }
+            }
         } catch (e: Throwable) {
-            emit("error") { put("m", e.message ?: "nearby") }
+            finishStartup(attempt, "объявление: ${e.message}")
+        }
+    }
+
+    private fun startDiscovery(attempt: Int) {
+        try {
+            client.startDiscovery(
+                SERVICE_ID, discoveryCallbacks(attempt),
+                DiscoveryOptions.Builder().setStrategy(Strategy.P2P_POINT_TO_POINT).build()
+            ).addOnCompleteListener { task ->
+                val error = if (task.isSuccessful) null else "поиск: ${task.exception?.message ?: "не запущен"}"
+                finishStartup(attempt, error)
+            }
+        } catch (e: Throwable) {
+            finishStartup(attempt, "поиск: ${e.message}")
+        }
+    }
+
+    private fun finishStartup(attempt: Int, error: String? = null) {
+        startupPending = false
+        if (!isCurrent(attempt)) {
+            // An SDK start can finish after stop; roll it back before any deferred retry.
+            stopSearch()
+            stopEndpoints()
+            if (deferredStart) {
+                deferredStart = false
+                begin()
+            }
+        } else if (peer != null) {
+            stopSearch()
+        } else if (error != null) {
+            retireAttempt()
+            emit("error") { put("m", error) }
+        }
+    }
+
+    private fun isCurrent(attempt: Int): Boolean = generation == attempt && lifecycle != null
+
+    private fun stopSearch() {
+        try { client.stopAdvertising() } catch (e: Throwable) { Log.w(TAG, "stop advertising: ${e.message}") }
+        try { client.stopDiscovery() } catch (e: Throwable) { Log.w(TAG, "stop discovery: ${e.message}") }
+    }
+
+    private fun stopEndpoints() {
+        try { client.stopAllEndpoints() } catch (e: Throwable) { Log.w(TAG, "disconnect: ${e.message}") }
+    }
+
+    private fun retireAttempt() {
+        val hadSession = lifecycle != null
+        ++generation
+        lifecycle = null
+        peer = null
+        wantStart = false
+        deferredStart = false
+        invitations.clear()
+        if (hadSession) {
+            stopSearch()
+            stopEndpoints()
         }
     }
 
     @JavascriptInterface
     fun stop() {
         activity.runOnUiThread {
-            try { client.stopAdvertising(); client.stopDiscovery() } catch (e: Throwable) { Log.w(TAG, "stop: ${e.message}") }
+            if (peer == null) retireAttempt()
         }
     }
 
     @JavascriptInterface
     fun invite(id: String) {
         activity.runOnUiThread {
+            if (peer != null) return@runOnUiThread
+            val callback = lifecycle ?: return@runOnUiThread
+            val attempt = generation
             try {
-                client.requestConnection(myName, id, lifecycle)
-                    .addOnFailureListener { emit("rejected") { put("id", id) } }
+                client.requestConnection(myName, id, callback)
+                    .addOnFailureListener { rejectOutgoing(attempt, id) }
             } catch (e: Throwable) {
-                emit("rejected") { put("id", id) }
+                rejectOutgoing(attempt, id)
             }
+        }
+    }
+
+    private fun rejectOutgoing(attempt: Int, id: String) {
+        // A crossed outgoing request can fail while the peer's incoming request survives.
+        if (isCurrent(attempt) && peer != id && !invitations.containsKey(id)) {
+            emit("rejected") { put("id", id) }
         }
     }
 
     @JavascriptInterface
     fun answer(id: String, accept: Boolean) {
         activity.runOnUiThread {
+            if (lifecycle == null || peer != null) return@runOnUiThread
+            val attempt = generation
+            val invitation = invitations[id]
+            if (invitation == null) {
+                emit("rejected") { put("id", id) }
+                return@runOnUiThread
+            }
             try {
-                if (accept) client.acceptConnection(id, payloads) else client.rejectConnection(id)
+                val task = if (accept) client.acceptConnection(id, payloadCallbacks(attempt)) else client.rejectConnection(id)
+                task.addOnFailureListener { failAnswer(attempt, id, invitation, it) }
             } catch (e: Throwable) {
-                Log.w(TAG, "answer: ${e.message}")
+                failAnswer(attempt, id, invitation, e)
             }
         }
+    }
+
+    private fun failAnswer(attempt: Int, id: String, invitation: Invitation, error: Throwable) {
+        if (!isCurrent(attempt) || invitations[id] !== invitation) return
+        invitations.remove(id)
+        Log.w(TAG, "answer: ${error.message}")
+        disconnectEndpoint(id)
+        emit("rejected") { put("id", id) }
+    }
+
+    private fun disconnectEndpoint(id: String) {
+        try { client.disconnectFromEndpoint(id) } catch (e: Throwable) { Log.w(TAG, "endpoint: ${e.message}") }
     }
 
     @JavascriptInterface
@@ -141,49 +245,64 @@ class NearbyBridge(
 
     @JavascriptInterface
     fun disconnect() {
-        activity.runOnUiThread {
-            try { client.stopAllEndpoints() } catch (e: Throwable) { Log.w(TAG, "disconnect: ${e.message}") }
-            peer = null
-        }
+        activity.runOnUiThread { retireAttempt() }
     }
 
-    private val discovery = object : EndpointDiscoveryCallback() {
+    private fun discoveryCallbacks(attempt: Int) = object : EndpointDiscoveryCallback() {
         override fun onEndpointFound(id: String, info: DiscoveredEndpointInfo) {
-            names[id] = info.endpointName
+            if (!isCurrent(attempt) || peer != null) return
             emit("found") { put("id", id); put("name", info.endpointName) }
         }
 
         override fun onEndpointLost(id: String) {
+            if (!isCurrent(attempt) || peer != null) return
             emit("lost") { put("id", id) }
         }
     }
 
-    private val lifecycle = object : ConnectionLifecycleCallback() {
+    private fun connectionCallbacks(attempt: Int) = object : ConnectionLifecycleCallback() {
         override fun onConnectionInitiated(id: String, info: ConnectionInfo) {
-            names[id] = info.endpointName
-            // Обе стороны должны подтвердить: JS покажет вопрос или примет сам,
-            // если приглашение исходило от нас.
-            emit("invite") { put("id", id); put("name", info.endpointName) }
+            if (!isCurrent(attempt)) return
+            if (peer != null) {
+                if (peer != id) disconnectEndpoint(id)
+                return
+            }
+            val invitation = Invitation(info.endpointName, info.isIncomingConnection)
+            invitations[id] = invitation
+            emit("invite") { put("id", id); put("name", invitation.name); put("incoming", invitation.incoming) }
         }
 
         override fun onConnectionResult(id: String, result: ConnectionResolution) {
+            if (!isCurrent(attempt) || peer == id) return
+            val invitation = invitations.remove(id)
             if (result.status.statusCode == ConnectionsStatusCodes.STATUS_OK) {
+                if (invitation == null || peer != null) {
+                    disconnectEndpoint(id)
+                    return
+                }
                 peer = id
-                try { client.stopAdvertising(); client.stopDiscovery() } catch (e: Throwable) { Log.w(TAG, "${e.message}") }
-                emit("connected") { put("id", id); put("name", names[id] ?: "") }
-            } else {
+                invitations.clear()
+                stopSearch()
+                emit("connected") { put("id", id); put("name", invitation.name); put("host", !invitation.incoming) }
+            } else if (peer == null) {
                 emit("rejected") { put("id", id) }
             }
         }
 
         override fun onDisconnected(id: String) {
-            peer = null
-            emit("disconnected") { put("id", id) }
+            if (!isCurrent(attempt)) return
+            if (peer == id) {
+                retireAttempt()
+                emit("disconnected") { put("id", id) }
+            } else if (invitations.remove(id) != null) {
+                emit("rejected") { put("id", id) }
+            }
         }
     }
 
-    private val payloads = object : PayloadCallback() {
+    private fun payloadCallbacks(attempt: Int) = object : PayloadCallback() {
         override fun onPayloadReceived(id: String, payload: Payload) {
+            if (!isCurrent(attempt) || peer != id) return
             val bytes = payload.asBytes() ?: return
             if (bytes.size > MAX_MESSAGE) return
             emit("msg") { put("d", String(bytes, Charsets.UTF_8)) }
@@ -194,9 +313,11 @@ class NearbyBridge(
 
     /** Событие в JS: объект с полем t и тем, что добавит fill. */
     private fun emit(type: String, fill: JSONObject.() -> Unit = {}) {
+        val attempt = generation
         val json = JSONObject().apply { put("t", type); fill() }.toString()
         val literal = JSONObject.quote(json)
         webView.post {
+            if (attempt != generation) return@post
             webView.evaluateJavascript(
                 "window.__spen && window.__spen.onNearby && window.__spen.onNearby($literal);", null
             )

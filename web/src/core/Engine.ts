@@ -3,6 +3,7 @@ import { Renderer } from './Renderer';
 import { AudioBus } from './AudioBus';
 import { duel } from './Duel';
 import { GAME_PRICES, UNLOCKS_ENABLED } from './version';
+import { GAMES, modeOf } from './ArcadeCatalog';
 
 export interface SceneContext {
   pen: PenState;
@@ -204,6 +205,7 @@ export function mergeCloud(save: SaveData, json: string) {
 export class Engine {
   private scenes = new Map<string, Scene>();
   private current?: Scene;
+  private airGame = false;
   private acc = 0;
   private last = 0;
   private running = false;
@@ -247,9 +249,19 @@ export class Engine {
     this.renderer.reset();
     this.current = next;
     this.ctx.scene = name;
+    const game = GAMES.find((g) => g.id === name);
+    const mode = game?.mode ?? 'air';
+    this.airGame = game?.mode === 'air';
+    this.input.setSurfaceMode(mode);
+    if (mode !== 'air') {
+      this.lostShown = 0;
+      this.wasLost = false;
+    }
     // У меню одна тема на оба экрана, у каждой игры — своя.
-    this.ctx.audio.music(name === 'title' || name === 'hub' ? 'menu' : name);
-    this.ctx.audio.musicLevel(1);
+    const track = name === 'title' || name === 'hub'
+      ? 'menu'
+      : (game?.music ?? name);
+    this.ctx.audio.music(track);
     this.acc = 0;
     next.enter(this.ctx, payload);
   }
@@ -261,11 +273,15 @@ export class Engine {
   }
 
   private started = false;
+  private rafId = 0;
+  private loopGen = 0;
 
   /** Свернули приложение: останавливаем цикл и ставим игру на паузу. */
   suspend() {
     if (!this.running) return;
     this.running = false;
+    this.loopGen++;
+    if (this.rafId) { cancelAnimationFrame(this.rafId); this.rafId = 0; }
     this.current?.suspend?.(this.ctx);
     persist(this.ctx.save);
     pushCloud(this.ctx.save, true);
@@ -280,12 +296,13 @@ export class Engine {
     this.running = true;
     this.last = performance.now();
     this.acc = 0;
-    requestAnimationFrame(this.frame);
+    const gen = ++this.loopGen;
+    this.rafId = requestAnimationFrame((now) => this.frame(now, gen));
   }
 
-  private frame = (now: number) => {
-    if (!this.running) return;
-    requestAnimationFrame(this.frame);
+  private frame = (now: number, gen: number) => {
+    if (!this.running || gen !== this.loopGen) return;
+    this.rafId = requestAnimationFrame((t) => this.frame(t, gen));
     (window as unknown as { __frames: number }).__frames = ((window as unknown as { __frames?: number }).__frames ?? 0) + 1;
 
     let elapsed = (now - this.last) / 1000;
@@ -336,10 +353,10 @@ export class Engine {
   private errorText = '';
   private errorT = 0;
 
-  /** Поверх любой сцены: «перо отключилось» и текст пойманной ошибки. */
+  /** Экранные подсказки ввода, счётчик FPS и текст пойманной ошибки. */
   private overlay(dt: number) {
     const r = this.renderer;
-    const lost = this.ctx.pen.penLost;
+    const lost = this.ctx.pen.penLost && modeOf(this.ctx.scene) === 'air';
     if (lost && !this.wasLost) {
       // Перо пропало посреди игры — ставим паузу, иначе раунд проигран зря.
       this.current?.suspend?.(this.ctx);
@@ -355,6 +372,15 @@ export class Engine {
       r.roundRect(x, y, w, 50, 14, '#ff6b6b', true);
       r.text('S Pen отключился', x + w / 2, y + 17, 15, '#ffffff', 'center', 800);
       r.text('вставь перо в телефон — оно зарядится и подключится', x + w / 2, y + 36, 11, '#ffc9c9', 'center', 500);
+      r.restore();
+    }
+    if (this.airGame && this.input.penNearSurface) {
+      const message = 'Отведи S Pen от экрана';
+      const y = r.height - (this.errorT > 0 ? 64 : 36);
+      r.ui();
+      const w = r.textWidth(message, 12, 700) + 22;
+      r.roundRect((r.width - w) / 2, y, w, 20, 7, 'rgba(16,40,58,0.92)');
+      r.text(message, r.width / 2, y + 10, 12, '#ffd5a3', 'center', 700);
       r.restore();
     }
     if (this.ctx.save.showFps) {

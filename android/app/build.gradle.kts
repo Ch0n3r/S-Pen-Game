@@ -14,8 +14,8 @@ android {
         // S Pen Remote SDK требует Android 10+ (Note10 и новее)
         minSdk = 29
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.9.7"
+        versionCode = 12
+        versionName = "0.10.0"
     }
 
     // Подпись для RuStore и Google Play:
@@ -65,9 +65,10 @@ dependencies {
     implementation("ru.rustore.sdk:appupdate:10.5.2")
     implementation("ru.rustore.sdk:review:10.5.2")
 
-    // Реклама за возрождение: AdMob (Google Play) + myTarget (RuStore / РФ).
+    // Реклама за возрождение: VK Реклама (myTarget, RuStore / РФ) + AdMob (Google Play).
     implementation("com.google.android.gms:play-services-ads:23.6.0")
-    implementation("com.my.target:mytarget-sdk:5.27.1")
+    implementation("com.google.android.gms:play-services-ads-identifier:18.1.0")
+    implementation("com.my.target:mytarget-sdk:5.51.2")
 
     // Nearby Connections: игра вдвоём на телефонах рядом.
     implementation("com.google.android.gms:play-services-nearby:19.3.0")

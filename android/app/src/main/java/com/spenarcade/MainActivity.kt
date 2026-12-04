@@ -13,9 +13,10 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var webView: WebView
     private lateinit var bridge: SPenBridge
-    private lateinit var games: PlayGamesBridge
+    private lateinit var hoverTracker: HoverTiltTracker
     private lateinit var nearby: NearbyBridge
     private lateinit var ruStore: RuStoreBridge
+    private lateinit var ads: AdsBridge
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -49,10 +50,10 @@ class MainActivity : ComponentActivity() {
         bridge = SPenBridge(this, webView)
         // Имя ровно "SPenNative" — под него написан web/src/input/PenInput.ts
         webView.addJavascriptInterface(bridge, "SPenNative")
-        HoverTiltTracker(bridge).attach(webView)
+        hoverTracker = HoverTiltTracker(bridge).apply { attach(webView) }
 
         // Лидеры и облачное сохранение — отдельным объектом в JS.
-        games = PlayGamesBridge(this, webView)
+        val games = PlayGamesBridge(this, webView)
         webView.addJavascriptInterface(games, "PlayGamesNative")
         games.start()
 
@@ -61,7 +62,7 @@ class MainActivity : ComponentActivity() {
         webView.addJavascriptInterface(nearby, "NearbyNative")
 
         // Реклама за возрождение.
-        val ads = AdsBridge(this, webView)
+        ads = AdsBridge(this, webView)
         webView.addJavascriptInterface(ads, "AdsNative")
         ads.start()
 
@@ -101,10 +102,13 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         goFullscreen()
         webView.onResume()
+        ads.onResume()
         bridge.reconnectIfNeeded()
     }
 
     override fun onPause() {
+        ads.onPause()
+        hoverTracker.reset()
         webView.onPause()
         super.onPause()
     }
@@ -117,6 +121,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        ads.onDestroy()
         ruStore.onDestroy()
         nearby.disconnect()
         bridge.disconnect()

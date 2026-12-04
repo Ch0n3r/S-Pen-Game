@@ -1,11 +1,14 @@
+import { modeOf } from '../core/ArcadeCatalog';
 import { duel } from '../core/Duel';
 import { Scene, SceneContext, owns, persist } from '../core/Engine';
 import { drawGesture } from '../core/Gestures';
 import { skinColor } from '../core/Shop';
 import { Shell } from '../core/Shell';
-import { angleDiff, clamp, damp, fbm, lerp, makeNoise1D, makeRng, TAU } from '../core/math';
+import { angleDiff, clamp, damp, fbm, lerp, makeNoise1D, makeRng, smoothstep, TAU } from '../core/math';
 
 interface TrackPoint { x: number; y: number; nx: number; ny: number; width: number; }
+interface RiverKnot { x: number; y: number; w: number; }
+interface RiverPoint extends RiverKnot { nx: number; ny: number; s: number; }
 
 /**
  * Пресет трассы. Форма задаётся не только seed'ом: радиус, сжатие и размах
@@ -23,10 +26,28 @@ interface TrackPreset {
 interface Cone { x: number; y: number; hit: boolean; }
 /** Сооружения на трассе: мост, разводной мост-трамплин, ж/д переезд. */
 interface Feat { kind: 'bridge' | 'jump' | 'cross'; i: number; len: number; }
-interface RacerPowerup { x: number; y: number; kind: 'nitro' | 'shield' | 'cannon'; active: boolean; respawnT: number; }
-interface RacerBullet { x: number; y: number; vx: number; vy: number; life: number; owner: 'player' | 'rival'; }
+interface RacerPowerup {
+  x: number; y: number; kind: 'nitro' | 'shield' | 'cannon';
+  rev: number; respawnT: number; requested: number; awarded: number;
+}
+interface RacerBullet { x: number; y: number; vx: number; vy: number; life: number; owner: 'player' | 'rival'; id: number; }
+interface RacerFall { x: number; y: number; vx: number; vy: number; t: number; dur: number; back: number; heading: number; spin: number; }
+interface RacerGhost { x: number; y: number; a: number; speed: number; air: boolean; fallT: number | null; }
 interface Decor { x: number; y: number; a: number; kind: number; s: number; text?: string; }
 interface Gate { i: number; x: number; y: number; nx: number; ny: number; w: number; }
+
+type RaceEvent =
+  | { kind: 'bulletFired'; id: number; bx: number; by: number; bvx: number; bvy: number }
+  | { kind: 'hitRival'; id: number }
+  | { kind: 'coneHit'; i: number; epoch: number; bullet?: number }
+  | { kind: 'powerupClaim'; i: number; rev: number }
+  | { kind: 'powerupTaken'; i: number; rev: number; guest: boolean }
+  | { kind: 'lap'; lap: number }
+  | { kind: 'finish'; lap: number; score: number };
+
+const isCount = (x: unknown): x is number => typeof x === 'number' && Number.isSafeInteger(x) && x >= 0;
+const isFiniteNumber = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
+const RIVER_LAYERS = [[1, 26, '#baa474'], [1, 8, '#8f7b53'], [1, 0, '#1c5f9c'], [0.58, 0, '#0d3866']] as const;
 
 /**
  * TILT RACER — вид сверху, процедурная трасса, дрифтовая физика.
@@ -53,21 +74,35 @@ export class TiltRacer implements Scene {
   private feats: Feat[] = [];
   private decor: Decor[] = [];
   /** Единое русло реки через всю карту */
-  private riverPts: { x: number; y: number; w: number }[] = [];
+  private riverPts: RiverPoint[] = [];
   /** Железнодорожная ветка через всю карту */
   private railPts: { x: number; y: number }[] = [];
   /** В прыжке через разведённый мост: колёса не касаются дороги. */
   private air: Feat | null = null;
+  private airDir: -1 | 1 = 1;
   private airT = 0;
+  private fall: RacerFall | null = null;
+  private splash: { x: number; y: number; t: number; heading: number } | null = null;
   private narrow = false;
-  private ghost: { x: number; y: number; a: number } | null = null;
+  private ghost: RacerGhost | null = null;
+  private draft = 0;
+  private roundSeed = 0;
+  private coneEpoch = 1;
+  private worldSendIn = 0;
+  private rivalLap = 1;
+  private rivalFinish: number | null = null;
   private powerups: RacerPowerup[] = [];
   private nitroT = 0;
   private shieldT = 0;
   private cannonShots = 0;
   private cannonCd = 0;
   private bullets: RacerBullet[] = [];
+  private bulletId = 0;
+  private rivalShots = new Map<number, 'fired' | 'spent'>();
   private static readonly JUMP_SPEED = 230;
+  private static readonly JUMP_TIP = 8;
+  private static readonly FALL_IMPACT = 0.42;
+  private static readonly FALL_DURATION = 0.85;
   private noise = makeNoise1D(11);
   private rng = makeRng(11);
 
@@ -163,16 +198,27 @@ export class TiltRacer implements Scene {
   enter(ctx: SceneContext) {
     this.ctxRef = ctx;
     this.restart();
+    duel.on(this.onDuelMessage);
+  }
+
+  exit() {
+    duel.off(this.onDuelMessage);
+    this.ctxRef = null;
+  }
+
+  private get inDuel() {
+    return duel.connected && duel.activeGame === this.name && duel.seed === this.roundSeed;
   }
 
   suspend(ctx: SceneContext) { this.shell.pause(ctx); }
 
   private restart() {
     const ctx = this.ctxRef!;
+    this.roundSeed = duel.connected ? duel.seed : 0;
     // Трассы идут по кругу: каждый заезд — следующая, выбор запоминается.
     const count = TiltRacer.TRACKS.length;
     // В игре вдвоём трасса общая — её выбирает зерно раунда.
-    const idx = duel.connected ? duel.seed % count : (((ctx.save.trackIndex ?? 0) % count) + count) % count;
+    const idx = this.inDuel ? this.roundSeed % count : (((ctx.save.trackIndex ?? 0) % count) + count) % count;
     this.preset = TiltRacer.TRACKS[idx];
     ctx.save.trackIndex = (idx + 1) % count;
     persist(ctx.save);
@@ -185,27 +231,24 @@ export class TiltRacer implements Scene {
     const dbg = typeof location !== 'undefined' ? /feat=(\d)/.exec(location.hash) : null;
     const startI = dbg && this.feats[+dbg[1]] ? this.feats[+dbg[1]].i - 30 : 0;
     const p = this.track[startI];
-    this.x = p.x; this.y = p.y;
-    this.prevX = p.x; this.prevY = p.y;
+    const lane = this.inDuel ? (duel.isHost ? -30 : 30) : 0;
+    this.x = p.x + p.nx * lane; this.y = p.y + p.ny * lane;
+    this.prevX = this.x; this.prevY = this.y;
     this.vx = 0; this.vy = 0;
     this.heading = Math.atan2(this.track[startI + 1].y - p.y, this.track[startI + 1].x - p.x);
     this.angVel = 0; this.drift = 0; this.nearest = startI;
     this.progress = startI; this.nextGate = 0; this.lap = 1; this.wrongWay = 0;
     this.offTrack = false; this.braking = false; this.driftBank = 0; this.driftHold = 0;
     this.skidHead = 0; this.skidCount = 0;
-    this.steer = 0; this.pedal = 0; this.air = null; this.airT = 0; this.ghost = null;
-    this.cannonShots = 0; this.cannonCd = 0; this.bullets = [];
-    this.time = 0; this.score = 0; this.combo = 0; this.finished = false;
+    this.steer = 0; this.pedal = 0; this.air = null; this.airT = 0;
+    this.airDir = 1;
+    this.fall = null; this.splash = null; this.ghost = null; this.draft = 0;
+    this.coneEpoch = 1; this.worldSendIn = 0; this.rivalLap = 1; this.rivalFinish = null;
+    this.nitroT = 0; this.shieldT = 0; this.cannonShots = 0; this.cannonCd = 0;
+    this.bullets.length = 0; this.bulletId = 0; this.rivalShots.clear();
+    this.t = 0; this.time = 0; this.score = 0; this.combo = 0; this.finished = false;
     this.timeLeft = owns(ctx.save, 'race_time') ? 50 : 40;
-    this.prevHeading = this.heading;
-    this.camRot = -(this.heading + Math.PI / 2);
-    this.prevCamRot = this.camRot;
-    this.camX = this.x; this.camY = this.y;
-    ctx.r.camZoom = 0.8;
-    ctx.r.camRot = this.camRot;
-    this.placeCamera(ctx, 1);
-    this.prevCamX = this.camX;
-    this.prevCamY = this.camY;
+    this.snapCamera(ctx);
     this.shell.score = () => this.score;
     this.shell.begin(ctx);
   }
@@ -301,7 +344,7 @@ export class TiltRacer implements Scene {
     this.feats.push({ kind: 'cross', i: crossI, len: 2 });
 
     // 1. ЕДИНОЕ РУСЛО РЕКИ ЧЕРЕЗ ВСЮ КАРТУ (от северных гор через долину к южному морю)
-    this.riverPts = [];
+    this.riverPts.length = 0;
     {
       const qN = this.track[northI];
       const qS = this.track[southI];
@@ -310,32 +353,18 @@ export class TiltRacer implements Scene {
       let sdx = qS.nx, sdy = qS.ny;
       if (sdy < 0) { sdx = -sdx; sdy = -sdy; }
 
-      const waypoints = [
+      const reach = Math.min(500, (qS.y - qN.y) * 0.23);
+      this.buildRiver([
         { x: qN.x - ndx * 2200, y: -4200, w: 72 },
         { x: qN.x - ndx * 550, y: qN.y - ndy * 550, w: 74 },
         { x: qN.x, y: qN.y, w: 76 },
-        { x: qN.x + ndx * 500, y: qN.y + ndy * 500, w: 74 },
+        { x: qN.x + ndx * reach, y: qN.y + ndy * reach, w: 74 },
         { x: (qN.x + qS.x) * 0.5 + 70, y: (qN.y + qS.y) * 0.5, w: 70 },
-        { x: qS.x - sdx * 500, y: qS.y - sdy * 500, w: 84 },
+        { x: qS.x - sdx * reach, y: qS.y - sdy * reach, w: 84 },
         { x: qS.x, y: qS.y, w: 108 },
         { x: qS.x + sdx * 550, y: qS.y + sdy * 550, w: 96 },
         { x: qS.x + sdx * 2200, y: 4200, w: 88 },
-      ];
-
-      for (let k = 0; k < waypoints.length - 1; k++) {
-        const p0 = waypoints[k], p1 = waypoints[k + 1];
-        const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
-        const steps = Math.max(3, Math.ceil(dist / 38));
-        for (let s = 0; s < steps; s++) {
-          const u = s / steps;
-          this.riverPts.push({
-            x: lerp(p0.x, p1.x, u),
-            y: lerp(p0.y, p1.y, u),
-            w: lerp(p0.w, p1.w, u),
-          });
-        }
-      }
-      this.riverPts.push(waypoints[waypoints.length - 1]);
+      ]);
     }
 
     // 2. ЖЕЛЕЗНОДОРОЖНАЯ ВЕТКА (строго прямая промышленная ветка через переезд)
@@ -432,9 +461,6 @@ export class TiltRacer implements Scene {
         if (i % 28 === 0 && i > 10 && i < n - 15) {
           const off = -(t.width + TiltRacer.FENCE + 48);
           this.decor.push({ x: t.x + t.nx * off, y: t.y + t.ny * off, a: tangA, kind: 9, s: 1.1 });
-        }
-        if (i === 0) {
-          this.decor.push({ x: t.x, y: t.y, a: tangA, kind: 11, s: 1.0 });
         }
         continue;
       }
@@ -538,6 +564,16 @@ export class TiltRacer implements Scene {
         continue;
       }
     }
+    // Убираем случайные деревья/дома, попавшие на полотно или обочину соседней петли
+    this.decor = this.decor.filter(d => {
+      if (d.kind === 6 || d.kind === 7 || d.kind === 10) return true;
+      for (let i = 0; i < n; i += 4) {
+        const t = this.track[i];
+        const minR = t.width + TiltRacer.FENCE - 4;
+        if ((d.x - t.x) ** 2 + (d.y - t.y) ** 2 < minR * minR) return false;
+      }
+      return true;
+    });
 
     for (let i = 0; i < n; i += 9) {
       if (nearFeat(i, 26)) continue;
@@ -567,9 +603,41 @@ export class TiltRacer implements Scene {
         x: t.x + t.nx * off,
         y: t.y + t.ny * off,
         kind,
-        active: true,
-        respawnT: 0,
+        rev: 0, respawnT: 0, requested: -1, awarded: -1,
       });
+    }
+  }
+
+  /** Центростремительный Catmull–Rom: общая касательная на стыках пролётов. */
+  private buildRiver(knots: RiverKnot[]) {
+    const reflect = (a: RiverKnot, b: RiverKnot): RiverKnot => ({ x: 2 * a.x - b.x, y: 2 * a.y - b.y, w: 2 * a.w - b.w });
+    const knotInterval = (a: RiverKnot, b: RiverKnot) => Math.sqrt(Math.hypot(a.x - b.x, a.y - b.y));
+    for (let k = 0; k < knots.length - 1; k++) {
+      const p1 = knots[k], p2 = knots[k + 1];
+      const p0 = knots[k - 1] ?? reflect(p1, p2), p3 = knots[k + 2] ?? reflect(p2, p1);
+      const h0 = knotInterval(p0, p1), h1 = knotInterval(p1, p2), h2 = knotInterval(p2, p3);
+      const cubic = (a: number, b: number, c: number, d: number) => {
+        const m0 = ((b - a) / h0 - (c - a) / (h0 + h1)) * h1 + c - b;
+        const m1 = ((d - c) / h2 - (d - b) / (h1 + h2)) * h1 + c - b;
+        return { a: 2 * (b - c) + m0 + m1, b: 3 * (c - b) - 2 * m0 - m1, c: m0, d: b };
+      };
+      const cx = cubic(p0.x, p1.x, p2.x, p3.x);
+      const cy = cubic(p0.y, p1.y, p2.y, p3.y);
+      const cw = cubic(p0.w, p1.w, p2.w, p3.w);
+      const steps = Math.max(3, Math.ceil(h1 * h1 / 11));
+      const count = steps + (k === knots.length - 2 ? 1 : 0);
+      for (let j = 0; j < count; j++) {
+        const u = j / steps;
+        const x = ((cx.a * u + cx.b) * u + cx.c) * u + cx.d;
+        const y = ((cy.a * u + cy.b) * u + cy.c) * u + cy.d;
+        const w = ((cw.a * u + cw.b) * u + cw.c) * u + cw.d;
+        const dx = (3 * cx.a * u + 2 * cx.b) * u + cx.c;
+        const dy = (3 * cy.a * u + 2 * cy.b) * u + cy.c;
+        const len = Math.hypot(dx, dy) || 1;
+        const prev = this.riverPts[this.riverPts.length - 1];
+        const s = prev ? prev.s + Math.hypot(x - prev.x, y - prev.y) : 0;
+        this.riverPts.push({ x, y, w, nx: -dy / len, ny: dx / len, s });
+      }
     }
   }
 
@@ -608,19 +676,113 @@ export class TiltRacer implements Scene {
   private placeCamera(ctx: SceneContext, snap: number) {
     // Машина — в нижней трети экрана: впереди видно больше, чем позади.
     const lead = (ctx.h * 0.24) / 0.8;
-    const tx = this.x + Math.cos(this.heading) * lead;
-    const ty = this.y + Math.sin(this.heading) * lead;
-    this.camX = lerp(this.camX, tx, snap);
-    this.camY = lerp(this.camY, ty, snap);
+    const heading = this.fall?.heading ?? this.heading;
+    this.camX = lerp(this.camX, this.x + Math.cos(heading) * lead, snap);
+    this.camY = lerp(this.camY, this.y + Math.sin(heading) * lead, snap);
     ctx.r.camX = this.camX;
     ctx.r.camY = this.camY;
   }
 
+  private snapCamera(ctx: SceneContext) {
+    this.prevHeading = this.heading;
+    this.prevCamRot = this.camRot = -(this.heading + Math.PI / 2);
+    ctx.r.camZoom = 0.8;
+    ctx.r.camRot = this.camRot;
+    this.placeCamera(ctx, 1);
+    this.prevCamX = this.camX;
+    this.prevCamY = this.camY;
+  }
+
+  private followCamera(ctx: SceneContext, dt: number) {
+    const heading = this.fall?.heading ?? this.heading;
+    const target = -(heading + Math.PI / 2);
+    this.camRot += angleDiff(this.camRot, target) * (1 - Math.pow(2, -dt / 0.13));
+    this.placeCamera(ctx, 1 - Math.pow(2, -dt / 0.07));
+    ctx.r.camRot = this.camRot;
+  }
+
+  private startFall(ctx: SceneContext, f: Feat, speed: number, dir: -1 | 1) {
+    const n = this.track.length;
+    const q = this.track[f.i];
+    const tx = q.ny, ty = -q.nx;
+    const ox = this.x - q.x, oy = this.y - q.y;
+    const left = this.track[(f.i - TiltRacer.JUMP_TIP + n) % n];
+    const right = this.track[(f.i + TiltRacer.JUMP_TIP) % n];
+    // Целимся в открытую воду между срезами створок, даже при боковом заносе.
+    const lo = Math.max(-30, ((left.x - q.x) * tx + (left.y - q.y) * ty) * 0.45);
+    const hi = Math.min(30, ((right.x - q.x) * tx + (right.y - q.y) * ty) * 0.45);
+    const along = clamp(ox * tx + oy * ty + dir * clamp(Math.abs(speed) * 0.34, 42, 78), lo, hi);
+    const side = clamp(ox * q.nx + oy * q.ny, -q.width * 0.7, q.width * 0.7);
+    const hitX = q.x + tx * along + q.nx * side;
+    const hitY = q.y + ty * along + q.ny * side;
+    this.fall = {
+      x: this.x, y: this.y, t: 0, dur: TiltRacer.FALL_DURATION,
+      vx: (hitX - this.x) / TiltRacer.FALL_IMPACT,
+      vy: (hitY - this.y) / TiltRacer.FALL_IMPACT,
+      back: (f.i - dir * (f.len + 18) + n) % n,
+      heading: this.heading, spin: Math.sign(this.angVel || this.steer || 1) * 1.15,
+    };
+    this.air = null; this.airT = 0;
+    this.braking = false; this.draft = 0; this.wrongWay = 0;
+    this.drift = 0; this.driftBank = 0; this.driftHold = 0;
+    const penalty = Math.min(Math.floor(this.score), 250);
+    this.score = Math.max(0, this.score - 250);
+    this.timeLeft = Math.max(1, this.timeLeft - 3);
+    this.combo = 0;
+    const message = penalty > 0 ? `ПАДЕНИЕ В ВОДУ  −${penalty}` : 'ПАДЕНИЕ В ВОДУ';
+    ctx.r.popup(this.x, this.y - 30, message, '#64b5f6', 20);
+  }
+
+  private updateFall(ctx: SceneContext, dt: number, fall: RacerFall) {
+    const impact = TiltRacer.FALL_IMPACT;
+    const step = Math.min(dt, fall.dur - fall.t);
+    const flight = Math.min(step, Math.max(0, impact - fall.t));
+    fall.x += fall.vx * flight;
+    fall.y += fall.vy * flight;
+    if (fall.t < impact && fall.t + step >= impact) {
+      this.splash = { x: fall.x, y: fall.y, t: this.t - dt + flight, heading: fall.heading };
+      ctx.r.burst(fall.x, fall.y, 40, 320, '#64b5f6', 0.85);
+      ctx.r.burst(fall.x, fall.y, 25, 200, '#ffffff', 0.7);
+      ctx.r.addShake(14); ctx.audio.fail(); ctx.input.vibrate(75);
+      fall.vx *= 0.28; fall.vy *= 0.28;
+    }
+    const drag = Math.exp(-9 * (step - flight));
+    fall.x += fall.vx * (1 - drag) / 9;
+    fall.y += fall.vy * (1 - drag) / 9;
+    fall.vx *= drag; fall.vy *= drag;
+    fall.t += step;
+
+    if (fall.t >= fall.dur) {
+      this.fall = null;
+      this.progress += this.rel(fall.back, this.nearest);
+      this.nearest = fall.back;
+      const q = this.track[fall.back];
+      this.prevX = this.x = q.x; this.prevY = this.y = q.y;
+      this.vx = 0; this.vy = 0; this.angVel = 0; this.steer = 0; this.pedal = 0;
+      this.offTrack = false; this.narrow = false;
+      this.heading = Math.atan2(-q.nx, q.ny);
+      ctx.input.setSurfaceMode(modeOf(this.name));
+      this.snapCamera(ctx);
+      return;
+    }
+
+    this.x = fall.x; this.y = fall.y;
+    this.vx = fall.vx; this.vy = fall.vy;
+    const tip = Math.min(1, fall.t / impact);
+    const sink = Math.max(0, fall.t - impact) / (fall.dur - impact);
+    this.heading = fall.heading + fall.spin * (0.52 * tip * tip + 0.48 * sink);
+    this.followCamera(ctx, dt);
+  }
+
   update(ctx: SceneContext, dt: number) {
-    this.ctxRef = ctx;
-    if (!this.shell.update(ctx, dt)) return;
+    const playing = this.shell.update(ctx, dt);
+    const inDuel = this.inDuel;
+    if (inDuel && duel.isHost) this.updateSharedField(dt);
+    if (!playing) return;
     const { pen, r, audio } = ctx;
     this.t += dt;
+    this.updateGhost(dt);
+    if (this.splash && this.t - this.splash.t > 0.8) this.splash = null;
 
     if (this.finished) {
       r.camZoom = damp(r.camZoom, 0.5, 0.5, dt);
@@ -641,9 +803,28 @@ export class TiltRacer implements Scene {
     this.prevCamRot = this.camRot;
     this.time += dt;
     const before = this.timeLeft;
-    this.timeLeft -= dt;
+    this.timeLeft = Math.max(0, this.timeLeft - dt);
     if (this.timeLeft <= 5 && Math.ceil(before) !== Math.ceil(this.timeLeft)) audio.beep(false);
-    if (this.timeLeft <= 0) { this.timeLeft = 0; this.finished = true; this.time = 0; audio.fail(); return; }
+    if (this.timeLeft <= 0 && !this.fall) {
+      this.finished = true;
+      this.time = 0;
+      this.draft = 0;
+      this.bullets.length = 0;
+      audio.fail();
+      if (inDuel) this.sendRaceEvent({ kind: 'finish', lap: this.lap, score: Math.floor(this.score) });
+      return;
+    }
+
+    this.nitroT = Math.max(0, this.nitroT - dt);
+    this.shieldT = Math.max(0, this.shieldT - dt);
+    if (!inDuel) this.cannonShots = 0;
+    if (this.fall) {
+      ctx.input.consumeDelta();
+      this.updateFall(ctx, dt, this.fall);
+      this.updateBullets(ctx, dt);
+      this.reportRacer();
+      return;
+    }
 
     // --- рычаги ---------------------------------------------------------------
     const d = ctx.input.consumeDelta();
@@ -662,6 +843,9 @@ export class TiltRacer implements Scene {
 
     // --- ориентация ---------------------------------------------------------
     const fwdSpeed = this.vx * Math.cos(this.heading) + this.vy * Math.sin(this.heading);
+    const wake = inAir || handbrake || !gas ? 0 : this.slipstreamStrength(fwdSpeed);
+    this.draft = damp(this.draft, wake, wake > this.draft ? 0.12 : 0.075, dt);
+    const draftBoost = wake > 0 ? this.draft : 0;
     // Руль работает только на ходу: стоящая машина не вращается на месте.
     const steerAuth = inAir ? 0 : clamp(Math.abs(fwdSpeed) / 160, 0, 1);
     // На большой скорости руль чуть «тяжелеет» — меньше срывов на прямой.
@@ -676,8 +860,9 @@ export class TiltRacer implements Scene {
     const tires = owns(ctx.save, 'race_tires');
     const nitroBoost = this.nitroT > 0 ? 1.55 : 1;
     if (!inAir) {
-      this.vx += cs * throttle * TiltRacer.ENGINE * turbo * nitroBoost * dt;
-      this.vy += sn * throttle * TiltRacer.ENGINE * turbo * nitroBoost * dt;
+      const drive = throttle * TiltRacer.ENGINE * turbo * nitroBoost * (1 + 0.24 * draftBoost) * dt;
+      this.vx += cs * drive;
+      this.vy += sn * drive;
       if (this.nitroT > 0) {
         this.vx += cs * 140 * dt;
         this.vy += sn * 140 * dt;
@@ -707,6 +892,7 @@ export class TiltRacer implements Scene {
       const sp = Math.hypot(this.vx, this.vy);
       let cap = fwdSpeed < -1 ? TiltRacer.MAX_REVERSE : TiltRacer.MAX_SPEED * (turbo > 1 ? 1.12 : 1);
       if (this.nitroT > 0) cap *= 1.4;
+      if (fwdSpeed > 0) cap *= 1 + 0.12 * this.draft;
       if (sp > cap) { this.vx = this.vx / sp * cap; this.vy = this.vy / sp * cap; }
     }
 
@@ -741,56 +927,26 @@ export class TiltRacer implements Scene {
         if (Math.abs(sgn) <= f.len + 5) this.narrow = true;
       }
       if (f.kind === 'jump') {
-        // Створка моста идёт до -8 сегментов от центра, далее — открытая вода канала
-        const gapThreshold = -8;
-        if (!this.air && sgn >= gapThreshold && sgn < f.len) {
+        // До среза створки колёса на настиле, затем — свободный пролёт.
+        if (!this.air && Math.abs(sgn) <= TiltRacer.JUMP_TIP) {
+          const prevSgn = sgn - (this.progress - progressBefore);
+          const dir = prevSgn > 0 ? -1 : 1;
           if (vForward >= TiltRacer.JUMP_SPEED) {
             this.air = f; this.airT = 0;
+            this.airDir = dir;
             audio.pickup(); ctx.input.vibrate(18);
           } else {
-            // Не хватило скорости: машина срывается со створки и падает в реку!
-            r.burst(this.x, this.y, 40, 320, '#64b5f6', 0.85);
-            r.burst(this.x, this.y, 25, 200, '#ffffff', 0.7);
-            const penalty = Math.min(Math.floor(this.score), 250);
-            this.score = Math.max(0, this.score - 250);
-            this.timeLeft = Math.max(1, this.timeLeft - 3);
-            this.combo = 0;
-            r.popup(this.x, this.y - 30, `ПАДЕНИЕ В ВОДУ  −${penalty > 0 ? penalty : 250}`, '#64b5f6', 20);
-            r.addShake(14); audio.fail(); ctx.input.vibrate(75);
-
-            const n2 = this.track.length;
-            const back = ((f.i - f.len - 18) % n2 + n2) % n2;
-            this.progress += this.rel(back, this.nearest);
-            this.nearest = back;
-            const q = this.track[back];
-            this.x = q.x; this.y = q.y; this.prevX = q.x; this.prevY = q.y;
-            this.vx = 0; this.vy = 0; this.angVel = 0; this.steer = 0;
-            this.heading = Math.atan2(-q.nx, q.ny);
+            this.startFall(ctx, f, vForward, dir);
+            this.reportRacer();
             return;
           }
         } else if (this.air === f) {
+          const landing = sgn * this.airDir;
           if (vForward < 140) {
-            // Потеря скорости в полёте над рекой: машина падает в воду
-            this.air = null;
-            r.burst(this.x, this.y, 40, 320, '#64b5f6', 0.85);
-            r.burst(this.x, this.y, 25, 200, '#ffffff', 0.7);
-            const penalty = Math.min(Math.floor(this.score), 250);
-            this.score = Math.max(0, this.score - 250);
-            this.timeLeft = Math.max(1, this.timeLeft - 3);
-            this.combo = 0;
-            r.popup(this.x, this.y - 30, `ПАДЕНИЕ В ВОДУ  −${penalty > 0 ? penalty : 250}`, '#64b5f6', 20);
-            r.addShake(14); audio.fail(); ctx.input.vibrate(75);
-
-            const n2 = this.track.length;
-            const back = ((f.i - f.len - 18) % n2 + n2) % n2;
-            this.progress += this.rel(back, this.nearest);
-            this.nearest = back;
-            const q = this.track[back];
-            this.x = q.x; this.y = q.y; this.prevX = q.x; this.prevY = q.y;
-            this.vx = 0; this.vy = 0; this.angVel = 0; this.steer = 0;
-            this.heading = Math.atan2(-q.nx, q.ny);
+            this.startFall(ctx, f, vForward, this.airDir);
+            this.reportRacer();
             return;
-          } else if (sgn >= f.len || sgn < -f.len - 2) {
+          } else if (landing >= f.len || landing < -f.len - 2) {
             this.air = null;
             this.score += 300; ctx.save.coins += 2;
             r.popup(this.x, this.y - 30, 'ПРЫЖОК +300', '#ffd166', 19);
@@ -844,61 +1000,9 @@ export class TiltRacer implements Scene {
       }
     }
 
-    // --- обновления и сбор усилений (только в дуэли) --------------------------
-    if (duel.connected) {
-      if (this.nitroT > 0) this.nitroT = Math.max(0, this.nitroT - dt);
-      if (this.shieldT > 0) this.shieldT = Math.max(0, this.shieldT - dt);
-
-      // Автоматическая стрельба из пушки: раз в 0.5с ровно 5 выстрелов
-      if (this.cannonShots > 0) {
-        this.cannonCd -= dt;
-        if (this.cannonCd <= 0) {
-          this.cannonShots--;
-          this.cannonCd = 0.5; // Выстрел каждые полсекунды
-          const bcos = Math.cos(this.heading), bsin = Math.sin(this.heading);
-          const bx = this.x + bcos * 28, by = this.y + bsin * 28;
-          const bvx = bcos * 840 + this.vx * 0.35;
-          const bvy = bsin * 840 + this.vy * 0.35;
-          this.bullets.push({
-            x: bx, y: by, vx: bvx, vy: bvy, life: 1.6, owner: 'player',
-          });
-          audio.hit();
-          ctx.input.vibrate(22);
-          r.burst(bx, by, 10, 160, '#ffaa33', 0.25);
-          duel.reportPos(this.x, this.y, this.heading, {
-            bulletFired: true, bx, by, bvx, bvy,
-          });
-        }
-      }
-
-      for (const p of this.powerups) {
-        if (!p.active) {
-          p.respawnT -= dt;
-          if (p.respawnT <= 0) p.active = true;
-          continue;
-        }
-        const pd = Math.hypot(this.x - p.x, this.y - p.y);
-        if (pd < 34) {
-          p.active = false;
-          p.respawnT = 11;
-          audio.pickup();
-          ctx.input.vibrate(22);
-          if (p.kind === 'nitro') {
-            this.nitroT = 4.8;
-            r.burst(p.x, p.y, 18, 220, '#4ae8ff', 0.6);
-            r.popup(this.x, this.y - 32, '⚡ НИТРО-УСКОРЕНИЕ!', '#4ae8ff', 20);
-          } else if (p.kind === 'shield') {
-            this.shieldT = 6.0;
-            r.burst(p.x, p.y, 18, 220, '#ffcc00', 0.6);
-            r.popup(this.x, this.y - 32, '🛡️ СИЛОВОЙ ТАРАН!', '#ffcc00', 20);
-          } else if (p.kind === 'cannon') {
-            this.cannonShots = 5;
-            this.cannonCd = 0; // Первый залп мгновенно!
-            r.burst(p.x, p.y, 22, 260, '#ff3344', 0.6);
-            r.popup(this.x, this.y - 32, '💥 БОЕВАЯ ПУШКА (x5)!', '#ff3344', 20);
-          }
-        }
-      }
+    if (inDuel) {
+      this.collectPowerups(ctx);
+      this.fireCannon(ctx, dt);
     }
 
     // Едем против хода трассы дольше секунды — подсказываем развернуться.
@@ -929,14 +1033,14 @@ export class TiltRacer implements Scene {
       }
     }
 
-    for (const cone of this.cones) {
+    for (let i = 0; i < this.cones.length; i++) {
+      const cone = this.cones[i];
       if (cone.hit) continue;
       if ((cone.x - this.x) ** 2 + (cone.y - this.y) ** 2 < 24 * 24) {
-        cone.hit = true;
+        this.knockCone(ctx, i);
         this.combo = 0;
         this.score = Math.max(0, this.score - 100);
         this.vx *= 0.8; this.vy *= 0.8;
-        r.burst(cone.x, cone.y, 12, 180, '#ff8a3c', 0.5);
         r.popup(cone.x, cone.y - 20, '−100', '#ff8a5c', 13);
         r.addShake(6);
         audio.hit();
@@ -965,95 +1069,20 @@ export class TiltRacer implements Scene {
         this.lap++;
         this.score += 1000;
         ctx.save.coins += 5;
-        for (const c of this.cones) c.hit = false;
+        if (!inDuel || duel.isHost) this.advanceConeEpoch(inDuel ? this.lap : this.coneEpoch + 1);
+        if (inDuel) this.sendRaceEvent({ kind: 'lap', lap: this.lap });
         r.flash('#7dffb0', 0.22);
         r.popup(this.x, this.y - 40, `КРУГ ${this.lap}  +1000`, '#ffffff', 20);
         audio.win();
       }
     }
 
-    // --- второй игрок / соперник (только при активной дуэли) ----------------
-    let rivalX = 0, rivalY = 0;
-    let hasRival = false;
-
-    if (duel.connected) {
-      duel.reportPos(this.x, this.y, this.heading, {
-        nitro: this.nitroT > 0,
-        shield: this.shieldT > 0,
-        cannon: this.cannonShots > 0,
-      });
-      const o = duel.opp;
-      if (o) {
-        if (!this.ghost) this.ghost = { x: o.x, y: o.y, a: o.a };
-        this.ghost.x = damp(this.ghost.x, o.x, 0.08, dt);
-        this.ghost.y = damp(this.ghost.y, o.y, 0.08, dt);
-        this.ghost.a += angleDiff(this.ghost.a, o.a) * (1 - Math.pow(2, -dt / 0.08));
-        rivalX = this.ghost.x; rivalY = this.ghost.y;
-        hasRival = true;
-
-        const obx = typeof o.bx === 'number' ? o.bx : 0;
-        const oby = typeof o.by === 'number' ? o.by : 0;
-        const obvx = typeof o.bvx === 'number' ? o.bvx : 0;
-        const obvy = typeof o.bvy === 'number' ? o.bvy : 0;
-        if (o.bulletFired && !this.bullets.some(b => Math.hypot(b.x - obx, b.y - oby) < 30)) {
-          this.bullets.push({
-            x: obx, y: oby, vx: obvx, vy: obvy, life: 1.6, owner: 'rival',
-          });
-        }
-        if (o.hitRival) {
-          // Нас подбил соперник из пушки!
-          this.angVel += (Math.random() < 0.5 ? 8 : -8);
-          this.vx *= 0.45; this.vy *= 0.45;
-          r.popup(this.x, this.y - 30, '💥 ВАС ПОДБИЛИ!', '#ff3344', 22);
-          r.addShake(12); audio.explode(); ctx.input.vibrate(60);
-          r.burst(this.x, this.y, 22, 260, '#ff4422', 0.6);
-        }
-      }
-    } else {
-      this.ghost = null;
-    }
-
-    // Полёт снарядов и проверка попаданий
-    for (const b of this.bullets) {
-      b.x += b.vx * dt;
-      b.y += b.vy * dt;
-      b.life -= dt;
-      if (b.life > 0 && Math.random() < 0.45) {
-        r.spawn(b.x, b.y, -b.vx * 0.08, -b.vy * 0.08, 0.22, 3.5, '#ffaa33');
-      }
-      if (b.life <= 0) continue;
-
-      // Попадание в соперника
-      if (b.owner === 'player' && hasRival && !inAir) {
-        const dRival = Math.hypot(b.x - rivalX, b.y - rivalY);
-        if (dRival < 36) {
-          b.life = 0;
-          this.score += 300;
-          audio.explode();
-          ctx.input.vibrate(45);
-          r.addShake(8);
-          r.burst(b.x, b.y, 24, 300, '#ff3322', 0.6);
-          r.popup(rivalX, rivalY - 26, 'СБИТ! +300', '#ff3344', 20);
-          if (duel.connected) {
-            duel.reportPos(this.x, this.y, this.heading, { hitRival: true });
-          }
-        }
-      }
-
-      // Попадание в дорожные конусы
-      for (const cone of this.cones) {
-        if (!cone.hit && Math.hypot(b.x - cone.x, b.y - cone.y) < 26) {
-          cone.hit = true;
-          b.life = 0;
-          r.burst(cone.x, cone.y, 14, 180, '#ff8a3c', 0.4);
-          audio.hit();
-        }
-      }
-    }
-    this.bullets = this.bullets.filter(b => b.life > 0);
+    this.updateBullets(ctx, dt);
 
     // Коллизия со вторым игроком / соперником
-    if (hasRival && !inAir) {
+    const rival = this.ghost;
+    if (rival && this.rivalFinish === null && rival.fallT === null && !rival.air && !this.air) {
+      const rivalX = rival.x, rivalY = rival.y;
       const cdx = this.x - rivalX;
       const cdy = this.y - rivalY;
       const cdist = Math.hypot(cdx, cdy);
@@ -1090,19 +1119,404 @@ export class TiltRacer implements Scene {
       }
     }
 
-    // --- камера за машиной -----------------------------------------------------
-    r.camZoom = 0.8;
-    const targetRot = -(this.heading + Math.PI / 2);
-    this.camRot += angleDiff(this.camRot, targetRot) * (1 - Math.pow(2, -dt / 0.13));
-    this.placeCamera(ctx, 1 - Math.pow(2, -dt / 0.07));
-    r.camRot = this.camRot;
+    this.reportRacer();
+    this.followCamera(ctx, dt);
+  }
+
+  private sendRaceEvent(event: RaceEvent) {
+    duel.sendEvent({ ...event, seed: this.roundSeed });
+  }
+
+  private reportRacer() {
+    if (!this.inDuel) return;
+    duel.reportPos(this.x, this.y, this.heading, {
+      seed: this.roundSeed,
+      speed: Math.round(this.vx * Math.cos(this.heading) + this.vy * Math.sin(this.heading)),
+      air: this.air !== null,
+      fallT: this.fall ? Math.round(this.fall.t * 1000) / 1000 : null,
+    });
+  }
+
+  private updateGhost(dt: number) {
+    const o = duel.opp;
+    if (!this.inDuel || !o || o.seed !== this.roundSeed || performance.now() - o.at > 550 || !Number.isFinite(o.a)) {
+      this.ghost = null;
+      return;
+    }
+    const { x, y, a, speed, air, fallT } = o;
+    if (!isFiniteNumber(speed) || typeof air !== 'boolean' ||
+        !(fallT === null || (isFiniteNumber(fallT) && fallT >= 0 && fallT < TiltRacer.FALL_DURATION))) {
+      this.ghost = null;
+      return;
+    }
+    const g = this.ghost;
+    if (!g || (g.fallT !== null && fallT === null) || Math.hypot(g.x - x, g.y - y) > 180) {
+      this.ghost = { x, y, a, speed, air, fallT };
+      return;
+    }
+    const k = 1 - Math.pow(2, -dt / 0.06);
+    g.x = lerp(g.x, x, k); g.y = lerp(g.y, y, k);
+    g.a += angleDiff(g.a, a) * k;
+    g.speed = speed; g.air = air; g.fallT = fallT;
+  }
+
+  private slipstreamStrength(speed: number) {
+    const g = this.ghost;
+    if (!g || g.air || g.fallT !== null || this.rivalFinish !== null || this.offTrack || speed < 105 || g.speed < 135) return 0;
+    const alignment = Math.cos(angleDiff(this.heading, g.a));
+    if (alignment <= 0.82) return 0;
+    const tx = Math.cos(g.a), ty = Math.sin(g.a);
+    const dx = g.x - this.x, dy = g.y - this.y;
+    const behind = dx * tx + dy * ty;
+    if (behind <= 42 || behind >= 220) return 0;
+    const lane = Math.abs(dx * ty - dy * tx) / (24 + behind * 0.12);
+    return clamp((behind - 42) / 36, 0, 1) * clamp((220 - behind) / 55, 0, 1)
+      * Math.max(0, 1 - lane) * ((alignment - 0.82) / 0.18);
+  }
+
+  private advanceConeEpoch(epoch: number) {
+    if (epoch <= this.coneEpoch) return;
+    this.coneEpoch = epoch;
+    for (const cone of this.cones) cone.hit = false;
+  }
+
+  private updateSharedField(dt: number) {
+    // Только ведущий возвращает бонусы на трассу. Чётная ревизия — доступен, нечётная — забран.
+    for (const p of this.powerups) {
+      if (p.rev % 2 === 0) continue;
+      p.respawnT -= dt;
+      if (p.respawnT <= 0) p.rev++;
+    }
+    this.worldSendIn -= dt;
+    if (this.worldSendIn > 0) return;
+    this.worldSendIn = 0.2;
+    let cones = '';
+    for (const cone of this.cones) cones += cone.hit ? '1' : '0';
+    duel.sendState({ seed: this.roundSeed, epoch: this.coneEpoch, cones, powerups: this.powerups.map(p => p.rev) }, 150);
+  }
+
+  private applySharedField(m: Record<string, unknown>) {
+    const { epoch, cones, powerups } = m;
+    if (duel.isHost || !isCount(epoch) || epoch < 1 || typeof cones !== 'string' ||
+        cones.length !== this.cones.length || /[^01]/.test(cones) ||
+        !Array.isArray(powerups) || powerups.length !== this.powerups.length) return;
+    // Запоздавший снимок не отменяет подтверждённый подбор или сбитый конус.
+    const versions: unknown[] = powerups;
+    for (let i = 0; i < versions.length; i++) {
+      const rev = versions[i], p = this.powerups[i];
+      if (isCount(rev) && rev > p.rev) p.rev = rev;
+    }
+    if (epoch >= this.coneEpoch) {
+      this.advanceConeEpoch(epoch);
+      for (let i = 0; i < cones.length; i++) {
+        if (cones[i] === '1') this.cones[i].hit = true;
+      }
+      this.rivalLap = Math.max(this.rivalLap, epoch);
+    }
+  }
+
+  private onDuelMessage = (m: Record<string, unknown>) => {
+    const ctx = this.ctxRef;
+    if (!ctx || !this.inDuel || m.game !== this.name || m.seed !== this.roundSeed) return;
+    if (m.t === 'state') { this.applySharedField(m); return; }
+    if (m.t !== 'evt') return;
+
+    switch (m.kind) {
+      case 'bulletFired': {
+        const { id, bx, by, bvx, bvy } = m;
+        if (this.finished || !isCount(id) || id === 0 || !isFiniteNumber(bx) || !isFiniteNumber(by) ||
+            !isFiniteNumber(bvx) || !isFiniteNumber(bvy) || this.rivalShots.has(id)) return;
+        this.rivalShots.set(id, 'fired');
+        this.bullets.push({ x: bx, y: by, vx: bvx, vy: bvy, life: 1.6, owner: 'rival', id });
+        return;
+      }
+      case 'hitRival': {
+        const { id } = m;
+        if (this.finished || !isCount(id) || id === 0 || !this.spendRivalShot(id) || this.fall) return;
+        this.angVel += Math.random() < 0.5 ? 8 : -8;
+        this.vx *= 0.45; this.vy *= 0.45;
+        ctx.r.popup(this.x, this.y - 30, '💥 ВАС ПОДБИЛИ!', '#ff3344', 22);
+        ctx.r.addShake(12); ctx.audio.explode(); ctx.input.vibrate(60);
+        ctx.r.burst(this.x, this.y, 22, 260, '#ff4422', 0.6);
+        return;
+      }
+      case 'coneHit': {
+        const { i, epoch, bullet } = m;
+        if (!isCount(i) || i >= this.cones.length || !isCount(epoch) || epoch < this.coneEpoch ||
+            (duel.isHost && epoch !== this.coneEpoch) || (bullet !== undefined && (!isCount(bullet) || bullet === 0))) return;
+        if (isCount(bullet)) this.spendRivalShot(bullet);
+        this.advanceConeEpoch(epoch);
+        const cone = this.cones[i];
+        if (!cone.hit) {
+          cone.hit = true;
+          ctx.r.burst(cone.x, cone.y, 12, 180, '#ff8a3c', 0.4);
+        }
+        return;
+      }
+      case 'powerupClaim': {
+        const { i, rev } = m;
+        if (!duel.isHost || !isCount(i) || i >= this.powerups.length || !isCount(rev) || rev % 2 !== 0) return;
+        if (this.powerups[i].rev === rev) this.takePowerup(ctx, i, true);
+        return;
+      }
+      case 'powerupTaken': {
+        const { i, rev, guest } = m;
+        if (duel.isHost || !isCount(i) || i >= this.powerups.length || !isCount(rev) || rev % 2 !== 1 || typeof guest !== 'boolean') return;
+        const p = this.powerups[i];
+        if (rev < p.rev) return;
+        p.rev = rev;
+        if (guest && rev > p.awarded) {
+          p.awarded = rev;
+          if (!this.finished) this.applyPowerup(ctx, p);
+        }
+        return;
+      }
+      case 'lap':
+        if (!isCount(m.lap) || m.lap <= this.rivalLap || this.rivalFinish !== null) return;
+        this.rivalLap = m.lap;
+        if (!duel.isHost) this.advanceConeEpoch(m.lap);
+        return;
+      case 'finish':
+        if (!isCount(m.lap) || m.lap < this.rivalLap || !isCount(m.score) || this.rivalFinish !== null) return;
+        this.rivalLap = m.lap;
+        this.rivalFinish = m.score;
+        if (!duel.isHost) this.advanceConeEpoch(m.lap);
+        return;
+    }
+  };
+
+  private collectPowerups(ctx: SceneContext) {
+    for (let i = 0; i < this.powerups.length; i++) {
+      const p = this.powerups[i];
+      if (p.rev % 2 !== 0) continue;
+      if ((this.x - p.x) ** 2 + (this.y - p.y) ** 2 >= 34 * 34) {
+        p.requested = -1;
+      } else if (duel.isHost) {
+        this.takePowerup(ctx, i, false);
+      } else if (p.requested !== p.rev) {
+        p.requested = p.rev;
+        this.sendRaceEvent({ kind: 'powerupClaim', i, rev: p.rev });
+      }
+    }
+  }
+
+  private takePowerup(ctx: SceneContext, i: number, guest: boolean) {
+    const p = this.powerups[i];
+    p.rev++;
+    p.respawnT = 11;
+    this.sendRaceEvent({ kind: 'powerupTaken', i, rev: p.rev, guest });
+    if (!guest) this.applyPowerup(ctx, p);
+  }
+
+  private applyPowerup(ctx: SceneContext, p: RacerPowerup) {
+    const { r, audio } = ctx;
+    audio.pickup(); ctx.input.vibrate(22);
+    if (p.kind === 'nitro') {
+      this.nitroT = 4.8;
+      r.burst(p.x, p.y, 18, 220, '#4ae8ff', 0.6);
+      r.popup(this.x, this.y - 32, '⚡ НИТРО-УСКОРЕНИЕ!', '#4ae8ff', 20);
+    } else if (p.kind === 'shield') {
+      this.shieldT = 6;
+      r.burst(p.x, p.y, 18, 220, '#ffcc00', 0.6);
+      r.popup(this.x, this.y - 32, '🛡️ СИЛОВОЙ ТАРАН!', '#ffcc00', 20);
+    } else {
+      this.cannonShots = 5;
+      this.cannonCd = 0;
+      r.burst(p.x, p.y, 22, 260, '#ff3344', 0.6);
+      r.popup(this.x, this.y - 32, '💥 БОЕВАЯ ПУШКА (x5)!', '#ff3344', 20);
+    }
+  }
+
+  private fireCannon(ctx: SceneContext, dt: number) {
+    if (this.cannonShots <= 0) return;
+    this.cannonCd -= dt;
+    if (this.cannonCd > 0) return;
+    this.cannonShots--;
+    this.cannonCd = 0.5;
+    const cs = Math.cos(this.heading), sn = Math.sin(this.heading);
+    const bx = this.x + cs * 28, by = this.y + sn * 28;
+    const bvx = cs * 840 + this.vx * 0.35, bvy = sn * 840 + this.vy * 0.35;
+    const id = ++this.bulletId;
+    this.bullets.push({ x: bx, y: by, vx: bvx, vy: bvy, life: 1.6, owner: 'player', id });
+    this.sendRaceEvent({ kind: 'bulletFired', id, bx: Math.round(bx), by: Math.round(by), bvx: Math.round(bvx), bvy: Math.round(bvy) });
+    ctx.audio.hit(); ctx.input.vibrate(22);
+    ctx.r.burst(bx, by, 10, 160, '#ffaa33', 0.25);
+  }
+
+  private spendRivalShot(id: number) {
+    if (this.rivalShots.get(id) === 'spent') return false;
+    this.rivalShots.set(id, 'spent');
+    for (const b of this.bullets) {
+      if (b.owner === 'rival' && b.id === id) { b.life = 0; break; }
+    }
+    return true;
+  }
+
+  private knockCone(ctx: SceneContext, i: number, bullet?: number) {
+    const cone = this.cones[i];
+    cone.hit = true;
+    ctx.r.burst(cone.x, cone.y, bullet === undefined ? 12 : 14, 180, '#ff8a3c', bullet === undefined ? 0.5 : 0.4);
+    if (this.inDuel) this.sendRaceEvent({ kind: 'coneHit', i, epoch: this.coneEpoch, bullet });
+  }
+
+  private updateBullets(ctx: SceneContext, dt: number) {
+    const { r, audio } = ctx;
+    const rival = this.ghost;
+    let live = 0;
+    for (const b of this.bullets) {
+      b.life -= dt;
+      if (b.life <= 0) continue;
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      if (Math.random() < 0.45) r.spawn(b.x, b.y, -b.vx * 0.08, -b.vy * 0.08, 0.22, 3.5, '#ffaa33');
+
+      // Соперник рисует снаряд, но попадание считает только стрелявший игрок.
+      if (b.owner === 'player') {
+        if (rival && this.rivalFinish === null && rival.fallT === null && (b.x - rival.x) ** 2 + (b.y - rival.y) ** 2 < 36 * 36) {
+          this.score += 300;
+          this.sendRaceEvent({ kind: 'hitRival', id: b.id });
+          audio.explode(); ctx.input.vibrate(45); r.addShake(8);
+          r.burst(b.x, b.y, 24, 300, '#ff3322', 0.6);
+          r.popup(rival.x, rival.y - 26, 'СБИТ! +300', '#ff3344', 20);
+          continue;
+        }
+        for (let i = 0; i < this.cones.length; i++) {
+          const cone = this.cones[i];
+          if (cone.hit || (b.x - cone.x) ** 2 + (b.y - cone.y) ** 2 >= 26 * 26) continue;
+          this.knockCone(ctx, i, b.id);
+          audio.hit();
+          b.life = 0;
+          break;
+        }
+      }
+      if (b.life > 0) this.bullets[live++] = b;
+    }
+    this.bullets.length = live;
+  }
+
+  private drawRiver(ctx: SceneContext, R: number) {
+    const { r } = ctx;
+    const g = r.ctx, river = this.riverPts;
+    // Диагональ окна, запас на тряску и ширину берега: торцы остаются вне кадра.
+    const reach = R * 0.5 + 110;
+    let first = river.length, last = -1;
+    for (let i = 0; i < river.length; i++) {
+      const p = river[i];
+      const limit = reach + p.w + 26;
+      if (Math.abs(p.x - r.camX) > limit || Math.abs(p.y - r.camY) > limit) continue;
+      first = Math.min(first, i); last = i;
+    }
+    if (last < first) return;
+    first = Math.max(0, first - 1);
+    last = Math.min(river.length - 1, last + 1);
+
+    // Один замкнутый контур на слой: общий левый берег туда, правый обратно.
+    for (const [scale, extra, color] of RIVER_LAYERS) {
+      g.fillStyle = color;
+      g.beginPath();
+      for (let i = first; i <= last; i++) {
+        const p = river[i], w = p.w * scale + extra;
+        const x = p.x + p.nx * w, y = p.y + p.ny * w;
+        if (i === first) g.moveTo(x, y); else g.lineTo(x, y);
+      }
+      for (let i = last; i >= first; i--) {
+        const p = river[i], w = p.w * scale + extra;
+        g.lineTo(p.x - p.nx * w, p.y - p.ny * w);
+      }
+      g.closePath();
+      g.fill();
+    }
+
+    // Блики плывут по длине русла, а не по индексам или границе отсечения.
+    g.save();
+    g.strokeStyle = 'rgba(175, 230, 255, 0.32)';
+    g.lineWidth = 2.2;
+    g.lineCap = 'round';
+    g.beginPath();
+    const spacing = 132;
+    const begin = river[first].s, end = river[last].s;
+    for (let lane = -2; lane <= 2; lane++) {
+      const center = 2 - Math.abs(lane);
+      const phase = (this.t * (50 + center * 9) + (lane + 2) * 31) % spacing;
+      const len = 34 + center * 9;
+      let i = first;
+      for (let s = Math.ceil((begin - phase) / spacing) * spacing + phase; s + len <= end; s += spacing) {
+        let x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+        for (let j = 0; j <= 3; j++) {
+          const d = s + len * j / 3;
+          while (i < last - 1 && river[i + 1].s < d) i++;
+          const a = river[i], b = river[i + 1];
+          const u = (d - a.s) / (b.s - a.s);
+          const ripple = lane * 0.39 + Math.sin(d * 0.018 - this.t * 1.2 + lane) * 0.09;
+          const x = lerp(a.x + a.nx * a.w * ripple, b.x + b.nx * b.w * ripple, u);
+          const y = lerp(a.y + a.ny * a.w * ripple, b.y + b.ny * b.w * ripple, u);
+          if (j === 0) g.moveTo(x, y);
+          else if (j === 1) { x1 = x; y1 = y; }
+          else if (j === 2) { x2 = x; y2 = y; }
+          else g.bezierCurveTo(x1, y1, x2, y2, x, y);
+        }
+      }
+    }
+    g.stroke();
+    g.restore();
+  }
+
+  private drawSplash(g: CanvasRenderingContext2D) {
+    const splash = this.splash;
+    if (!splash) return;
+    g.save();
+    g.strokeStyle = '#dbf9ff';
+    for (let i = 0; i < 3; i++) {
+      const u = (this.t - splash.t - i * 0.075) / 0.62;
+      if (u < 0 || u >= 1) continue;
+      const radius = 7 + (66 - i * 10) * (1 - (1 - u) ** 2);
+      g.globalAlpha = (1 - u) ** 2 * (0.9 - i * 0.15);
+      g.lineWidth = lerp(3.5, 1, u);
+      g.beginPath();
+      g.ellipse(splash.x, splash.y, radius, radius * 0.72, splash.heading, 0, TAU);
+      g.stroke();
+    }
+    g.restore();
+  }
+
+  private applyPlungePose(g: CanvasRenderingContext2D, t: number) {
+    const tip = Math.min(1, t / TiltRacer.FALL_IMPACT);
+    const pitch = tip * tip;
+    const sink = smoothstep(clamp((t - TiltRacer.FALL_IMPACT) / (TiltRacer.FALL_DURATION - TiltRacer.FALL_IMPACT), 0, 1));
+    const scale = (1.35 + Math.sin(tip * Math.PI) * 0.16 - pitch * 0.36) * (1 - sink * 0.76);
+    // В виде сверху клевок носом читается как укорочение кузова вдоль его оси.
+    g.translate(8 * pitch * (1 - sink), 0);
+    g.scale(scale * (1 - pitch * 0.51), scale);
+    g.globalAlpha *= (1 - sink) ** 2;
+  }
+
+  /** Шлейф рисуется в локальных координатах машины соперника. */
+  private drawSlipstream(g: CanvasRenderingContext2D, speed: number) {
+    g.save();
+    g.strokeStyle = '#a0f2db';
+    g.lineCap = 'round';
+    g.lineWidth = 1.5 + this.draft;
+    const age = this.t * (85 + speed * 0.3);
+    for (let i = 0; i < 6; i++) {
+      const u = ((age + i * 31) % 186) / 186;
+      const x = 30 + u * 186, y = 11 + u * 31;
+      const tail = Math.min(220, x + 18 + 10 * this.draft);
+      g.globalAlpha = Math.sin(u * Math.PI) * (0.2 + 0.52 * this.draft);
+      g.beginPath();
+      g.moveTo(-x, y);
+      g.quadraticCurveTo(-(x + tail) / 2, y + 1, -tail, y + 5);
+      g.moveTo(-x, -y);
+      g.quadraticCurveTo(-(x + tail) / 2, -y - 1, -tail, -y - 5);
+      g.stroke();
+    }
+    g.restore();
   }
 
   render(ctx: SceneContext, alpha: number) {
     const { r } = ctx;
     const g = r.ctx;
     const w = ctx.w, h = ctx.h;
-    r.clear('#143a1e');
+    r.clear('#0e231e');
 
     r.camZoom = this.finished ? damp(r.camZoom, 0.5, 0.5, 1 / 60) : 0.8;
     r.camRot = this.prevCamRot + angleDiff(this.prevCamRot, this.camRot) * alpha;
@@ -1111,15 +1525,23 @@ export class TiltRacer implements Scene {
 
     r.camera();
 
-    // трава: фактура в мировых координатах, едет и вращается вместе с миром
+    // Печатная картографическая основа: сетка координат + фактура поля
     const R = Math.hypot(w, h) / r.camZoom;
-    // Трава: редкие тёмные и светлые пятна в мировой сетке — по ним
-    // чувствуется движение. Без текстур и паттернов: один путь, одна заливка.
     {
+      const GRID = 220;
+      const gx0 = Math.floor((r.camX - R) / GRID) * GRID, gx1 = Math.ceil((r.camX + R) / GRID) * GRID;
+      const gy0 = Math.floor((r.camY - R) / GRID) * GRID, gy1 = Math.ceil((r.camY + R) / GRID) * GRID;
+      g.strokeStyle = 'rgba(160, 242, 219, 0.045)';
+      g.lineWidth = 1;
+      g.beginPath();
+      for (let gx = gx0; gx <= gx1; gx += GRID) { g.moveTo(gx, gy0); g.lineTo(gx, gy1); }
+      for (let gy = gy0; gy <= gy1; gy += GRID) { g.moveTo(gx0, gy); g.lineTo(gx1, gy); }
+      g.stroke();
+
       const CELL = 110;
       const x0 = Math.floor((r.camX - R) / CELL), x1 = Math.ceil((r.camX + R) / CELL);
       const y0 = Math.floor((r.camY - R) / CELL), y1 = Math.ceil((r.camY + R) / CELL);
-      for (const [mod, color] of [[0, '#0d2613'], [1, '#1b4425']] as const) {
+      for (const [mod, color] of [[0, '#0a1a16'], [1, '#142f28']] as const) {
         g.fillStyle = color;
         g.beginPath();
         for (let cx = x0; cx <= x1; cx++) {
@@ -1134,80 +1556,8 @@ export class TiltRacer implements Scene {
       }
     }
 
-    // 1. РЕКА ЧЕРЕЗ ВСЮ КАРТУ
-    if (this.riverPts.length > 1) {
-      for (let k = 0; k < this.riverPts.length - 1; k++) {
-        const p0 = this.riverPts[k], p1 = this.riverPts[k + 1];
-        const midX = (p0.x + p1.x) * 0.5, midY = (p0.y + p1.y) * 0.5;
-        if (Math.abs(midX - r.camX) > R + 220 || Math.abs(midY - r.camY) > R + 220) continue;
-
-        const vx = p1.x - p0.x, vy = p1.y - p0.y;
-        const vlen = Math.hypot(vx, vy) || 1;
-        const nx = -vy / vlen, ny = vx / vlen;
-        const hl0 = p0.w, hl1 = p1.w;
-
-        // Песчаный берег
-        g.fillStyle = '#baa474';
-        g.beginPath();
-        g.moveTo(p0.x + nx * (hl0 + 26), p0.y + ny * (hl0 + 26));
-        g.lineTo(p1.x + nx * (hl1 + 26), p1.y + ny * (hl1 + 26));
-        g.lineTo(p1.x - nx * (hl1 + 26), p1.y - ny * (hl1 + 26));
-        g.lineTo(p0.x - nx * (hl0 + 26), p0.y - ny * (hl0 + 26));
-        g.closePath();
-        g.fill();
-
-        // Мокрый песок
-        g.fillStyle = '#8f7b53';
-        g.beginPath();
-        g.moveTo(p0.x + nx * (hl0 + 8), p0.y + ny * (hl0 + 8));
-        g.lineTo(p1.x + nx * (hl1 + 8), p1.y + ny * (hl1 + 8));
-        g.lineTo(p1.x - nx * (hl1 + 8), p1.y - ny * (hl1 + 8));
-        g.lineTo(p0.x - nx * (hl0 + 8), p0.y - ny * (hl0 + 8));
-        g.closePath();
-        g.fill();
-
-        // Водное русло
-        g.fillStyle = '#1c5f9c';
-        g.beginPath();
-        g.moveTo(p0.x + nx * hl0, p0.y + ny * hl0);
-        g.lineTo(p1.x + nx * hl1, p1.y + ny * hl1);
-        g.lineTo(p1.x - nx * hl1, p1.y - ny * hl1);
-        g.lineTo(p0.x - nx * hl0, p0.y - ny * hl0);
-        g.closePath();
-        g.fill();
-
-        // Глубокий фарватер
-        g.fillStyle = '#0d3866';
-        g.beginPath();
-        g.moveTo(p0.x + nx * (hl0 * 0.58), p0.y + ny * (hl0 * 0.58));
-        g.lineTo(p1.x + nx * (hl1 * 0.58), p1.y + ny * (hl1 * 0.58));
-        g.lineTo(p1.x - nx * (hl1 * 0.58), p1.y - ny * (hl1 * 0.58));
-        g.lineTo(p0.x - nx * (hl0 * 0.58), p0.y - ny * (hl0 * 0.58));
-        g.closePath();
-        g.fill();
-
-        // Течение и рябь
-        const waveOff = Math.sin(k * 0.45 + this.t * 3.5) * (hl0 * 0.35);
-        g.strokeStyle = 'rgba(175, 230, 255, 0.32)';
-        g.lineWidth = 2.5;
-        g.beginPath();
-        g.moveTo(midX + nx * waveOff - vx * 0.35, midY + ny * waveOff - vy * 0.35);
-        g.lineTo(midX + nx * waveOff + vx * 0.35, midY + ny * waveOff + vy * 0.35);
-        g.stroke();
-
-        // Пена у берега
-        g.strokeStyle = 'rgba(255, 255, 255, 0.32)';
-        g.lineWidth = 1.8;
-        g.setLineDash([8, 12]);
-        g.beginPath();
-        for (const side of [1, -1]) {
-          g.moveTo(p0.x + nx * (hl0 - 1) * side, p0.y + ny * (hl0 - 1) * side);
-          g.lineTo(p1.x + nx * (hl1 - 1) * side, p1.y + ny * (hl1 - 1) * side);
-        }
-        g.stroke();
-        g.setLineDash([]);
-      }
-    }
+    this.drawRiver(ctx, R);
+    this.drawSplash(g);
 
     // 2. ЖЕЛЕЗНОДОРОЖНАЯ ВЕТКА ЧЕРЕЗ ВСЮ КАРТУ
     if (this.railPts.length > 1) {
@@ -1483,15 +1833,22 @@ export class TiltRacer implements Scene {
     g.lineJoin = 'round';
     for (let q = 0; q < runs.length; q += 2) {
       const a = runs[q], b = runs[q + 1];
-      // обочина и полотно — два полигона «левый край туда, правый обратно»
-      // отбойник за обочиной
-      g.strokeStyle = '#e9edf5'; g.lineWidth = 4;
+      // Отбойник Armco за зоной вылета
+      g.strokeStyle = '#0b151c'; g.lineWidth = 7;
       for (const side of [1, -1]) {
         g.beginPath();
         for (let i = a; i <= b; i++) edge(i, side, TiltRacer.FENCE + 14);
         g.stroke();
       }
-      for (const [extra, color] of [[13, '#3d4a36'], [0, '#2a2d36']] as const) {
+      g.strokeStyle = '#d4dde6'; g.lineWidth = 3.2;
+      for (const side of [1, -1]) {
+        g.beginPath();
+        for (let i = a; i <= b; i++) edge(i, side, TiltRacer.FENCE + 14);
+        g.stroke();
+      }
+
+      // Зона вылета (гравийно-асфальтовая обочина) и полотно трассы
+      for (const [extra, color] of [[22, '#2a333b'], [0, '#1c222b']] as const) {
         g.fillStyle = color;
         g.beginPath();
         for (let i = a; i <= b; i++) edge(i, 1, extra);
@@ -1499,15 +1856,28 @@ export class TiltRacer implements Scene {
         g.closePath();
         g.fill();
       }
-      // поребрик: белая кромка, поверх — красные отрезки через три сегмента
-      g.strokeStyle = '#e9edf5';
-      g.lineWidth = 7;
+
+      // Накатанная траектория (racing groove) по центру полотна
+      g.strokeStyle = 'rgba(18, 22, 29, 0.65)';
+      g.lineWidth = this.preset.width * 0.85;
+      g.lineCap = 'round';
+      g.beginPath();
+      for (let i = a; i <= b; i++) {
+        const t0 = this.track[((i % n) + n) % n];
+        i === a ? g.moveTo(t0.x, t0.y) : g.lineTo(t0.x, t0.y);
+      }
+      g.stroke();
+      g.lineCap = 'butt';
+
+      // Поребрик (красно-белые блоки) + чёткая белая линия границы трассы
+      g.strokeStyle = '#EBF2EA';
+      g.lineWidth = 11;
       for (const side of [1, -1]) {
         g.beginPath();
         for (let i = a; i <= b; i++) edge(i, side, 0);
         g.stroke();
       }
-      g.strokeStyle = '#e0453a';
+      g.strokeStyle = '#e84d3d';
       g.beginPath();
       for (let i = a; i < b; i++) {
         if (Math.floor((((i % n) + n) % n) / 3) % 2) continue;
@@ -1518,8 +1888,16 @@ export class TiltRacer implements Scene {
         }
       }
       g.stroke();
-      // осевая разметка
-      g.strokeStyle = 'rgba(255,255,255,0.2)';
+      g.strokeStyle = 'rgba(235, 242, 234, 0.55)';
+      g.lineWidth = 2;
+      for (const side of [1, -1]) {
+        g.beginPath();
+        for (let i = a; i <= b; i++) edge(i, side, -6);
+        g.stroke();
+      }
+
+      // Осевая разметка и направленные шевроны движения
+      g.strokeStyle = 'rgba(235, 242, 234, 0.34)';
       g.lineWidth = 3;
       g.beginPath();
       for (let i = a; i < b; i++) {
@@ -1528,12 +1906,38 @@ export class TiltRacer implements Scene {
         g.moveTo(t0.x, t0.y); g.lineTo(t1.x, t1.y);
       }
       g.stroke();
+
+      g.strokeStyle = 'rgba(160, 242, 219, 0.25)';
+      g.lineWidth = 2.5;
+      g.beginPath();
+      for (let i = a; i < b; i++) {
+        if ((((i % n) + n) % n) % 12 !== 0) continue;
+        const t0 = this.track[((i % n) + n) % n];
+        const tx = t0.ny, ty = -t0.nx;
+        g.moveTo(t0.x - tx * 10 + t0.nx * 14, t0.y - ty * 10 + t0.ny * 14);
+        g.lineTo(t0.x + tx * 8, t0.y + ty * 8);
+        g.lineTo(t0.x - tx * 10 - t0.nx * 14, t0.y - ty * 10 - t0.ny * 14);
+      }
+      g.stroke();
     }
 
     this.drawFeats(ctx, R);
 
-    // линия старта — шахматка поперёк полотна
+    // Стартовая решётка и финишная шахматка
     {
+      g.strokeStyle = 'rgba(235, 242, 234, 0.38)';
+      g.lineWidth = 2.5;
+      for (const [gi, side] of [[n - 5, -0.35], [n - 8, 0.35], [n - 11, -0.35], [n - 14, 0.35]] as const) {
+        const tg = this.track[gi % n];
+        const tx = tg.ny, ty = -tg.nx;
+        const gx = tg.x + tg.nx * tg.width * side, gy = tg.y + tg.ny * tg.width * side;
+        g.beginPath();
+        g.moveTo(gx - tx * 10 + tg.nx * 12, gy - ty * 10 + tg.ny * 12);
+        g.lineTo(gx + tx * 10 + tg.nx * 12, gy + ty * 10 + tg.ny * 12);
+        g.lineTo(gx + tx * 10 - tg.nx * 12, gy + ty * 10 - tg.ny * 12);
+        g.lineTo(gx - tx * 10 - tg.nx * 12, gy - ty * 10 - tg.ny * 12);
+        g.stroke();
+      }
       const t0 = this.track[0];
       const tx = -t0.ny, ty = t0.nx;
       const cells = 10;
@@ -1542,7 +1946,7 @@ export class TiltRacer implements Scene {
           const u0 = -t0.width + (c / cells) * t0.width * 2;
           const u1 = u0 + (t0.width * 2) / cells;
           const v0 = (row - 1) * 9, v1 = v0 + 9;
-          g.fillStyle = (row + c) % 2 === 0 ? '#f2f4f8' : '#16181e';
+          g.fillStyle = (row + c) % 2 === 0 ? '#EBF2EA' : '#101820';
           g.beginPath();
           g.moveTo(t0.x + t0.nx * u0 + tx * v0, t0.y + t0.ny * u0 + ty * v0);
           g.lineTo(t0.x + t0.nx * u1 + tx * v0, t0.y + t0.ny * u1 + ty * v0);
@@ -1603,16 +2007,16 @@ export class TiltRacer implements Scene {
     for (const cone of this.cones) {
       if (cone.hit) continue;
       if (Math.abs(cone.x - r.camX) > R || Math.abs(cone.y - r.camY) > R) continue;
-      r.circle(cone.x + 2, cone.y + 3, 10, 'rgba(0,0,0,0.3)');
+      r.circle(cone.x + 2, cone.y + 3, 10, 'rgba(0,0,0,0.34)');
       r.circle(cone.x, cone.y, 10, '#ff7a2a');
-      r.circle(cone.x, cone.y, 6.5, '#fff2e0');
+      r.circle(cone.x, cone.y, 6.5, '#EBF2EA');
       r.circle(cone.x, cone.y, 3.5, '#ff7a2a');
     }
 
     // улучшения на дороге (только в дуэли)
-    if (duel.connected) {
+    if (this.inDuel) {
       for (const p of this.powerups) {
-        if (!p.active) continue;
+        if (p.rev % 2 !== 0) continue;
         if (Math.abs(p.x - r.camX) > R || Math.abs(p.y - r.camY) > R) continue;
         const bob = Math.sin(this.t * 4 + p.x * 0.1) * 3.5;
         const py = p.y + bob;
@@ -1626,7 +2030,7 @@ export class TiltRacer implements Scene {
 
     // снаряды пушки (только в дуэли)
     for (const b of this.bullets) {
-      if (Math.abs(b.x - r.camX) > R || Math.abs(b.y - r.camY) > R) continue;
+      if (b.life <= 0 || Math.abs(b.x - r.camX) > R || Math.abs(b.y - r.camY) > R) continue;
       const bAngle = Math.atan2(b.vy, b.vx);
       g.save();
       g.translate(b.x, b.y);
@@ -1649,10 +2053,17 @@ export class TiltRacer implements Scene {
     r.drawParticles();
 
     // соперник (только в дуэли)
-    if (duel.connected && this.ghost) {
+    if (this.inDuel && this.ghost) {
       const gh = this.ghost;
-      g.save(); g.translate(gh.x, gh.y); g.rotate(gh.a); g.scale(1.35, 1.35);
-      r.roundRect(-17, -9, 38, 24, 6, 'rgba(0,0,0,0.32)');
+      g.save(); g.translate(gh.x, gh.y); g.rotate(gh.a);
+      if (gh.fallT !== null) {
+        this.applyPlungePose(g, gh.fallT);
+      } else {
+        if (!gh.air && gh.speed > 135 && this.rivalFinish === null &&
+            Math.abs(gh.x - r.camX) < R + 220 && Math.abs(gh.y - r.camY) < R + 220) this.drawSlipstream(g, gh.speed);
+        g.scale(1.35, 1.35);
+        r.roundRect(-17, -9, 38, 24, 6, 'rgba(0,0,0,0.32)');
+      }
       g.fillStyle = '#101116';
       g.fillRect(-15, -13.5, 9, 5); g.fillRect(-15, 8.5, 9, 5);
       g.fillRect(7, -13.5, 9, 5); g.fillRect(7, 8.5, 9, 5);
@@ -1667,7 +2078,7 @@ export class TiltRacer implements Scene {
       g.fillStyle = '#8a1c1c';
       g.fillRect(-19, -9, 2.5, 5); g.fillRect(-19, 4, 2.5, 5);
       g.restore();
-      r.glow(gh.x, gh.y, 38, rivalCol, 0.4);
+      if (gh.fallT === null) r.glow(gh.x, gh.y, 38, rivalCol, 0.4);
     }
 
     // ---- машина игрока ---------------------------------------------------------
@@ -1677,15 +2088,17 @@ export class TiltRacer implements Scene {
     g.save();
     g.translate(ix, iy);
     g.rotate(ih);
-    const lift = this.air ? Math.sin(Math.min(1, this.airT / 0.5) * Math.PI) : 0;
-    g.scale(1.35 + lift * 0.5, 1.35 + lift * 0.5);
-    // тень
-    g.fillStyle = 'rgba(0,0,0,0.32)';
-    r.roundRect(-17, -9, 38, 24, 6, 'rgba(0,0,0,0.32)');
-    // свет фар
-    g.fillStyle = 'rgba(255,240,190,0.09)';
-    g.beginPath(); g.moveTo(18, -7); g.lineTo(100, -30); g.lineTo(100, 30); g.lineTo(18, 7); g.fill();
-    g.beginPath(); g.moveTo(18, -6); g.lineTo(64, -18); g.lineTo(64, 18); g.lineTo(18, 6); g.fill();
+    if (this.fall) {
+      this.applyPlungePose(g, this.fall.t);
+    } else {
+      const lift = this.air ? Math.sin(Math.min(1, this.airT / 0.5) * Math.PI) : 0;
+      g.scale(1.35 + lift * 0.5, 1.35 + lift * 0.5);
+      r.roundRect(-17, -9, 38, 24, 6, 'rgba(0,0,0,0.32)');
+      // свет фар
+      g.fillStyle = 'rgba(255,240,190,0.09)';
+      g.beginPath(); g.moveTo(18, -7); g.lineTo(100, -30); g.lineTo(100, 30); g.lineTo(18, 7); g.fill();
+      g.beginPath(); g.moveTo(18, -6); g.lineTo(64, -18); g.lineTo(64, 18); g.lineTo(18, 6); g.fill();
+    }
     // колёса: передние доворачиваются вслед за рулём
     g.fillStyle = '#101116';
     g.fillRect(-15, -13.5, 9, 5);
@@ -1700,26 +2113,53 @@ export class TiltRacer implements Scene {
     }
     // кузов
     const body = skinColor(ctx.save, 'car', '#f04e4e');
+    // Заднее антикрыло и передний сплиттер
+    r.roundRect(-21, -10.5, 4, 21, 1.5, '#18202c');
+    r.roundRect(16, -9.5, 4, 19, 2, '#18202c');
     r.roundRect(-19, -10.5, 38, 21, 6, body);
-    g.fillStyle = 'rgba(255,255,255,0.85)';
+    g.fillStyle = 'rgba(235,242,234,0.88)';
     g.fillRect(-19, -1.5, 38, 3);
-    // стекло
+    // Стекло с бликом
     r.roundRect(-5, -8, 13, 16, 3.5, '#101a30');
+    g.fillStyle = 'rgba(160,242,219,0.22)';
+    g.fillRect(3, -6.5, 3, 13);
     r.roundRect(-11, -7, 5, 14, 2, '#172544');
-    // фары и стопы
+    // Фары и стопы
     g.fillStyle = '#fff3c0';
     g.fillRect(16.5, -9, 2.5, 5); g.fillRect(16.5, 4, 2.5, 5);
     g.fillStyle = this.braking ? '#ff3030' : '#8a1c1c';
     g.fillRect(-19, -9, 2.5, 5); g.fillRect(-19, 4, 2.5, 5);
     g.restore();
 
+    // Стартовая арка над трассой (тонкая ферма поверх трассы, не перекрывает машину)
+    {
+      const t0 = this.track[0];
+      if (Math.abs(t0.x - r.camX) < R + 220 && Math.abs(t0.y - r.camY) < R + 220) {
+        const pw = t0.width + 10;
+        g.save();
+        g.translate(t0.x, t0.y);
+        g.rotate(Math.atan2(-t0.nx, t0.ny));
+        g.fillStyle = 'rgba(10, 16, 24, 0.35)';
+        g.fillRect(-3, -pw, 8, pw * 2);
+        r.roundRect(-5, -pw - 8, 10, 14, 2, '#2d3748');
+        r.roundRect(-5, pw - 6, 10, 14, 2, '#2d3748');
+        g.fillStyle = '#1e2633';
+        g.fillRect(-3, -pw, 6, pw * 2);
+        for (let light = -2; light <= 2; light++) {
+          r.circle(0, light * 16, 2.8, '#A0F2DB');
+          r.glow(0, light * 16, 9, '#A0F2DB', 0.45);
+        }
+        g.restore();
+      }
+    }
+
     // пламя нитро и силовой купол
-    if (this.shieldT > 0) {
+    if (!this.fall && this.shieldT > 0) {
       const shieldPulse = 0.65 + Math.sin(this.t * 8) * 0.35;
       r.glow(ix, iy, 54, '#ffcc00', shieldPulse * 0.45);
       r.ring(ix, iy, 32, '#ffe066', 2.5);
     }
-    if (this.nitroT > 0) {
+    if (!this.fall && this.nitroT > 0) {
       const ncs = Math.cos(ih), nsn = Math.sin(ih);
       // Свечение строго позади бампера с умеренным радиусом, не заливая сам кузов
       r.glow(ix - ncs * 35, iy - nsn * 35, 16, '#4ae8ff', 0.45);
@@ -1787,15 +2227,13 @@ export class TiltRacer implements Scene {
       }
       if (f.kind === 'jump') {
         // РАЗВЕДЁННЫЙ МОСТ С МАССИВНЫМИ БЫКАМИ, СТАЛЬНЫМИ ФЕРМАМИ И ПОДНЯТЫМИ СТВОРКАМИ
-        const bankDist = f.len * 9.8; // Расстояние до берегов канала (~206 px)
-        const leafLen = 130;          // Длина поднятой створки (~130 px — увеличена в 2 раза)
         const ext = q.width + 4;
         const fwd = this.vx * Math.cos(this.heading) + this.vy * Math.sin(this.heading);
         const ok = fwd >= TiltRacer.JUMP_SPEED;
 
         // 1. Опорные железобетонные быки моста и башни на обоих берегах канала
         for (const dir of [-1, 1]) {
-          const pierX = q.x + tx * bankDist * dir, pierY = q.y + ty * bankDist * dir;
+          const { x: pierX, y: pierY } = at(f.i + f.len * dir);
           // Бетонный фундамент набережной / быка
           g.fillStyle = '#20242c';
           g.beginPath();
@@ -1842,12 +2280,12 @@ export class TiltRacer implements Scene {
           r.circle(navX - q.nx * ext, navY - q.ny * ext, 4, '#ff3333');
         }
 
-        // 2. Длинные поднятые створки разведённого моста (трамплины над рекой — удлинены в 2 раза)
+        // 2. Створки от кромки дороги до точки отрыва колёс.
         for (const dir of [-1, 1]) {
-          // Основание створки — на набережной (быке)
-          const baseX = q.x + tx * bankDist * dir, baseY = q.y + ty * bankDist * dir;
-          // Вершина створки — выдвинута над открытой водой в сторону центра моста
-          const tipX = baseX - tx * leafLen * dir, tipY = baseY - ty * leafLen * dir;
+          const { x: baseX, y: baseY } = at(f.i + f.len * dir);
+          const { x: tipX, y: tipY } = at(f.i + TiltRacer.JUMP_TIP * dir);
+          const leafLen = Math.hypot(baseX - tipX, baseY - tipY);
+          const tx = (baseX - tipX) * dir / leafLen, ty = (baseY - tipY) * dir / leafLen;
 
           // Мощная стальная ферма поднятой створки по бокам
           g.strokeStyle = '#1e2530';
@@ -1956,12 +2394,12 @@ export class TiltRacer implements Scene {
         g.globalAlpha = 0.65 + Math.sin(this.t * 9) * 0.35;
         g.beginPath();
         for (let k = 0; k < 5; k++) {
-          const dd = -bankDist - 30 - k * 38;
-          const cx = q.x + tx * dd, cy = q.y + ty * dd;
-          const wv = q.width * 0.48;
-          g.moveTo(cx + q.nx * wv - tx * 16, cy + q.ny * wv - ty * 16);
+          const p = at(f.i - f.len - 4 - k * 4);
+          const cx = p.x, cy = p.y, wv = p.width * 0.48;
+          const tx = p.ny, ty = -p.nx;
+          g.moveTo(cx + p.nx * wv - tx * 16, cy + p.ny * wv - ty * 16);
           g.lineTo(cx + tx * 14, cy + ty * 14);
-          g.lineTo(cx - q.nx * wv - tx * 16, cy - q.ny * wv - ty * 16);
+          g.lineTo(cx - p.nx * wv - tx * 16, cy - p.ny * wv - ty * 16);
         }
         g.stroke();
         g.globalAlpha = 1; g.lineCap = 'butt';
@@ -2174,6 +2612,9 @@ export class TiltRacer implements Scene {
       r.label(`💥 ПУШКА ${this.cannonShots}/5`, 18, badgeY, 11, '#ff4433', 'left', 800);
       badgeY += 15;
     }
+    if (this.inDuel && this.draft > 0.15 && !this.fall && this.rivalFinish === null) {
+      r.label(`СЛИПСТРИМ +${Math.round(this.draft * 12)}%`, 18, badgeY, 11, '#a0f2db', 'left', 800);
+    }
 
     // время — по центру сверху, главное число заезда
     const low = this.timeLeft < 8;
@@ -2196,13 +2637,13 @@ export class TiltRacer implements Scene {
       g.fillStyle = '#ff8a5c';
       g.beginPath(); g.moveTo(w / 2 + 12, cy - 16); g.lineTo(w / 2 - 2, cy - 25); g.lineTo(w / 2 - 2, cy - 7); g.fill();
       g.lineCap = 'butt'; g.globalAlpha = 1;
-    } else if (fwd < -4) r.label('R', w / 2, cy, 22, '#ff9f6b', 'center', 800);
+    } else if (!this.fall && fwd < -4) r.label('R', w / 2, cy, 22, '#ff9f6b', 'center', 800);
     else if (this.driftBank > 4) {
       const heat = clamp(this.driftBank / 500, 0, 1);
       r.juice('ДРИФТ', w / 2, cy - 4, 20, heat > 0.6 ? '#ff9f43' : '#ffd166', heat);
       r.juice(`+${Math.round(this.driftBank)}`, w / 2, cy + 24 + heat * 6, 17, '#ffffff', heat);
     }
-    if (this.shell.phase === 'playing' && this.time < 5 && this.pedal < 0.1) {
+    if (this.shell.phase === 'playing' && !this.fall && this.time < 5 && this.pedal < 0.1) {
       drawGesture(r, 'hold', w / 2, h * 0.44, 46, '#7dffb0', this.t);
     }
 
@@ -2227,7 +2668,12 @@ export class TiltRacer implements Scene {
       g.drawImage(this.mapCanvas, mx - 2, my - 2, this.mapCanvas.width / 2, this.mapCanvas.height / 2);
       const gate = this.gates[this.nextGate];
       r.circle(mx + (gate.x - b.minX) * ms, my + (gate.y - b.minY) * ms, 3, '#7dffb0');
-      if (this.ghost && duel.connected) r.circle(mx + (this.ghost.x - b.minX) * ms, my + (this.ghost.y - b.minY) * ms, 3, '#5ad2ff');
+      if (this.inDuel) {
+        const rival = this.ghost;
+        if (rival) r.circle(mx + (rival.x - b.minX) * ms, my + (rival.y - b.minY) * ms, 3, '#5ad2ff');
+        const status = this.rivalFinish === null ? `Соперник: круг ${this.rivalLap}` : `Финиш соперника: ${this.rivalFinish}`;
+        r.label(status, mx + mw, my - 19, 11, '#8fd6ff', 'right', 800);
+      }
       r.circle(mx + (this.x - b.minX) * ms, my + (this.y - b.minY) * ms, 3.5, '#ff5a5a');
     }
 
