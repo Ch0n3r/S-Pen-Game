@@ -1,4 +1,4 @@
-package com.spenarcade
+package com.spen.arcade
 
 import android.app.Activity
 import android.util.Log
@@ -529,8 +529,9 @@ class SPenBridge(
             }.toString()
         }
     }
+    /** ms — длительность, strength 0..1 — плотность; короткие идут системными эффектами. */
     @JavascriptInterface
-    fun vibrate(ms: Int) = Haptics.buzz(activity, ms)
+    fun vibrate(ms: Int, strength: Double) = Haptics.buzz(activity, ms, strength.toFloat())
 
     /** Открыть ссылку во внешнем браузере. Только https — игра не должна
      *  уметь запускать произвольные схемы. */

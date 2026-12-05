@@ -354,7 +354,7 @@ export class BirdHunt implements Scene {
     this.choosing = null;
     this.wantShot = false;
     ctx.audio.pickup();
-    ctx.input.vibrate(25);
+    ctx.input.vibrate(25, 0.55);
     ctx.r.flash(TIERS[u.tier].color, 0.2);
   }
 
@@ -957,7 +957,7 @@ export class BirdHunt implements Scene {
     this.fireCd -= dt;
     if (this.reloading > 0) {
       this.reloading -= dt;
-      if (this.reloading <= 0) { this.refill(); ctx.audio.pickup(); ctx.input.vibrate(10); }
+      if (this.reloading <= 0) { this.refill(); ctx.audio.pickup(); ctx.input.vibrate(10, 0.35); }
     } else {
       if (!this.mods.auto && this.holdTime > 0.45) this.startReload(ctx);
       if (this.ammo === 0) {
@@ -1162,7 +1162,11 @@ export class BirdHunt implements Scene {
     if (p === this.localPlayer) {
       this.kick = kick; this.muzzle = muzzle; this.recoil = recoil;
       ctx.r.addShake(light ? 1.5 : 5);
-      ctx.input.vibrate(18);
+      // Вибрация повторяет темп оружия: очередь строчит короткими тиками,
+      // тяжёлое ружьё отвечает редким плотным толчком.
+      const cadence = mods.rate;
+      const fast = clamp(1 - (cadence - 0.045) / 0.4, 0, 1);
+      ctx.input.vibrate(Math.round(lerp(27, 9, fast)), lerp(0.95, 0.42, fast));
     } else {
       this.peer.kick = kick; this.peer.muzzle = muzzle; this.peer.recoil = recoil;
     }
@@ -1310,7 +1314,7 @@ export class BirdHunt implements Scene {
         1.4 + Math.random() * (kill ? 3.8 : 2.2), BLOOD[i % BLOOD.length],
         { drag: 1 + Math.random() * 0.8, gravity: 560 + Math.random() * 160, additive: false });
     }
-    if (p === this.localPlayer) { this.hitMark = 0.18; if (kill) ctx.input.vibrate(30); }
+    if (p === this.localPlayer) { this.hitMark = 0.18; if (kill) ctx.input.vibrate(30, kind === 4 ? 1 : 0.8); }
     audio.hit();
     if (flags & VOLLEY) {
       r.burst(x, y, 20, 260, '#ffd166', 0.55);
@@ -1372,7 +1376,7 @@ export class BirdHunt implements Scene {
         this.shockT = SHOCK_LENGTH;
         r.addShake(16); r.flash('#eee5ff', 0.25);
         r.popup(x, y + 58, 'Патроны выбиты!', '#ff9aa5', 17);
-        audio.fail(); ctx.input.vibrate(80);
+        audio.fail(); ctx.input.vibrate(80, 1);
         break;
       case 'airburst':
         r.popup(x, y - 22, 'Перехват +120', '#7dffb0', 16);
@@ -1384,12 +1388,12 @@ export class BirdHunt implements Scene {
       case 'jam':
         this.jamT = 3.5;
         r.popup(x, y - 55, 'Ружьё заклинило!', '#ff8080', 16);
-        r.addShake(8); audio.thud(); ctx.input.vibrate(60);
+        r.addShake(8); audio.thud(); ctx.input.vibrate(60, 0.9);
         break;
       case 'raid':
         r.popup(x, y - 24, '−3 с', '#ff8080', 17);
         r.burst(x, y, 12, 150, '#f0c84a', 0.5, 300);
-        audio.fail(); ctx.input.vibrate(30);
+        audio.fail(); ctx.input.vibrate(30, 0.6);
         break;
       case 'splash': r.burst(x, y, 8, 120, '#9ad27a', 0.4, 300); break;
     }

@@ -6,16 +6,16 @@ plugins {
 }
 
 android {
-    namespace = "com.spenarcade"
+    namespace = "com.spen.arcade"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.spenarcade"
+        applicationId = "com.spen.arcade"
         // S Pen Remote SDK требует Android 10+ (Note10 и новее)
         minSdk = 29
         targetSdk = 35
-        versionCode = 12
-        versionName = "0.10.0"
+        versionCode = 13
+        versionName = "0.11.0"
     }
 
     // Подпись для RuStore и Google Play:

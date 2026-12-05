@@ -1,4 +1,4 @@
-package com.spenarcade
+package com.spen.arcade
 
 import android.Manifest
 import android.app.Activity
@@ -36,7 +36,7 @@ class NearbyBridge(
 ) {
     companion object {
         private const val TAG = "NearbyBridge"
-        private const val SERVICE_ID = "com.spenarcade.duel"
+        private const val SERVICE_ID = "com.spen.arcade.duel"
         const val RC_PERMISSIONS = 9101
         private const val MAX_MESSAGE = 4096
     }

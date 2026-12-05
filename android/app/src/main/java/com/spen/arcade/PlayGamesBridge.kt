@@ -1,4 +1,4 @@
-package com.spenarcade
+package com.spen.arcade
 
 import android.app.Activity
 import android.util.Log
