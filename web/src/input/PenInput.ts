@@ -71,12 +71,14 @@ declare global {
       /** Открыть https-ссылку во внешнем браузере. */
       openUrl?(url: string): void;
     };
-    /** Google Play Игры: лидеры и облачное сохранение. Есть только в APK. */
+    /** Google Play Игры: достижения и облачное сохранение. Есть только в APK. */
     PlayGamesNative?: {
       isAvailable(): boolean;
-      showLeaderboards(): boolean;
-      submitScore(game: string, score: number): void;
-      saveProgress(json: string): void;
+      hasAchievements(): boolean;
+      showAchievements(): boolean;
+      /** Ключи достижений через запятую. */
+      unlockAchievements(keys: string): void;
+      saveProgress(json: string, requestId: number): void;
       requestProgress(): void;
     };
     /** Реклама за награду. Есть только в APK. */
@@ -96,8 +98,10 @@ declare global {
       onBack(): string;
       /** Реклама за награду закончилась: true — награду выдать. */
       onAdResult?(rewarded: boolean, requestId: number): void;
-      /** Пришло сохранение из облака Play Игр. */
+      /** Успешное чтение прогресса Play Игр; пустая строка только если данных нет. */
       onCloudSave?(json: string): void;
+      /** Итог записи в облако Play Игр после завершения запроса с этим ID. */
+      onCloudWrite?(requestId: number, ok: boolean): void;
       /** Событие от RuStore SDK (update_available, review_success, etc.) */
       onRuStore?(event: string): void;
     };
@@ -128,6 +132,7 @@ export class PenInput {
   };
   private surfaceInput = new SurfaceInput();
   readonly surface: SurfaceState = this.surfaceInput.state;
+  readonly hasAchievements: boolean;
 
   // Только для подсказки: курсор мыши и режим SurfaceInput здесь не при чём.
   private domPenId: number | null = null;
@@ -234,6 +239,8 @@ export class PenInput {
   private gyroActive = false;
 
   constructor(private canvas: HTMLCanvasElement) {
+    try { this.hasAchievements = window.PlayGamesNative?.hasAchievements() === true; }
+    catch { this.hasAchievements = false; }
     window.__spen = {
       onEvent: (kind, held) => this.emit(kind, held),
       onNativeReady: (ok) => { this.state.nativeReady = ok; },
@@ -331,20 +338,17 @@ export class PenInput {
     } catch { /* вибрация — не повод ронять кадр */ }
   }
 
-  /** Таблицы лидеров Google Play Игр. false — недоступны (браузер, не настроено). */
-  showLeaderboards(): boolean {
-    try { return !!window.PlayGamesNative?.showLeaderboards(); } catch { return false; }
-  }
-  get hasLeaderboards() { return !!window.PlayGamesNative; }
-  submitScore(game: string, score: number) {
-    try { window.PlayGamesNative?.submitScore(game, Math.floor(score)); } catch { /* нет сервиса */ }
+  /** Открыть достижения Google Play Игр. false — открыть не удалось. */
+  showAchievements(): boolean {
+    if (!this.hasAchievements) return false;
+    try { return window.PlayGamesNative?.showAchievements() === true; } catch { return false; }
   }
 
   /** Запросить окно оценки/отзыва RuStore прямо в игре. */
   requestReview() {
     try {
       if (window.RuStoreNative) window.RuStoreNative.requestReview();
-      else window.open('https://www.rustore.ru/catalog/app/com.spen.arcade', '_blank', 'noopener');
+      else window.open('https://www.rustore.ru/catalog/app/com.spenarcade', '_blank', 'noopener');
     } catch { /* игнор */ }
   }
 

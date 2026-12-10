@@ -52,7 +52,7 @@ class MainActivity : ComponentActivity() {
         webView.addJavascriptInterface(bridge, "SPenNative")
         hoverTracker = HoverTiltTracker(bridge).apply { attach(webView) }
 
-        // Лидеры и облачное сохранение — отдельным объектом в JS.
+        // Достижения и облачное сохранение — отдельным объектом в JS.
         val games = PlayGamesBridge(this, webView)
         webView.addJavascriptInterface(games, "PlayGamesNative")
         games.start()

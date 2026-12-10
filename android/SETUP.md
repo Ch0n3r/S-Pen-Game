@@ -1,28 +1,35 @@
-# Как получить APK
+# Сборка Android-версии
 
 ## Вариант 1 — GitHub Actions (ничего ставить не нужно)
 
 1. Запушить репозиторий на GitHub.
 2. Actions → **S Pen Arcade APK** → **Run workflow**.
-3. После завершения скачайте `spen-arcade-apk` из артефактов сборки.
+3. Скачайте нужный артефакт: `spen-arcade-apk` — APK для RuStore, `spen-arcade-aab` — AAB для Google Play.
 4. Перенесите `.apk` на устройство с Android 10 или новее и установите его (может потребоваться разрешить установку из неизвестных источников).
 
-Если ключ не настроен, APK подписывается debug-ключом. Этого достаточно для личной установки; для публикации в Play нужен свой keystore.
+Без секретов подписи workflow остановится. Для личной установки без ключа используйте локальную сборку.
 
 ## Вариант 2 — локально
 
-Нужны Node.js с npm (в CI используется Node.js 20), JDK 17 и Android SDK Platform 35. Android SDK можно установить через Android Studio.
+Нужны Node.js с npm (в CI используется Node.js 20), JDK 17 и Android SDK Platform 36. Android SDK можно установить через Android Studio.
 
 ```bash
 cd web
 npm ci && npm run build
 
 cd ../android
-./gradlew assembleRelease
-# app/build/outputs/apk/release/app-release.apk
 ```
 
-В PowerShell вместо `./gradlew assembleRelease` используйте `.\gradlew.bat assembleRelease`. Gradle копирует `web/dist/` в `app/src/main/assets/game/`, включая папку с музыкой; если `dist/index.html` отсутствует, сборка остановится с подсказкой.
+Из `android/` запустите задачу нужного магазина:
+
+| Магазин | `applicationId` | Команда Gradle | Файл |
+|---|---|---|---|
+| Google Play | `com.spen.arcade` | `./gradlew :app:bundlePlayRelease` | `app/build/outputs/bundle/playRelease/app-play-release.aab` |
+| RuStore | `com.spenarcade` | `./gradlew :app:assembleRustoreRelease` | `app/build/outputs/apk/rustore/release/app-rustore-release.apk` |
+
+Пространство имён Kotlin остаётся `com.spen.arcade` у обеих сборок. Без настроенного ключа локальная release-сборка использует debug-подпись. Такой APK подходит для личной установки, но не для публикации.
+
+В PowerShell используйте `.\gradlew.bat` вместо `./gradlew`. Gradle копирует `web/dist/` в `app/src/main/assets/game/`, включая папку с музыкой; если `dist/index.html` отсутствует, сборка остановится с подсказкой.
 
 ## Про Samsung S Pen SDK
 
@@ -63,36 +70,48 @@ cd ../android
 
 Это локальное соединение через `NearbyBridge`, а не игра через интернет; в браузере нативного режима нет. На общем поле можно как соперничать, так и действовать сообща: например, в PAPER REGATTA каждая лодка борется за следующий буй, а в KINTSUGI оба могут вести разные швы одной чаши. Остальные правила и жесты — в [описании мини-игр](../README.md#мини-игры).
 
-## Публикация в Google Play
+## Подготовка к публикации в Google Play и RuStore
 
-В артефактах сборки лежит и `spen-arcade-aab` — формат, который принимает Play.
+Для Google Play используйте AAB варианта `playRelease`. В RuStore загружайте APK варианта `rustoreRelease` как обновление существующей карточки `com.spenarcade`.
 
-1. **Ключ подписи.** Один раз создать keystore:
+1. **Ключ подписи.** Для Google Play используйте ключ загрузки, для обновления в RuStore — ключ подписи предыдущей версии. Если для новой карточки ещё нет ключа, создайте keystore:
    ```bash
    keytool -genkeypair -v -keystore upload.jks -keyalg RSA -keysize 2048 \
      -validity 10000 -alias upload
    base64 -w0 upload.jks   # эту строку — в секрет KEYSTORE_BASE64
    ```
-   В настройках репозитория (Settings → Secrets → Actions) завести
-   `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`.
-   Без них сборка подписывается debug-ключом, и Play её не примет.
+   Для GitHub Actions настройте секреты `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` (Settings → Secrets and variables → Actions). Один запуск workflow подписывает обе сборки одним ключом.
+
+   Для подписанной локальной сборки задайте `storeFile`, `storePassword`, `keyAlias`, `keyPassword` в `android/keystore.properties`. Если магазинам нужны разные ключи, собирайте варианты по отдельности с ключом нужного магазина.
 2. **Карточка приложения.** Иконка 512×512 — `store/icon-512.png`
    (исходник `store/icon.svg`). Нужны ещё скриншоты, описание и ссылка
    на политику конфиденциальности.
-3. **Версия.** Перед каждой загрузкой увеличивать `versionCode`
-   в `app/build.gradle.kts`.
+3. **Версия.** Перед загрузкой обновления убедитесь, что `versionCode` в `app/build.gradle.kts` выше кода предыдущей версии в этом магазине.
 
-## Google Play Игры: лидеры и облачное сохранение
+## Google Play Игры: Saved Games и достижения
 
-Код уже в приложении (`PlayGamesBridge.kt`), но сервис выключен, пока в `app/src/main/res/values/games-ids.xml` указан `game_services_project_id = 0`. Чтобы включить:
+Android-версия использует Google Play Games Services v2 для Saved Games и достижений. См. [официальное руководство по настройке](https://developer.android.com/games/pgs/console/setup).
 
-1. Play Console → приложение → **Play Games Services** → создать проект,
-   привязать приложение (понадобится SHA-1 ключа подписи).
-2. Включить **Saved Games** — туда пишется прогресс.
-3. Создать таблицы лидеров для нужных мини-игр («больше — лучше»).
-4. Заполнить `game_services_project_id` и строки `leaderboard_<id игры>` в `games-ids.xml`. Для `shoal`, `echo`, `inlay` и `regatta` таких строк пока нет: если создаёте для них таблицы, добавьте соответствующие ресурсы (`leaderboard_shoal`, `leaderboard_echo`, `leaderboard_inlay`, `leaderboard_regatta`).
+1. В Play Console откройте проект **Play Games Services** → **Configuration** и включите **Saved Games**. Используйте стандартные области OAuth `https://www.googleapis.com/auth/games` и `https://www.googleapis.com/auth/games_lite`.
+2. Привяжите к проекту Android OAuth-клиент. Пара «пакет `com.spen.arcade` + SHA-1 сертификата подписи приложения (Play App Signing, не ключ загрузки)» идентифицирует приложение, а не игрока. Если Google Play распространяет сборки с разными сертификатами, привяжите отдельный Android OAuth-клиент для каждого из них. При обычном обновлении с теми же пакетом и сертификатом пересоздавать клиент не нужно.
+   Эта привязка не распространяется на пакет RuStore `com.spenarcade`.
+3. В [`app/src/main/res/values/games-ids.xml`](app/src/main/res/values/games-ids.xml) ресурс `game_services_project_id` — непереводимая строка с числовым ID проекта Play Games Services из **Configuration**. Для текущего проекта уже указан `44899638692`; это не заменяет привязку OAuth-клиента.
+4. Достижения необязательны. Чтобы включить нужные достижения, создайте их в Play Console и добавьте в `games-ids.xml` непереводимые строки (`translatable="false"`) только с реальными ID этих достижений:
+   - `achievement_first_score`
+   - `achievement_three_modes`
+   - `achievement_arcade_tour`
+   - `achievement_first_delivery`
+   - `achievement_first_buoy`
+   - `achievement_nursery_keeper`
+   - `achievement_quiet_current` — личный рекорд не ниже 500 очков в каждой из игр LUMINOUS SHOAL и ECHO SONAR.
+   - `achievement_ink_and_wind` — личный рекорд не ниже 1000 очков в каждой из игр KINTSUGI и PAPER REGATTA.
+   - `achievement_workshop_passport` — хотя бы по одному постоянному улучшению в трёх разных игровых магазинах; косметика не учитывается.
 
-После настройки и входа в Google Play Игры кнопка в разделе рекордов открывает таблицы. Положительный результат отправляется, только если для игры задан ID таблицы. Saved Games синхронизирует локальный прогресс (в том числе рекорды, монеты и покупки).
+Локальные рекорды в обеих сборках доступны офлайн и без входа. В этом выпуске сборка для RuStore (`rustoreRelease`) не использует авторизацию Google Play Игр: в ней нет облачных сохранений и кнопки «ДОСТИЖЕНИЯ». В сборке Google Play (`playRelease`) Saved Games и достижения по-прежнему доступны при настроенном сервисе. Одного ID проекта недостаточно для достижений: `PlayGamesNative.hasAchievements()` возвращает `true`, только если настроен также хотя бы один непустой ID достижения. Тогда в панели рекордов сборки Google Play появляется кнопка «ДОСТИЖЕНИЯ»; она открывает экран достижений и при необходимости предлагает войти. В браузере этой кнопки нет.
+
+Облачное сохранение Saved Games относится к аккаунту Google Play Игр, под которым выполнен вход. Оно содержит рекорды, монеты, покупки, экипировку и разблокированные игры. Настройки игры не передаются в облако.
+
+Перед публикацией добавьте тестовый аккаунт в список тестировщиков Play Games Services и установите подписанную Google Play сборку из тестового трека. Проверьте вход под этим аккаунтом, запись прогресса и его восстановление под тем же аккаунтом на другом устройстве или в чистой установке. Если достижения настроены, проверьте открытие их экрана из панели рекордов и получение настроенного достижения.
 
 ## Реклама за возрождение
 

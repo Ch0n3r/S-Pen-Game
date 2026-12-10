@@ -3,7 +3,8 @@ import { Renderer } from './Renderer';
 import { AudioBus } from './AudioBus';
 import { duel } from './Duel';
 import { GAME_PRICES, UNLOCKS_ENABLED } from './version';
-import { GAMES, modeOf } from './ArcadeCatalog';
+import { GAMES, modeOf, type ArcadeMode } from './ArcadeCatalog';
+import { ITEMS } from './Shop';
 
 export interface SceneContext {
   pen: PenState;
@@ -57,7 +58,7 @@ export interface SaveData {
   /** Купленное в магазине: id товаров. */
   /** Показывать счётчик кадров (диагностика, включается в «О игре»). */
   showFps: boolean;
-  /** Когда сохранение записано (мс). По нему выбираем, чьи монеты новее — облака или устройства. */
+  /** Когда менялись монеты или экипировка (мс). По нему выбираем, чьи данные новее. */
   savedAt: number;
   owned: string[];
   /** Надетые облики по категориям (plane, car, ball). */
@@ -84,20 +85,53 @@ export const owns = (save: SaveData, id: string) => save.owned.includes(id);
 
 const SAVE_KEY = 'spen-arcade-v1';
 
+type CloudProgress = Pick<SaveData, 'best' | 'coins' | 'owned' | 'equip' | 'unlocked' | 'savedAt'>;
+
+function newProgress(): CloudProgress {
+  return { best: {}, coins: 0, owned: [], equip: {}, unlocked: ['sky'], savedAt: 0 };
+}
+
+function parseSaveObject(json: string): object | undefined {
+  const value: unknown = JSON.parse(json);
+  if (value !== null && typeof value === 'object' && !Array.isArray(value)) return value;
+}
+
+function scoreEntries(value: unknown): [string, number][] {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return [];
+  const entries: [string, unknown][] = Object.entries(value);
+  return entries.filter((entry): entry is [string, number] => isFiniteNumber(entry[1]));
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+const MAX_DATE_MS = 8.64e15;
+
+function isEpochMillis(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= MAX_DATE_MS;
+}
+
+function isLoadout(value: unknown): value is SaveData['equip'] {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    && Object.values(value).every((id: unknown) => typeof id === 'string');
+}
+
 function loadSave(): SaveData {
   const fallback: SaveData = {
-    best: {}, coins: 0, sensitivity: 1, deadzone: 0.07,
+    ...newProgress(), sensitivity: 1, deadzone: 0.07,
     invertY: false, invertX: false, swapAxes: false,
     pointerSpeed: 1, smoothing: 0.3, invertPointerY: false, sound: true, music: true, haptics: true,
-    trackIndex: 0, hubIndex: 0, unlocked: ['sky'], owned: [], equip: {}, showFps: false, savedAt: 0,
+    trackIndex: 0, hubIndex: 0, showFps: false,
   };
   try {
     const raw = localStorage.getItem(SAVE_KEY);
     if (!raw) return fallback;
-    const parsed = JSON.parse(raw);
-    const out = { ...fallback, ...parsed };
+    const parsed = parseSaveObject(raw);
+    if (!parsed) return fallback;
+    const out: SaveData = { ...fallback, ...parsed };
     // Битое сохранение не должно ронять игру на старте.
-    if (!out.best || typeof out.best !== 'object') out.best = {};
+    if ('best' in parsed) out.best = Object.fromEntries(scoreEntries(parsed.best));
     if (!Number.isFinite(out.coins)) out.coins = 0;
     if (!Number.isFinite(out.sensitivity)) out.sensitivity = 1;
     if (!Number.isFinite(out.pointerSpeed)) out.pointerSpeed = 1;
@@ -105,9 +139,10 @@ function loadSave(): SaveData {
     // Ползунок чувствительности теперь один на оба канала.
     out.sensitivity = out.pointerSpeed;
     if (!Number.isFinite(out.deadzone)) out.deadzone = 0.07;
-    if (!Array.isArray(out.owned)) out.owned = [];
-    if (!Array.isArray(out.unlocked)) out.unlocked = [];
-    if (!out.equip || typeof out.equip !== 'object') out.equip = {};
+    out.owned = Array.isArray(out.owned) ? out.owned.filter((id) => typeof id === 'string') : [];
+    out.unlocked = Array.isArray(out.unlocked) ? out.unlocked.filter((id) => typeof id === 'string') : [];
+    if (!isLoadout(out.equip)) out.equip = {};
+    if (!isEpochMillis(out.savedAt)) out.savedAt = 0;
     // Старые общие усиления разошлись по магазинам отдельных игр.
     const split: Record<string, string[]> = {
       perk_time: ['race_time', 'hunt_time', 'maze_time'],
@@ -143,55 +178,197 @@ export function applySettings(ctx: Pick<SceneContext, 'save' | 'input' | 'audio'
   audio.setMusicOn(save.music);
 }
 
-let lastCloudPush = 0;
-let cloudDirty = false;
+interface CloudSyncState {
+  savedPayload: string;
+  lastPushAt?: number;
+  inFlight?: { requestId: number; payload: string; flushAfterSuccess: boolean };
+}
 
-/** Отправить сохранение в облако Play Игр (не чаще раза в 10 секунд). */
-export function pushCloud(save: SaveData, force = false) {
-  const pg = window.PlayGamesNative;
-  if (!pg) return;
-  const now = Date.now();
-  if (!force && now - lastCloudPush < 10_000) { cloudDirty = true; return; }
-  if (force && !cloudDirty && now - lastCloudPush < 10_000) return;
-  lastCloudPush = now;
-  cloudDirty = false;
+interface ProgressState {
+  coins: number;
+  equip: SaveData['equip'];
+  cloud?: CloudSyncState;
+}
+
+const progressStates = new WeakMap<SaveData, ProgressState>();
+const MAX_CLOUD_REQUEST_ID = 0x7fff_ffff;
+let lastCloudRequestId = 0;
+
+function progressState(save: SaveData): ProgressState {
+  let state = progressStates.get(save);
+  if (!state) {
+    state = { coins: save.coins, equip: { ...save.equip } };
+    progressStates.set(save, state);
+  }
+  return state;
+}
+
+function stampWallet(save: SaveData, state: ProgressState) {
+  const slots = Object.keys(save.equip);
+  if (save.coins === state.coins && slots.length === Object.keys(state.equip).length
+    && slots.every((slot) => save.equip[slot] === state.equip[slot])) return;
+  state.coins = save.coins;
+  state.equip = { ...save.equip };
+  // Не откатываем дату, даже если облако было записано устройством с более быстрыми часами.
+  save.savedAt = Math.max(Date.now(), save.savedAt + 1);
+}
+
+type CloudSnapshot = Omit<CloudProgress, 'best' | 'owned' | 'unlocked'> & {
+  best: object;
+  owned: readonly unknown[];
+  unlocked: readonly unknown[];
+};
+
+function parseCloudSnapshot(json: string): CloudSnapshot | undefined {
+  let raw: Partial<Record<keyof CloudProgress, unknown>> | undefined;
+  try { raw = parseSaveObject(json); } catch { return; }
+  if (!raw) return;
+  const { best, coins, owned, equip, unlocked, savedAt } = raw;
+  if (best === null || typeof best !== 'object' || Array.isArray(best)
+    || !Array.isArray(owned) || !Array.isArray(unlocked) || !isLoadout(equip)
+    || !isFiniteNumber(coins) || !isEpochMillis(savedAt)) return;
+  return { best, coins, owned, equip, unlocked, savedAt };
+}
+
+function progressJson({ best, coins, owned, equip, unlocked, savedAt }: CloudSnapshot) {
+  return JSON.stringify({ best, coins, owned, equip, unlocked, savedAt });
+}
+
+const EMPTY_PROGRESS_JSON = progressJson(newProgress());
+
+function writeLocal(save: SaveData) {
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch { /* приватный режим */ }
+}
+
+const PERMANENT_SHOP_BY_ITEM = new Map<string, string>();
+for (const { id, game, slot } of ITEMS) {
+  if (slot === undefined && GAMES.some((g) => g.id === game)) PERMANENT_SHOP_BY_ITEM.set(id, game);
+}
+
+function hasWorkshopPassport(owned: readonly string[]): boolean {
+  if (owned.length < 3) return false;
+  let firstShop: string | undefined;
+  let secondShop: string | undefined;
+  for (const id of owned) {
+    const shop = PERMANENT_SHOP_BY_ITEM.get(id);
+    if (shop === undefined || shop === firstShop || shop === secondShop) continue;
+    if (firstShop === undefined) firstShop = shop;
+    else if (secondShop === undefined) secondShop = shop;
+    else return true;
+  }
+  return false;
+}
+
+function offerAchievements(save: SaveData) {
   try {
-    // В облако идёт прогресс, а не настройки устройства.
-    const { best, coins, owned, equip, unlocked, savedAt } = save;
-    pg.saveProgress(JSON.stringify({ best, coins, owned, equip, unlocked, savedAt }));
+    const pg = window.PlayGamesNative;
+    if (!pg?.isAvailable()) return;
+    const scored = new Set<string>();
+    const modes = new Set<ArcadeMode>();
+    for (const { id, mode } of GAMES) {
+      const score = save.best[id];
+      if (!isFiniteNumber(score) || score <= 0) continue;
+      scored.add(id);
+      modes.add(mode);
+    }
+    const keys: string[] = [];
+    if (scored.size) keys.push('first_score');
+    if (modes.has('air') && modes.has('hover') && modes.has('ink')) keys.push('three_modes');
+    if (scored.size >= 11) keys.push('arcade_tour');
+    if (scored.has('lander')) keys.push('first_delivery');
+    if (scored.has('regatta')) keys.push('first_buoy');
+    if (scored.has('shoal')) keys.push('nursery_keeper');
+    const { shoal, echo, inlay, regatta } = save.best;
+    if (isFiniteNumber(shoal) && shoal >= 500 && isFiniteNumber(echo) && echo >= 500) {
+      keys.push('quiet_current');
+    }
+    if (isFiniteNumber(inlay) && inlay >= 1000 && isFiniteNumber(regatta) && regatta >= 1000) {
+      keys.push('ink_and_wind');
+    }
+    if (hasWorkshopPassport(save.owned)) keys.push('workshop_passport');
+    if (keys.length) pg.unlockAchievements(keys.join(','));
   } catch { /* сервис недоступен */ }
 }
 
+/** Отправить изменившийся прогресс после первого чтения из облака. */
+export function pushCloud(save: SaveData, force = false) {
+  const cloud = progressStates.get(save)?.cloud;
+  if (!cloud) return;
+  const pending = cloud.inFlight;
+  if (pending) {
+    if (force && !pending.flushAfterSuccess && progressJson(save) !== pending.payload) {
+      pending.flushAfterSuccess = true;
+    }
+    return;
+  }
+  const now = Date.now();
+  if (!force && cloud.lastPushAt !== undefined && now - cloud.lastPushAt < 10_000) return;
+  let requestId: number | undefined;
+  try {
+    const pg = window.PlayGamesNative;
+    if (!pg?.isAvailable() || lastCloudRequestId >= MAX_CLOUD_REQUEST_ID) return;
+    const payload = progressJson(save);
+    if (payload === cloud.savedPayload) return;
+    requestId = ++lastCloudRequestId;
+    cloud.inFlight = { requestId, payload, flushAfterSuccess: false };
+    cloud.lastPushAt = now;
+    pg.saveProgress(payload, requestId);
+  } catch {
+    if (requestId !== undefined) settleCloudWrite(save, requestId, false);
+  }
+}
+
+function settleCloudWrite(save: SaveData, requestId: number, ok: boolean) {
+  const cloud = progressStates.get(save)?.cloud;
+  const pending = cloud?.inFlight;
+  if (!cloud || !pending || pending.requestId !== requestId) return;
+  cloud.inFlight = undefined;
+  if (ok !== true) return;
+  cloud.savedPayload = pending.payload;
+  if (pending.flushAfterSuccess) pushCloud(save, true);
+}
+
 export function persist(save: SaveData) {
-  save.savedAt = Date.now();
-  try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch { /* приватный режим */ }
+  stampWallet(save, progressState(save));
+  writeLocal(save);
+  offerAchievements(save);
   pushCloud(save);
 }
 
-/**
- * Слить облачное сохранение с локальным. Рекорды — максимум, покупки —
- * объединение, монеты и экипировка — от того сохранения, что новее.
- */
+function unionIds(local: string[], incoming: readonly unknown[]) {
+  for (const id of incoming) if (typeof id === 'string' && !local.includes(id)) local.push(id);
+}
+
+/** Рекорды — максимум, покупки — объединение, кошелёк — от того сохранения, что новее. */
 export function mergeCloud(save: SaveData, json: string) {
-  let cloud: Partial<SaveData>;
-  try { cloud = JSON.parse(json); } catch { return; }
-  if (!cloud || typeof cloud !== 'object') return;
-  if (cloud.best && typeof cloud.best === 'object') {
-    for (const [k, v] of Object.entries(cloud.best)) {
-      if (Number.isFinite(v) && v > (save.best[k] ?? 0)) save.best[k] = v;
+  const incoming = json === '' ? undefined : parseCloudSnapshot(json);
+  if (json !== '' && !incoming) return;
+
+  const state = progressState(save);
+  // Монеты могли измениться после последней локальной записи, пока ждали облако.
+  stampWallet(save, state);
+  if (incoming) {
+    const { best, coins, owned, equip, unlocked, savedAt } = incoming;
+    const scores: [string, unknown][] = Object.entries(best);
+    for (const [id, score] of scores) {
+      if (!isFiniteNumber(score) || score <= 0) continue;
+      const local = save.best[id];
+      if (!isFiniteNumber(local) || score > local) save.best[id] = score;
+    }
+    unionIds(save.owned, owned);
+    unionIds(save.unlocked, unlocked);
+    if (savedAt > save.savedAt) {
+      save.coins = coins;
+      save.equip = equip;
+      save.savedAt = savedAt;
+      state.coins = coins;
+      state.equip = { ...equip };
     }
   }
-  if (Array.isArray(cloud.owned)) {
-    for (const id of cloud.owned) if (typeof id === 'string' && !save.owned.includes(id)) save.owned.push(id);
-  }
-  if (Array.isArray(cloud.unlocked)) {
-    for (const id of cloud.unlocked) if (typeof id === 'string' && !save.unlocked.includes(id)) save.unlocked.push(id);
-  }
-  if ((cloud.savedAt ?? 0) > save.savedAt) {
-    if (Number.isFinite(cloud.coins)) save.coins = cloud.coins as number;
-    if (cloud.equip && typeof cloud.equip === 'object') save.equip = { ...cloud.equip };
-  }
-  try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch { /* приватный режим */ }
+  state.cloud ??= { savedPayload: incoming ? progressJson(incoming) : EMPTY_PROGRESS_JSON };
+  writeLocal(save);
+  offerAchievements(save);
+  pushCloud(save);
 }
 
 /**
@@ -221,6 +398,7 @@ export class Engine {
     audio: AudioBus
   ) {
     const save = loadSave();
+    progressState(save);
     this.ctx = {
       pen: input.state,
       input,
@@ -234,10 +412,19 @@ export class Engine {
     };
     applySettings(this.ctx);
     duel.bind();
-    // Облако Play Игр: принимаем сохранение, когда бы оно ни пришло, и сами
-    // просим его на старте (мост мог загрузить раньше, чем поднялась страница).
-    if (window.__spen) window.__spen.onCloudSave = (json) => mergeCloud(save, json);
-    try { window.PlayGamesNative?.requestProgress(); } catch { /* нет сервиса */ }
+    // Запрашиваем облако только после установки обработчика ответа.
+    const penBridge = window.__spen;
+    if (penBridge) {
+      penBridge.onCloudSave = (json) => mergeCloud(save, json);
+      penBridge.onCloudWrite = (requestId, ok) => settleCloudWrite(save, requestId, ok);
+    }
+    offerAchievements(save);
+    if (penBridge) {
+      try {
+        const pg = window.PlayGamesNative;
+        if (pg?.isAvailable()) pg.requestProgress();
+      } catch { /* сервис недоступен */ }
+    }
   }
 
   register(scene: Scene) { this.scenes.set(scene.name, scene); return this; }

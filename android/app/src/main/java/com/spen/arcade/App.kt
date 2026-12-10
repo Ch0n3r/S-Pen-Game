@@ -28,6 +28,7 @@ class App : Application() {
 
     companion object {
         fun playGamesConfigured(app: android.content.Context): Boolean =
-            app.getString(R.string.game_services_project_id).trim().let { it.isNotEmpty() && it != "0" }
+            BuildConfig.FLAVOR == "play" &&
+                app.getString(R.string.game_services_project_id).trim().let { it.isNotEmpty() && it != "0" }
     }
 }

@@ -40,11 +40,6 @@
         android:hardwareAccelerated="true"
         android:usesCleartextTraffic="true"
         android:theme="@style/Theme.SPenArcade">
-        <!-- Play Games Services v2 читает ID проекта отсюда. -->
-        <meta-data
-            android:name="com.google.android.gms.games.APP_ID"
-            android:value="@string/game_services_project_id" />
-
         <!-- AdMob требует ID приложения в манифесте, иначе SDK падает на старте. -->
         <meta-data
             android:name="com.google.android.gms.ads.APPLICATION_ID"

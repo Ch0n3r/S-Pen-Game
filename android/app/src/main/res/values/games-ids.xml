@@ -1,19 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-  Google Play Игры. Пока здесь заглушки — сервис в приложении выключен.
-
-  После создания проекта игровых сервисов в Play Console:
-    1. game_services_project_id — числовой ID проекта (Play Games Services → Configuration);
-    2. leaderboard_* — ID таблиц лидеров, по одной на мини-игру;
-    3. там же включить «Saved Games» — в них хранится прогресс.
--->
+<!-- Идентификаторы из проекта S-Pen Arcade в Google Play Games Services. -->
 <resources>
-    <string name="game_services_project_id" translatable="false">0</string>
-    <string name="leaderboard_sky" translatable="false"></string>
-    <string name="leaderboard_race" translatable="false"></string>
-    <string name="leaderboard_hunt" translatable="false"></string>
-    <string name="leaderboard_runes" translatable="false"></string>
-    <string name="leaderboard_maze" translatable="false"></string>
-    <string name="leaderboard_blocks" translatable="false"></string>
-    <string name="leaderboard_lander" translatable="false"></string>
+    <string name="game_services_project_id" translatable="false">44899638692</string>
+    <string name="achievement_first_score" translatable="false">CgkIpLvooacBEAIQBw</string>
+    <string name="achievement_three_modes" translatable="false">CgkIpLvooacBEAIQBA</string>
+    <string name="achievement_arcade_tour" translatable="false">CgkIpLvooacBEAIQBQ</string>
+    <string name="achievement_first_delivery" translatable="false">CgkIpLvooacBEAIQBg</string>
+    <string name="achievement_first_buoy" translatable="false">CgkIpLvooacBEAIQAw</string>
+    <string name="achievement_nursery_keeper" translatable="false">CgkIpLvooacBEAIQCA</string>
+    <string name="achievement_quiet_current" translatable="false">CgkIpLvooacBEAIQCg</string>
+    <string name="achievement_ink_and_wind" translatable="false">CgkIpLvooacBEAIQCw</string>
+    <string name="achievement_workshop_passport" translatable="false">CgkIpLvooacBEAIQCQ</string>
 </resources>

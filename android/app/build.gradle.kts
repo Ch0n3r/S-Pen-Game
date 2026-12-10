@@ -10,18 +10,29 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.spen.arcade"
         // S Pen Remote SDK требует Android 10+ (Note10 и новее)
         minSdk = 29
         targetSdk = 36
-        versionCode = 14
-        versionName = "0.11.0"
+        versionCode = 15
+        versionName = "0.12.0"
+    }
+
+    flavorDimensions += "store"
+    productFlavors {
+        create("play") {
+            dimension = "store"
+            applicationId = "com.spen.arcade"
+        }
+        create("rustore") {
+            dimension = "store"
+            applicationId = "com.spenarcade"
+        }
     }
 
     // Подпись для RuStore и Google Play:
     // 1. Из переменных окружения CI (секреты GitHub Actions).
     // 2. Или из локального файла keystore.properties в папке android/ (для локальной сборки).
-    // Без ключа release собирается с debug-подписью (для удобной установки без мороки с ключами).
+    // Без ключа debug-подпись release допустима только для локальной smoke-проверки.
     val keystorePropsFile = rootProject.file("keystore.properties")
     val keystoreProps = Properties()
     if (keystorePropsFile.exists()) {
@@ -41,7 +52,11 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName(if (keystorePath != null) "upload" else "debug")
+            signingConfig = when {
+                keystorePath != null -> signingConfigs.getByName("upload")
+                System.getenv("CI") != "true" -> signingConfigs.getByName("debug")
+                else -> throw GradleException("В CI для release-сборки требуется ключ подписи (KEYSTORE_FILE).")
+            }
         }
     }
 
@@ -58,7 +73,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
 
-    // Google Play Игры: таблицы лидеров и сохранённые игры (облачный прогресс).
+    // Google Play Игры: достижения и облачные сохранения.
     implementation("com.google.android.gms:play-services-games-v2:20.1.2")
 
     // RuStore SDK: обновления приложений и внутриигровые отзывы.

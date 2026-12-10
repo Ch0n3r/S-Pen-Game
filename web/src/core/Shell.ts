@@ -249,7 +249,6 @@ export class Shell {
     if (this.newRecord) ctx.save.best[this.sceneName] = score;
     if (this.newRecord || info.win) ctx.audio.win();
     duel.reportDone(score);
-    if (score > 0) ctx.input.submitScore(this.sceneName, score);
     persist(ctx.save);
   }
 

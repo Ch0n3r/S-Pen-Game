@@ -58,7 +58,7 @@ export class Title implements Scene {
   private coinBox: Box = { x: 0, y: 0, w: 0, h: 0 };
   private icons: { id: string; label: string; box: Box }[] = [
     { id: 'settings', label: 'настройки', box: { x: 0, y: 0, w: 0, h: 0 } },
-    { id: 'records', label: 'лидеры', box: { x: 0, y: 0, w: 0, h: 0 } },
+    { id: 'records', label: 'рекорды', box: { x: 0, y: 0, w: 0, h: 0 } },
     { id: 'donate', label: 'поддержать', box: { x: 0, y: 0, w: 0, h: 0 } },
     { id: 'sound', label: 'звук', box: { x: 0, y: 0, w: 0, h: 0 } },
     { id: 'about', label: 'об игре', box: { x: 0, y: 0, w: 0, h: 0 } },
@@ -129,8 +129,8 @@ export class Title implements Scene {
           else this.toggle(ctx, TOGGLES[i - SLIDERS.length].key);
         }
       } else if (this.panel === 'records') {
-        if (hit(this.actionBox, px, py)) {
-          if (!ctx.input.showLeaderboards()) this.say('Таблицы появятся после публикации в Google Play');
+        if (ctx.input.hasAchievements && hit(this.actionBox, px, py) && !ctx.input.showAchievements()) {
+          this.say('Достижения Google Play недоступны');
         }
       } else if (this.panel === 'about') {
         if (hit(this.actionBox, px, py)) this.toggle(ctx, 'showFps');
@@ -521,9 +521,9 @@ export class Title implements Scene {
         drawSwitch(r, b.x + b.w - 16 - 52, cy, ctx.save[key]);
       });
     } else if (which === 'records') {
-      const native = ctx.input.hasLeaderboards;
+      const hasAchievements = ctx.input.hasAchievements;
       const btnH = 36;
-      const listH = bodyH - (native ? btnH + 14 : 0);
+      const listH = bodyH - (hasAchievements ? btnH + 14 : 0);
       const twoCols = pw >= 440;
 
       if (twoCols) {
@@ -582,12 +582,12 @@ export class Title implements Scene {
         });
       }
 
-      if (native) {
+      if (hasAchievements) {
         const bw = Math.min(pw - 44, 290);
         this.actionBox = { x: px + (pw - bw) / 2, y: py + ph - btnH - 12, w: bw, h: btnH };
         r.roundRect(this.actionBox.x, this.actionBox.y, bw, btnH, btnH / 2, SEA_GLASS);
         drawIcon(g, 'records', this.actionBox.x + 24, this.actionBox.y + btnH / 2, 8.5, INK_DEEP);
-        r.text('GOOGLE PLAY ИГРЫ', this.actionBox.x + bw / 2 + 10, this.actionBox.y + btnH / 2 + 1, 13, INK_DEEP, 'center', 800);
+        r.text('ДОСТИЖЕНИЯ', this.actionBox.x + bw / 2 + 10, this.actionBox.y + btnH / 2 + 1, 13, INK_DEEP, 'center', 800);
       } else {
         this.actionBox = { x: -1, y: -1, w: 0, h: 0 };
       }

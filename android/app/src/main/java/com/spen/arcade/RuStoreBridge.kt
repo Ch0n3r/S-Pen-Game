@@ -32,7 +32,7 @@ class RuStoreBridge(
     companion object {
         private const val TAG = "RuStoreBridge"
         const val RUSTORE_APP_ID = "2063789176"
-        const val RUSTORE_CATALOG_URL = "https://www.rustore.ru/catalog/app/com.spen.arcade"
+        const val RUSTORE_CATALOG_URL = "https://www.rustore.ru/catalog/app/com.spenarcade"
     }
 
     private var updateManager: RuStoreAppUpdateManager? = null
