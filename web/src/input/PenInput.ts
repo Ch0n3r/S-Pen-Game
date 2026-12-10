@@ -66,7 +66,7 @@ declare global {
     SPenNative?: {
       pollState(): string;
       calibrate(): void;
-      vibrate(ms: number): void;
+      vibrate(ms: number, strength?: number): void;
       debugState?(): string;
       /** Открыть https-ссылку во внешнем браузере. */
       openUrl?(url: string): void;
@@ -318,10 +318,15 @@ export class PenInput {
     return out;
   }
 
-  vibrate(ms: number) {
+  /**
+   * Вибрация. strength 0..1 — плотность толчка; без явного значения она
+   * растёт с длительностью: короткий тик лёгкий, взрыв тяжёлый.
+   */
+  vibrate(ms: number, strength?: number) {
     if (!this.haptics) return;
+    const level = strength ?? clamp(0.3 + ms / 140, 0.3, 1);
     try {
-      if (window.SPenNative) window.SPenNative.vibrate(ms);
+      if (window.SPenNative) window.SPenNative.vibrate(ms, level);
       else navigator.vibrate?.(ms);
     } catch { /* вибрация — не повод ронять кадр */ }
   }
@@ -339,7 +344,7 @@ export class PenInput {
   requestReview() {
     try {
       if (window.RuStoreNative) window.RuStoreNative.requestReview();
-      else window.open('https://www.rustore.ru/catalog/app/com.spenarcade', '_blank', 'noopener');
+      else window.open('https://www.rustore.ru/catalog/app/com.spen.arcade', '_blank', 'noopener');
     } catch { /* игнор */ }
   }
 

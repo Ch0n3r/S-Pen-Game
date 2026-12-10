@@ -1,4 +1,4 @@
-package com.spenarcade
+package com.spen.arcade
 
 import android.view.MotionEvent
 import android.view.View

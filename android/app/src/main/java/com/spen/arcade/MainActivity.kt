@@ -1,4 +1,4 @@
-package com.spenarcade
+package com.spen.arcade
 
 import android.annotation.SuppressLint
 import android.os.Build
