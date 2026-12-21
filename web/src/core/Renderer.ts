@@ -1,9 +1,15 @@
 import { clamp, damp, TAU } from './math';
+import { drawIcon, type IconId } from './Icons';
 
 interface Popup {
   x: number; y: number; vy: number;
   life: number; maxLife: number;
   text: string; color: string; size: number;
+}
+
+interface Toast {
+  title: string; desc: string; icon: IconId;
+  life: number; maxLife: number;
 }
 
 interface Particle {
@@ -42,8 +48,11 @@ export class Renderer {
 
   // Всплывающие очки: отдельный небольшой пул, рисуется поверх мира.
   private popups: Popup[] = [];
+  // Тосты достижений: живут поверх любой сцены, не сбрасываются при переходе.
+  private toasts: Toast[] = [];
   private static readonly MAX_POPUPS = 32;
   private static readonly MAX_PARTICLES = 900;
+  private static readonly MAX_TOASTS = 3;
 
   /** Заранее отрисованные мягкие пятна: радиальный градиент на каждый кадр
    *  стоит дорого, а drawImage готового спрайта — почти бесплатно. */
@@ -101,6 +110,10 @@ export class Renderer {
     if (this.frozen) return;
     this.updateParticles(dt);
 
+    for (let i = this.toasts.length - 1; i >= 0; i--) {
+      this.toasts[i].life -= dt;
+      if (this.toasts[i].life <= 0) this.toasts.splice(i, 1);
+    }
     for (let i = this.popups.length - 1; i >= 0; i--) {
       const p = this.popups[i];
       p.life -= dt;
@@ -216,6 +229,43 @@ export class Renderer {
       p.x += p.vx * dt;
       p.y += p.vy * dt;
     }
+  }
+
+  /** Тост о новом достижении. */
+  achievementToast(def: { title: string; desc: string; icon: IconId }) {
+    if (this.toasts.length >= Renderer.MAX_TOASTS) this.toasts.shift();
+    this.toasts.push({ title: def.title, desc: def.desc, icon: def.icon, life: 3.4, maxLife: 3.4 });
+  }
+
+  /** Отрисовка тостов в экранном слое. Вызывается после сцены. */
+  drawToasts() {
+    if (this.toasts.length === 0) return;
+    const g = this.ctx;
+    g.save();
+    g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    const w = Math.min(this.width - 24, 380);
+    const x = (this.width - w) / 2;
+    const h = 58;
+    for (let i = 0; i < this.toasts.length; i++) {
+      const tt = this.toasts[i];
+      const age = tt.maxLife - tt.life;
+      const appear = Math.min(1, age / 0.28);
+      const leave = Math.min(1, tt.life / 0.35);
+      const k = Math.min(appear, leave);
+      const ease = 1 - (1 - appear) * (1 - appear);
+      const y = 12 + i * (h + 8) - (1 - ease) * (h + 16);
+      g.globalAlpha = k;
+      this.roundRect(x, y, w, h, 15, 'rgba(16,40,58,0.96)');
+      g.strokeStyle = 'rgba(160,242,219,0.55)';
+      g.lineWidth = 1.4;
+      g.stroke();
+      // слева — плашка со значком
+      this.roundRect(x + 9, y + 9, 40, 40, 12, 'rgba(160,242,219,0.16)');
+      drawIcon(this, tt.icon, x + 29, y + 29, 11, '#a0f2db');
+      this.text(tt.title, x + 60, y + 21, 13.5, '#f4f8ff', 'left', 800);
+      this.text(tt.desc, x + 60, y + 39, 10.5, '#9fc3d3', 'left', 500);
+    }
+    g.restore();
   }
 
   /** Всплывающая надпись — «+250» над сбитой целью. */

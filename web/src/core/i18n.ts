@@ -588,6 +588,22 @@ const EN: Record<string, string> = {
   'Гость': 'Guest',
   'Ведущий не готов': 'Host is not ready',
   'Вы': 'You',
+
+  'Первый штрих': 'First Stroke',
+  'Получи первый результат в любой мини-игре': 'Get your first score in any mini-game',
+  'Сыграй в воздухе, над экраном и на стекле': 'Play in the air, above the screen and on the glass',
+  'Весь автомат': 'Full Arcade',
+  'Получи результат в 11 мини-играх': 'Score in all 11 mini-games',
+  'Посади груз в «Луноставке»': 'Land the cargo in Moon Lander',
+  'Пройди первую гонку в «Регате»': 'Finish your first race in Regatta',
+  'Хранитель стаи': 'Shoal Keeper',
+  'Сыграй в «Косяк»': 'Play Shoal',
+  'Тихое течение': 'Quiet Current',
+  '500 очков в «Косяке» и «Эхе»': '500 points in Shoal and Echo',
+  'Штрих и ветер': 'Stroke and Wind',
+  '1000 очков в «Инкрусте» и «Регате»': '1000 points in Ink Runes and Regatta',
+  'Паспорт мастерской': 'Workshop Passport',
+  'Купи постоянные улучшения из трёх мастерских': 'Buy permanent upgrades from three workshops',
 };
 
 /**

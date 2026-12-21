@@ -1,3 +1,5 @@
+import { achievementProgress } from '../core/Achievements';
+import { drawIcon as drawItemIcon } from '../core/Icons';
 import { Scene, SceneContext, applySettings, persist } from '../core/Engine';
 import { t, getLang, setLang } from '../core/i18n';
 import { duel } from '../core/Duel';
@@ -6,7 +8,7 @@ import { drawCabinetPlate } from '../art/CabinetPlate';
 import { DONATE_URL, VERSION } from '../core/version';
 import { clamp, damp, TAU } from '../core/math';
 
-type Panel = 'settings' | 'records' | 'about' | 'donate' | null;
+type Panel = 'settings' | 'records' | 'achievements' | 'about' | 'donate' | null;
 type G = CanvasRenderingContext2D;
 interface Box { x: number; y: number; w: number; h: number; }
 const hit = (b: Box, x: number, y: number, pad = 6) =>
@@ -136,6 +138,8 @@ export class Title implements Scene {
           }
         }
       } else if (this.panel === 'records') {
+        if (hit(this.actionBox, px, py)) { this.panel = 'achievements'; ctx.audio.tick(); }
+      } else if (this.panel === 'achievements') {
         if (ctx.input.hasAchievements && hit(this.actionBox, px, py) && !ctx.input.showAchievements()) {
           this.say(t('Достижения Google Play недоступны'));
         }
@@ -472,8 +476,8 @@ export class Title implements Scene {
     const which = this.panel;
     if (!which) return;
 
-    const pw = Math.min(w - 24, which === 'records' ? 560 : 480);
-    const ph = Math.min(h - 16, which === 'records' ? 390 : 330);
+    const pw = Math.min(w - 24, which === 'records' ? 560 : which === 'achievements' ? 560 : 480);
+    const ph = Math.min(h - 16, which === 'records' ? 390 : which === 'achievements' ? 620 : 330);
     const px = (w - pw) / 2;
     const py = (h - ph) / 2 + (1 - k) * 24;
     this.panelBox = { x: px, y: py, w: pw, h: ph };
@@ -486,6 +490,7 @@ export class Title implements Scene {
 
     const title = which === 'settings' ? t('НАСТРОЙКИ')
       : which === 'records' ? t('РЕКОРДЫ · 11 ИГР')
+      : which === 'achievements' ? t('ДОСТИЖЕНИЯ')
       : which === 'donate' ? t('ПОДДЕРЖАТЬ АВТОРА')
       : t('ОБ ИГРЕ');
     r.text(title, px + 22, py + 28, 16, PAPER_WHITE, 'left', 800);
@@ -502,7 +507,57 @@ export class Title implements Scene {
     const top = py + 52;
     const bodyH = ph - 52 - 14;
 
-    if (which === 'settings') {
+    if (which === 'achievements') {
+      const hasAchievements = ctx.input.hasAchievements;
+      const list = achievementProgress(ctx.save);
+      const done = list.filter((p) => p.unlocked).length;
+      r.text(t('Открыто {0} из {1}', { 0: done, 1: list.length }), px + 22, py + 48, 11, MUTED, 'left', 600);
+      if (hasAchievements) {
+        const bw = Math.min(pw - 44, 250), bh = 34;
+        this.actionBox = { x: px + (pw - bw) / 2, y: py + ph - bh - 10, w: bw, h: bh };
+        r.roundRect(this.actionBox.x, this.actionBox.y, bw, bh, bh / 2, SEA_GLASS);
+        drawIcon(g, 'records', this.actionBox.x + 22, this.actionBox.y + bh / 2, 7.5, INK_DEEP);
+        r.text(t('GOOGLE PLAY'), this.actionBox.x + bw / 2 + 9, this.actionBox.y + bh / 2 + 1, 11, INK_DEEP, 'center', 800);
+      } else {
+        this.actionBox = { x: -1, y: -1, w: 0, h: 0 };
+      }
+      this.reviewBox = { x: -1, y: -1, w: 0, h: 0 };
+      const top = py + 58;
+      const bottom = py + ph - (hasAchievements ? 52 : 8);
+      const rowH = Math.max(26, (bottom - top) / list.length);
+      const descSize = rowH >= 34 ? 9.5 : 8;
+      const titleSize = rowH >= 34 ? 11.5 : 10;
+      list.forEach((p, i) => {
+        const y = top + i * rowH + 1;
+        const rh = rowH - 3;
+        const cy = y + rh / 2;
+        const col = p.unlocked ? SEA_GLASS : '#5e7e8c';
+        r.roundRect(px + 12, y, pw - 24, rh, Math.min(11, rh / 2.5), p.unlocked ? 'rgba(160, 242, 219, 0.12)' : 'rgba(255, 255, 255, 0.04)');
+        r.circle(px + 32, cy, Math.min(13, rh * 0.34), p.unlocked ? 'rgba(160, 242, 219, 0.2)' : 'rgba(255, 255, 255, 0.06)');
+        drawItemIcon(r, p.def.icon, px + 32, cy, Math.min(9, rh * 0.25), col);
+        r.text(p.def.title, px + 52, cy - (rowH >= 34 ? 5 : 0) + 0.5, titleSize, p.unlocked ? PAPER_WHITE : '#a9c1cc', 'left', 700);
+        if (rowH >= 34) {
+          const maxW = pw - 24 - 60 - 74;
+          let desc = p.def.desc;
+          if (r.textWidth(desc, descSize, 500) > maxW) {
+            while (desc.length > 4 && r.textWidth(desc + '…', descSize, 500) > maxW) desc = desc.slice(0, -1);
+            desc += '…';
+          }
+          r.text(desc, px + 52, cy + 8, descSize, MUTED, 'left', 500);
+        }
+        const barW = Math.min(52, pw * 0.14), barX = px + pw - 20 - barW, barY = cy - 2;
+        if (p.unlocked) {
+          g.strokeStyle = SEA_GLASS; g.lineWidth = 2.2; g.lineCap = 'round'; g.lineJoin = 'round';
+          g.beginPath(); g.moveTo(barX + barW * 0.2, cy); g.lineTo(barX + barW * 0.45, cy + barW * 0.2); g.lineTo(barX + barW * 0.82, cy - barW * 0.22); g.stroke();
+          g.lineCap = 'butt';
+        } else {
+          r.roundRect(barX, barY, barW, 4, 2, 'rgba(255, 255, 255, 0.12)');
+          const f = clamp(p.value / p.target, 0, 1);
+          if (f > 0.01) r.roundRect(barX, barY, Math.max(4, barW * f), 4, 2, APRICOT);
+          r.text(`${p.value}/${p.target}`, barX + barW / 2, cy + 9, 8.5, MUTED, 'center', 600);
+        }
+      });
+    } else if (which === 'settings') {
       const rowCount = SLIDERS.length + TOGGLES.length + 1;
       const rh = Math.min(58, bodyH / rowCount);
       this.rowBoxes = [];
@@ -604,7 +659,7 @@ export class Title implements Scene {
         });
       }
 
-      if (hasAchievements) {
+      if (true) {
         const bw = Math.min(pw - 44, 290);
         this.actionBox = { x: px + (pw - bw) / 2, y: py + ph - btnH - 12, w: bw, h: btnH };
         r.roundRect(this.actionBox.x, this.actionBox.y, bw, btnH, btnH / 2, SEA_GLASS);

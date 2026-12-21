@@ -4,8 +4,8 @@ import { Renderer } from './Renderer';
 import { AudioBus } from './AudioBus';
 import { duel } from './Duel';
 import { GAME_PRICES, UNLOCKS_ENABLED } from './version';
-import { GAMES, modeOf, type ArcadeMode } from './ArcadeCatalog';
-import { ITEMS } from './Shop';
+import { GAMES, modeOf } from './ArcadeCatalog';
+import { syncAchievements, setAchievementToastSink } from './Achievements';
 
 export interface SceneContext {
   pen: PenState;
@@ -66,6 +66,8 @@ export interface SaveData {
   equip: Record<string, string>;
   /** Выбранный язык интерфейса; пусто — ещё не выбирали, берём локаль. */
   lang: Lang | '';
+  /** Уже показанные достижения (ключи из Achievements.ts). */
+  achievements: string[];
 }
 
 /** Открыта ли мини-игра. Пока покупка игр выключена — открыты все. */
@@ -125,7 +127,7 @@ function loadSave(): SaveData {
     ...newProgress(), sensitivity: 1, deadzone: 0.07,
     invertY: false, invertX: false, swapAxes: false,
     pointerSpeed: 1, smoothing: 0.3, invertPointerY: false, sound: true, music: true, haptics: true,
-    trackIndex: 0, hubIndex: 0, showFps: false, lang: '',
+    trackIndex: 0, hubIndex: 0, showFps: false, lang: '', achievements: [],
   };
   try {
     const raw = localStorage.getItem(SAVE_KEY);
@@ -138,6 +140,8 @@ function loadSave(): SaveData {
     if (!Number.isFinite(out.coins)) out.coins = 0;
     if (!Number.isFinite(out.sensitivity)) out.sensitivity = 1;
     if (!Number.isFinite(out.pointerSpeed)) out.pointerSpeed = 1;
+    if (!Array.isArray(out.achievements)) out.achievements = [];
+    out.achievements = out.achievements.filter((k: unknown): k is string => typeof k === 'string');
     if (!Number.isFinite(out.smoothing)) out.smoothing = 0.3;
     // Ползунок чувствительности теперь один на оба канала.
     out.sensitivity = out.pointerSpeed;
@@ -245,56 +249,6 @@ function writeLocal(save: SaveData) {
   try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch { /* приватный режим */ }
 }
 
-const PERMANENT_SHOP_BY_ITEM = new Map<string, string>();
-for (const { id, game, slot } of ITEMS) {
-  if (slot === undefined && GAMES.some((g) => g.id === game)) PERMANENT_SHOP_BY_ITEM.set(id, game);
-}
-
-function hasWorkshopPassport(owned: readonly string[]): boolean {
-  if (owned.length < 3) return false;
-  let firstShop: string | undefined;
-  let secondShop: string | undefined;
-  for (const id of owned) {
-    const shop = PERMANENT_SHOP_BY_ITEM.get(id);
-    if (shop === undefined || shop === firstShop || shop === secondShop) continue;
-    if (firstShop === undefined) firstShop = shop;
-    else if (secondShop === undefined) secondShop = shop;
-    else return true;
-  }
-  return false;
-}
-
-function offerAchievements(save: SaveData) {
-  try {
-    const pg = window.PlayGamesNative;
-    if (!pg?.isAvailable()) return;
-    const scored = new Set<string>();
-    const modes = new Set<ArcadeMode>();
-    for (const { id, mode } of GAMES) {
-      const score = save.best[id];
-      if (!isFiniteNumber(score) || score <= 0) continue;
-      scored.add(id);
-      modes.add(mode);
-    }
-    const keys: string[] = [];
-    if (scored.size) keys.push('first_score');
-    if (modes.has('air') && modes.has('hover') && modes.has('ink')) keys.push('three_modes');
-    if (scored.size >= 11) keys.push('arcade_tour');
-    if (scored.has('lander')) keys.push('first_delivery');
-    if (scored.has('regatta')) keys.push('first_buoy');
-    if (scored.has('shoal')) keys.push('nursery_keeper');
-    const { shoal, echo, inlay, regatta } = save.best;
-    if (isFiniteNumber(shoal) && shoal >= 500 && isFiniteNumber(echo) && echo >= 500) {
-      keys.push('quiet_current');
-    }
-    if (isFiniteNumber(inlay) && inlay >= 1000 && isFiniteNumber(regatta) && regatta >= 1000) {
-      keys.push('ink_and_wind');
-    }
-    if (hasWorkshopPassport(save.owned)) keys.push('workshop_passport');
-    if (keys.length) pg.unlockAchievements(keys.join(','));
-  } catch { /* сервис недоступен */ }
-}
-
 /** Отправить изменившийся прогресс после первого чтения из облака. */
 export function pushCloud(save: SaveData, force = false) {
   const cloud = progressStates.get(save)?.cloud;
@@ -336,7 +290,7 @@ function settleCloudWrite(save: SaveData, requestId: number, ok: boolean) {
 export function persist(save: SaveData) {
   stampWallet(save, progressState(save));
   writeLocal(save);
-  offerAchievements(save);
+  syncAchievements(save, true);
   pushCloud(save);
 }
 
@@ -372,7 +326,7 @@ export function mergeCloud(save: SaveData, json: string) {
   }
   state.cloud ??= { savedPayload: incoming ? progressJson(incoming) : EMPTY_PROGRESS_JSON };
   writeLocal(save);
-  offerAchievements(save);
+  syncAchievements(save, true);
   pushCloud(save);
 }
 
@@ -416,6 +370,7 @@ export class Engine {
       h: renderer.height,
       go: (name, payload) => this.switchTo(name, payload),
     };
+    setAchievementToastSink((def) => renderer.achievementToast(def));
     applySettings(this.ctx);
     duel.bind();
     // Запрашиваем облако только после установки обработчика ответа.
@@ -424,7 +379,7 @@ export class Engine {
       penBridge.onCloudSave = (json) => mergeCloud(save, json);
       penBridge.onCloudWrite = (requestId, ok) => settleCloudWrite(save, requestId, ok);
     }
-    offerAchievements(save);
+    syncAchievements(save, true);
     if (penBridge) {
       try {
         const pg = window.PlayGamesNative;
@@ -523,6 +478,7 @@ export class Engine {
     const alpha = this.acc / Engine.STEP;
     this.renderer.beginFrame(elapsed);
     try { this.current?.render(this.ctx, alpha); } catch (e) { this.fail(e); }
+    try { this.renderer.drawToasts(); } catch { /* тост не должен ронять кадр */ }
     this.overlay(elapsed);
     this.renderer.endFrame();
   };
