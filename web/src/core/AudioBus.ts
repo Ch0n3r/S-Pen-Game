@@ -105,7 +105,7 @@ export class AudioBus {
     if (!name) return;
     const el = new Audio(`music/${name}.mp3`);
     el.loop = true;
-    el.preload = 'auto';
+    el.preload = 'metadata';
     this.track = el;
     this.applyMusicVolume();
     this.resumeMusic();

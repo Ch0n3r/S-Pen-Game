@@ -58,6 +58,9 @@ export class Renderer {
    *  стоит дорого, а drawImage готового спрайта — почти бесплатно. */
   private glowSprites = new Map<string, HTMLCanvasElement>();
   private vignetteSprite?: HTMLCanvasElement;
+  /** Кэш фоновых градиентов: один и тот же градиент не пересоздаётся каждый кадр. */
+  private gradients = new Map<string, CanvasGradient>();
+  private gradientHeight = 0;
 
   constructor(private canvas: HTMLCanvasElement) {
     const c = canvas.getContext('2d', { alpha: false });
@@ -92,6 +95,10 @@ export class Renderer {
     this.dpr = dpr * scale;
     this.width = cw / scale;
     this.height = ch / scale;
+    if (this.gradientHeight !== this.height) {
+      this.gradientHeight = this.height;
+      this.gradients.clear();
+    }
   }
 
   beginFrame(dt: number) {
@@ -156,8 +163,15 @@ export class Renderer {
   gradient(stops: readonly (readonly [number, string])[]) {
     const g = this.ctx;
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    const grad = g.createLinearGradient(0, 0, 0, this.height);
-    for (const [o, c] of stops) grad.addColorStop(o, c);
+    let key = '';
+    for (let i = 0; i < stops.length; i++) key += stops[i][0] + ':' + stops[i][1] + '|';
+    let grad = this.gradients.get(key);
+    if (!grad) {
+      grad = g.createLinearGradient(0, 0, 0, this.height);
+      for (let i = 0; i < stops.length; i++) grad.addColorStop(stops[i][0], stops[i][1]);
+      if (this.gradients.size >= 24) this.gradients.clear();
+      this.gradients.set(key, grad);
+    }
     g.fillStyle = grad;
     g.fillRect(0, 0, this.width, this.height);
   }
