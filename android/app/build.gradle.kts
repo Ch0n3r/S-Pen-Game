@@ -82,6 +82,8 @@ dependencies {
 
     // Реклама за возрождение: VK Реклама (myTarget, RuStore / РФ) + AdMob (Google Play).
     implementation("com.google.android.gms:play-services-ads:23.6.0")
+    // UMP (consent-форма Google) для AdMob в non-RF регионах.
+    implementation("com.google.android.ump:user-messaging-platform:3.1.0")
     implementation("com.google.android.gms:play-services-ads-identifier:18.1.0")
     implementation("com.my.target:mytarget-sdk:5.51.2")
 

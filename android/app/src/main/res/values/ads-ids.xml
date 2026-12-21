@@ -1,10 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Реклама за вознаграждение (возрождение):
-  1. AdMob — официальные тестовые ID Google (для Google Play).
-  2. myTarget — ID слота из myTarget / VK Рекламы (для RuStore и РФ). Если 0, myTarget не запрашивается.
+  Реклама за вознаграждение (возрождение) и выбор сети по гео:
+  ads_region: "auto" | "rf" | "global".
+    auto   — флейвор rustore всегда РФ (VK/myTarget), play: РФ (RU) → VK/myTarget, остальные → AdMob.
+    rf     — принудительно VK Реклама (myTarget).
+    global — принудительно AdMob (для non-RF; при желании подключите mediation AppLovin
+             через адаптер com.google.ads.mediation:applovin и укажите его в AdMob).
+  ID ниже — ПЛЕЙСХОЛДЕРЫ (официальные тестовые ID Google и тестовый слот myTarget).
+  Замените на свои перед релизом.
 -->
 <resources>
+    <string name="ads_region" translatable="false">auto</string>
     <string name="admob_app_id" translatable="false">ca-app-pub-3940256099942544~3347511713</string>
     <string name="admob_rewarded_unit" translatable="false">ca-app-pub-3940256099942544/5224354917</string>
     <integer name="mytarget_slot_id">2110377</integer>

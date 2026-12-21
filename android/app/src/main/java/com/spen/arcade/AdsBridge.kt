@@ -13,6 +13,11 @@ import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.MobileAds
 import com.google.android.gms.ads.rewarded.RewardedAd as AdMobRewardedAd
 import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
+import com.google.android.ump.ConsentInformation
+import com.google.android.ump.ConsentRequestParameters
+import com.google.android.ump.FormError
+import com.google.android.ump.UserMessagingPlatform
+import java.util.Locale
 import com.my.target.ads.Reward
 import com.my.target.ads.RewardedAd as MyTargetRewardedAd
 import com.my.target.common.MyTargetManager
@@ -39,6 +44,27 @@ class AdsBridge(
     }
 
     private enum class Network { ADMOB, MY_TARGET }
+    private enum class Region { RF, GLOBAL }
+
+    /** Гео-переключатель рекламных сетей: РФ → VK Ads (myTarget), остальные → AdMob. */
+    private val region: Region by lazy { resolveRegion() }
+
+    private fun resolveRegion(): Region {
+        val configured = try {
+            activity.getString(R.string.ads_region).trim().lowercase()
+        } catch (_: Throwable) { "auto" }
+        if (configured == "rf") return Region.RF
+        if (configured == "global") return Region.GLOBAL
+        if (BuildConfig.FLAVOR != "play") return Region.RF
+        val country = try {
+            val tm = activity.getSystemService(android.content.Context.TELEPHONY_SERVICE) as? android.telephony.TelephonyManager
+            tm?.networkCountryIso?.takeIf { it.isNotEmpty() } ?: Locale.getDefault().country
+        } catch (_: Throwable) { Locale.getDefault().country }
+        return if (country.equals("RU", ignoreCase = true)) Region.RF else Region.GLOBAL
+    }
+
+    private val allowMyTarget: Boolean get() = region == Region.RF && myTargetSlotId > 0
+    private val allowAdMob: Boolean get() = region == Region.GLOBAL && admobEnabled
     private class AdReply(val requestId: Int, val rewarded: Boolean)
 
     // SDK and lifecycle state is confined to the main thread.
@@ -46,6 +72,8 @@ class AdsBridge(
     private val retryAdMob = Runnable { loadAdMob() }
     private val retryMyTarget = Runnable { loadMyTarget() }
     private var mobileAdsInitialized = false
+    private var consentRequested = false
+    private var consentResolved = false
     private var admobAd: AdMobRewardedAd? = null
     private var myTargetAd: MyTargetRewardedAd? = null
     private var admobLoading = false
@@ -82,8 +110,41 @@ class AdsBridge(
         get() = admobUnitId.isNotEmpty() && admobUnitId != TEST_ADMOB_REWARDED_UNIT
 
     fun start() {
-        loadMyTarget()
-        if (admobEnabled) loadAdMob()
+        Log.i(TAG, "ads region=${region.name.lowercase()} admob=${allowAdMob} mytarget=${allowMyTarget}")
+        if (allowMyTarget) loadMyTarget()
+        if (allowAdMob) ensureConsentThenLoadAdMob()
+    }
+
+    /** UMP consent-форма перед инициализацией AdMob (требование Google для EEA/UK и др.). */
+    private fun ensureConsentThenLoadAdMob() {
+        if (!allowAdMob || consentRequested) return
+        consentRequested = true
+        try {
+            val params = ConsentRequestParameters.Builder().build()
+            val info = UserMessagingPlatform.getConsentInformation(activity)
+            info.requestConsentInfoUpdate(
+                activity,
+                params,
+                object : ConsentInformation.OnConsentInfoUpdateSuccessListener {
+                    override fun onConsentInfoUpdateSuccess() {
+                        UserMessagingPlatform.loadAndShowConsentFormIfRequired(activity) { formError: FormError? ->
+                            if (formError != null) Log.i(TAG, "consent form: ${formError.message}")
+                            activity.runOnUiThread { consentResolved = true; if (!destroyed) loadAdMob() }
+                        }
+                    }
+                },
+                object : ConsentInformation.OnConsentInfoUpdateFailureListener {
+                    override fun onConsentInfoUpdateFailure(error: FormError) {
+                        Log.i(TAG, "consent update failed: ${error.message}")
+                        activity.runOnUiThread { consentResolved = true; if (!destroyed) loadAdMob() }
+                    }
+                }
+            )
+        } catch (e: Throwable) {
+            Log.w(TAG, "consent: ${e.message}")
+            consentResolved = true
+            loadAdMob()
+        }
     }
 
     fun onResume() {
@@ -133,7 +194,8 @@ class AdsBridge(
     }
 
     private fun loadAdMob() {
-        if (destroyed || !admobEnabled || admobLoading || admobAd != null) return
+        if (destroyed || !allowAdMob || admobLoading || admobAd != null) return
+        if (!consentResolved) { ensureConsentThenLoadAdMob(); return }
         handler.removeCallbacks(retryAdMob)
         admobLoading = true
         try {
@@ -182,7 +244,7 @@ class AdsBridge(
     }
 
     private fun loadMyTarget() {
-        if (destroyed || myTargetSlotId <= 0 || myTargetLoading || myTargetAd != null) return
+        if (destroyed || !allowMyTarget || myTargetLoading || myTargetAd != null) return
         handler.removeCallbacks(retryMyTarget)
         myTargetLoading = true
         var current: MyTargetRewardedAd? = null
@@ -293,22 +355,22 @@ class AdsBridge(
             activeRequestId = requestId
             triedFallback = false
             ++showGen
-            if (!isReady(Network.MY_TARGET)) loadMyTarget()
-            if (admobEnabled && !isReady(Network.ADMOB)) loadAdMob()
+            if (allowMyTarget && !isReady(Network.MY_TARGET)) loadMyTarget()
+            if (allowAdMob && !isReady(Network.ADMOB)) loadAdMob()
             waitAndShow(8)
         }
     }
 
     private fun isReady(network: Network): Boolean = when (network) {
-        Network.ADMOB -> admobEnabled && admobAd != null
-        Network.MY_TARGET -> myTargetAd != null && !myTargetLoading && !myTargetShowing
+        Network.ADMOB -> allowAdMob && admobAd != null
+        Network.MY_TARGET -> allowMyTarget && myTargetAd != null && !myTargetLoading && !myTargetShowing
     }
 
     private fun waitAndShow(triesLeft: Int, generation: Int = showGen) {
         if (destroyed || !showInFlight || generation != showGen) return
         when {
-            isReady(Network.MY_TARGET) -> showWhenResumed(Network.MY_TARGET)
-            isReady(Network.ADMOB) && (myTargetSlotId <= 0 || !myTargetLoading || triesLeft <= 4) -> showWhenResumed(Network.ADMOB)
+            allowMyTarget && isReady(Network.MY_TARGET) -> showWhenResumed(Network.MY_TARGET)
+            allowAdMob && isReady(Network.ADMOB) -> showWhenResumed(Network.ADMOB)
             triesLeft <= 0 || (!admobLoading && !myTargetLoading) -> reply(true)
             else -> handler.postDelayed({ waitAndShow(triesLeft - 1, generation) }, 500L)
         }
@@ -327,7 +389,7 @@ class AdsBridge(
     }
 
     private fun fallbackTo(other: Network) {
-        if (!triedFallback && isReady(other)) {
+        if (!triedFallback && isReady(other) && (other != Network.ADMOB || allowAdMob) && (other != Network.MY_TARGET || allowMyTarget)) {
             triedFallback = true
             showWhenResumed(other)
         } else {
