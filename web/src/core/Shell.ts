@@ -1,5 +1,6 @@
 import { SceneContext, persist } from './Engine';
 import { t } from './i18n';
+import { AnalyticsEvent, track } from './Analytics';
 import { clamp, TAU } from './math';
 import { duel } from './Duel';
 import { drawGesture, drawHelpRow, GameHelp, helpFor } from './Gestures';
@@ -250,6 +251,7 @@ export class Shell {
     if (this.newRecord) ctx.save.best[this.sceneName] = score;
     if (this.newRecord || info.win) ctx.audio.win();
     duel.reportDone(score);
+    track(AnalyticsEvent.GAME_OVER, { game: this.sceneName, score, win: !!info.win, new_record: this.newRecord });
     persist(ctx.save);
   }
 
@@ -309,6 +311,7 @@ export class Shell {
 
   private restartRound() {
     this.adRequest = null;
+    track(AnalyticsEvent.RETRY, { game: this.sceneName, revived: this.revived });
     if (this.pairedMatch) {
       if (this.pairedMatch === duel.activeMatch) duel.reportRestart();
     } else {
@@ -330,6 +333,7 @@ export class Shell {
     const finish = (rewarded: boolean) => {
       if (this.adRequest !== finish) return;
       this.adRequest = null;
+      track(AnalyticsEvent.AD_RESULT, { game: this.sceneName, placement: 'revive', rewarded });
       if (this.phase !== 'over' || !this.isActive(ctx)) return;
       if (!rewarded) { this.adNote = 4; return; }
       if (!this.canRevive()) return;
@@ -345,6 +349,7 @@ export class Shell {
       ctx.audio.win();
     };
     this.adRequest = finish;
+    track(AnalyticsEvent.AD_REQUEST, { game: this.sceneName, placement: 'revive' });
     ctx.input.showRewarded(finish, () => {
       if (this.adRequest === finish) this.adOverdue = true;
     });

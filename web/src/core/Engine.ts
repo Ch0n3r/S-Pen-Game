@@ -7,6 +7,7 @@ import { GAME_PRICES, UNLOCKS_ENABLED } from './version';
 import { GAMES, modeOf } from './ArcadeCatalog';
 import { syncAchievements, setAchievementToastSink } from './Achievements';
 import { submitAllLeaderboardScores } from './Leaderboards';
+import { AnalyticsEvent, configureAnalytics, track } from './Analytics';
 
 export interface SceneContext {
   pen: PenState;
@@ -359,6 +360,8 @@ export class Engine {
     private renderer: Renderer,
     audio: AudioBus
   ) {
+    configureAnalytics();
+    track(AnalyticsEvent.APP_START, { version: '0.12.0' });
     const save = loadSave();
     setLang(save.lang || detectLang());
     progressState(save);

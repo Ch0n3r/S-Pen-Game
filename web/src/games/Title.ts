@@ -3,6 +3,7 @@ import { requestLeaderboard, showNativeLeaderboard, hasLeaderboards, type Leader
 import { drawIcon as drawItemIcon } from '../core/Icons';
 import { Scene, SceneContext, applySettings, persist } from '../core/Engine';
 import { t, getLang, setLang } from '../core/i18n';
+import { AnalyticsEvent, track } from '../core/Analytics';
 import { duel } from '../core/Duel';
 import { ArcadeMode, GAMES, MODE_LABEL } from '../core/ArcadeCatalog';
 import { drawCabinetPlate } from '../art/CabinetPlate';
@@ -165,13 +166,14 @@ export class Title implements Scene {
           else {
             ctx.save.lang = getLang() === 'ru' ? 'en' : 'ru';
             setLang(ctx.save.lang);
+            track(AnalyticsEvent.LANGUAGE_CHANGE, { lang: ctx.save.lang });
             ctx.audio.tick();
             persist(ctx.save);
           }
         }
       } else if (this.panel === 'records') {
         if (hit(this.actionBox, px, py)) { this.panel = 'achievements'; ctx.audio.tick(); }
-        else if (hit(this.leaderBox, px, py)) this.openLeaders(ctx);
+        else if (hit(this.leaderBox, px, py)) { track(AnalyticsEvent.LEADERBOARD_OPEN, { game: GAMES[this.leaderGame]?.id }); this.openLeaders(ctx); }
       } else if (this.panel === 'leaders') {
         if (hit(this.leaderPrevBox, px, py)) {
           this.leaderGame = (this.leaderGame + GAMES.length - 1) % GAMES.length;

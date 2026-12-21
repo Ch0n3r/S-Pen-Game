@@ -1,4 +1,5 @@
 import { ArcadeMode, GAMES, MODE_LABEL } from '../core/ArcadeCatalog';
+import { AnalyticsEvent, track } from '../core/Analytics';
 import { t } from '../core/i18n';
 import { drawGun } from '../core/GunArt';
 import { Scene, SceneContext, gameUnlocked, persist, unlockGame } from '../core/Engine';
@@ -442,7 +443,7 @@ export class Hub implements Scene {
     if (!ctx || !it) return;
     const res = buyOrEquip(ctx.save, it);
     if (res === 'poor') { this.shake = 0.35; ctx.audio.fail(); ctx.input.vibrate(40); return; }
-    if (res === 'bought') { this.flash = 0.5; ctx.audio.win(); ctx.input.vibrate(25); }
+    if (res === 'bought') { this.flash = 0.5; ctx.audio.win(); ctx.input.vibrate(25); track(AnalyticsEvent.PURCHASE, { item: it.id, price: it.price, currency: 'coins' }); }
     else if (res === 'equipped') ctx.audio.tick();
     persist(ctx.save);
   }
@@ -450,6 +451,7 @@ export class Hub implements Scene {
   private select(i: number, ctx: SceneContext) {
     if (i === this.index) return;
     this.index = i;
+    track(AnalyticsEvent.GAME_SELECT, { game: this.cards[i]?.id });
     ctx.save.hubIndex = i;
     this.items = itemsOf(this.cards[i].id);
     this.holdT = 0;
@@ -529,6 +531,7 @@ export class Hub implements Scene {
   }
 
   private launch() {
+    track(AnalyticsEvent.GAME_START, { game: this.cards[this.index]?.id });
     const ctx = this.ctxRef;
     if (!ctx) return;
     const id = this.cards[this.index].id;
