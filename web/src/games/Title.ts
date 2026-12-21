@@ -1,12 +1,16 @@
 import { achievementProgress } from '../core/Achievements';
 import { requestLeaderboard, showNativeLeaderboard, hasLeaderboards, type LeaderboardData } from '../core/Leaderboards';
-import { drawIcon as drawItemIcon } from '../core/Icons';
 import { Scene, SceneContext, applySettings, persist } from '../core/Engine';
 import { t, getLang, setLang } from '../core/i18n';
 import { AnalyticsEvent, track } from '../core/Analytics';
 import { duel } from '../core/Duel';
 import { ArcadeMode, GAMES, MODE_LABEL } from '../core/ArcadeCatalog';
 import { drawCabinetPlate } from '../art/CabinetPlate';
+import { drawAchievementMedal } from '../art/AchievementMedals';
+import {
+  PALETTE, TYPE, font, drawPlate, drawButton, drawChip, drawCloseButton, drawToggle,
+  drawSlider, drawScrim, drawScaleTicks, drawInkUnderline, drawProgressBar, drawCheckSeal, rrPath,
+} from '../core/Theme';
 import { DONATE_URL, VERSION } from '../core/version';
 import { clamp, damp, TAU } from '../core/math';
 
@@ -29,12 +33,12 @@ const TOGGLES: { key: 'music' | 'sound' | 'haptics'; label: string }[] = [
 
 const MODES: readonly ArcadeMode[] = ['air', 'hover', 'ink'];
 
-const INK_BG = '#10283A';
-const INK_DEEP = '#0B1D2B';
-const SEA_GLASS = '#A0F2DB';
-const PAPER_WHITE = '#EBF2EA';
-const APRICOT = '#FFAE73';
-const MUTED = '#8DB3C2';
+const INK_BG = PALETTE.ink;
+const INK_DEEP = PALETTE.inkDeep;
+const SEA_GLASS = PALETTE.seaGlass;
+const PAPER_WHITE = PALETTE.vellum;
+const APRICOT = PALETTE.copper;
+const MUTED = PALETTE.muted;
 
 /**
  * ГЛАВНЫЙ ЭКРАН.
@@ -397,7 +401,7 @@ export class Title implements Scene {
     const line2Y = line1Y + titleSize * 0.96;
 
     g.save();
-    g.font = `800 ${titleSize}px "Inter", "Segoe UI", system-ui, sans-serif`;
+    g.font = font(titleSize, 800);
     g.textAlign = 'left';
     g.textBaseline = 'middle';
     g.fillStyle = PAPER_WHITE;
@@ -409,11 +413,14 @@ export class Title implements Scene {
     g.fillStyle = SEA_GLASS;
     g.fillText('ARCADE', padX + (compact ? 12 : 18), line2Y);
     g.restore();
+    // Фирменный штрих пера и шкала прибора под заголовком
+    drawInkUnderline(r, padX + (compact ? 14 : 20), line2Y + titleSize * 0.58, Math.min(leftW * 0.68, 190), this.t, SEA_GLASS, 0.9);
+    drawScaleTicks(r, padX + (compact ? 14 : 20), line2Y + titleSize * 0.58 + 8, Math.min(leftW * 0.68, 190), 18, this.t, SEA_GLASS);
 
     // Кнопка «Играть»
     const playW = Math.min(leftW, compact ? 220 : 246);
     const playH = compact ? 44 : 50;
-    const playY = Math.min(line2Y + titleSize / 2 + (compact ? 15 : 20), h - playH - (compact ? 74 : 86));
+    const playY = Math.min(line2Y + titleSize / 2 + (compact ? 24 : 30), h - playH - (compact ? 74 : 86));
     this.drawPlayButton(ctx, g, padX, playY, playW, playH);
 
     // Ряд действий
@@ -438,7 +445,7 @@ export class Title implements Scene {
     const line2Y = line1Y + titleSize * 0.94;
 
     g.save();
-    g.font = `800 ${titleSize}px "Inter", "Segoe UI", system-ui, sans-serif`;
+    g.font = font(titleSize, 800);
     g.textAlign = 'left';
     g.textBaseline = 'middle';
     g.fillStyle = PAPER_WHITE;
@@ -446,8 +453,10 @@ export class Title implements Scene {
     g.fillStyle = SEA_GLASS;
     g.fillText('ARCADE', padX + 14, line2Y);
     g.restore();
+    drawInkUnderline(r, padX + 16, line2Y + titleSize * 0.58, Math.min(innerW * 0.56, 170), this.t, SEA_GLASS, 0.9);
+    drawScaleTicks(r, padX + 16, line2Y + titleSize * 0.58 + 8, Math.min(innerW * 0.56, 170), 18, this.t, SEA_GLASS);
 
-    const plateY = line2Y + titleSize * 0.68 + 12;
+    const plateY = line2Y + titleSize * 0.68 + 20;
     const bottomReserve = 228;
     const plateH = clamp(h - plateY - bottomReserve, 140, 270);
     this.drawPlateFrame(ctx.r, g, padX, plateY, innerW, plateH);
@@ -520,21 +529,27 @@ export class Title implements Scene {
     const g = r.ctx;
     const w = ctx.w, h = ctx.h;
     const k = this.panelK;
-    r.roundRect(0, 0, w, h, 0, `rgba(7, 17, 26, ${0.8 * k})`);
     const which = this.panel;
+    drawScrim(r, w, h, 0.84 * k);
     if (!which) return;
 
-    const pw = Math.min(w - 24, which === 'records' || which === 'achievements' || which === 'leaders' ? 560 : 480);
-    const ph = Math.min(h - 16, which === 'records' ? 390 : (which === 'achievements' || which === 'leaders') ? 620 : 330);
+    const wide = which === 'records' || which === 'achievements' || which === 'leaders';
+    const pw = Math.min(w - 24, wide ? 580 : 490);
+    const ph = Math.min(h - 16, which === 'records' ? 396 : (which === 'achievements' || which === 'leaders') ? 640 : 336);
     const px = (w - pw) / 2;
     const py = (h - ph) / 2 + (1 - k) * 24;
     this.panelBox = { x: px, y: py, w: pw, h: ph };
 
+    g.save();
     g.globalAlpha = k;
-    r.roundRect(px, py, pw, ph, 18, 'rgba(16, 40, 58, 0.97)');
-    g.strokeStyle = 'rgba(160, 242, 219, 0.42)';
-    g.lineWidth = 1.4;
-    g.stroke();
+    drawPlate(r, px, py, pw, ph, {
+      radius: 20,
+      fill: 'rgba(13, 33, 48, 0.97)',
+      accent: SEA_GLASS,
+      accentAlpha: 0.42,
+      glow: true,
+      glowY: 30,
+    });
 
     const title = which === 'settings' ? t('НАСТРОЙКИ')
       : which === 'records' ? t('РЕКОРДЫ · 11 ИГР')
@@ -542,85 +557,121 @@ export class Title implements Scene {
       : which === 'leaders' ? t('ЛИДЕРЫ')
       : which === 'donate' ? t('ПОДДЕРЖАТЬ АВТОРА')
       : t('ОБ ИГРЕ');
-    r.text(title, px + 22, py + 28, 16, PAPER_WHITE, 'left', 800);
+    r.text(title, px + 24, py + 29, TYPE.title.size, PAPER_WHITE, 'left', TYPE.title.weight);
+    drawInkUnderline(r, px + 24, py + 42, Math.min(140, pw * 0.34), this.t, SEA_GLASS, 0.9);
 
-    this.closeBox = { x: px + pw - 46, y: py + 10, w: 36, h: 36 };
-    r.circle(px + pw - 28, py + 28, 15, 'rgba(255, 255, 255, 0.08)');
-    g.strokeStyle = PAPER_WHITE; g.lineWidth = 2.1; g.lineCap = 'round';
-    g.beginPath();
-    g.moveTo(px + pw - 34, py + 22); g.lineTo(px + pw - 22, py + 34);
-    g.moveTo(px + pw - 22, py + 22); g.lineTo(px + pw - 34, py + 34);
-    g.stroke();
-    g.lineCap = 'butt';
+    this.closeBox = { x: px + pw - 48, y: py + 11, w: 38, h: 38 };
+    drawCloseButton(r, px + pw - 29, py + 30, 15);
 
-    const top = py + 52;
-    const bodyH = ph - 52 - 14;
+    const top = py + 58;
+    const bodyH = ph - 58 - 14;
 
     if (which === 'leaders') {
       const game = GAMES[clamp(this.leaderGame, 0, GAMES.length - 1)];
-      const arrowW = 34, arrowH = 34;
-      const cy = py + 82;
-      this.leaderPrevBox = { x: px + 12, y: cy - arrowH / 2, w: arrowW, h: arrowH };
-      this.leaderNextBox = { x: px + pw - 12 - arrowW, y: cy - arrowH / 2, w: arrowW, h: arrowH };
-      r.roundRect(this.leaderPrevBox.x, this.leaderPrevBox.y, arrowW, arrowH, 10, 'rgba(255,255,255,0.07)');
-      r.roundRect(this.leaderNextBox.x, this.leaderNextBox.y, arrowW, arrowH, 10, 'rgba(255,255,255,0.07)');
-      drawIcon(g, 'prev', this.leaderPrevBox.x + arrowW / 2, cy, 6, SEA_GLASS);
-      drawIcon(g, 'next', this.leaderNextBox.x + arrowW / 2, cy, 6, SEA_GLASS);
-      r.text(game.title, px + pw / 2, cy - 4, 14, PAPER_WHITE, 'center', 800);
-      r.text(t(MODE_LABEL[game.mode]), px + pw / 2, cy + 12, 10, MUTED, 'center', 600);
-      const listTop = py + 108;
+      const arrowW = 36, arrowH = 36;
+      const cy = py + 86;
+      this.leaderPrevBox = { x: px + 16, y: cy - arrowH / 2, w: arrowW, h: arrowH };
+      this.leaderNextBox = { x: px + pw - 16 - arrowW, y: cy - arrowH / 2, w: arrowW, h: arrowH };
+      drawButton(r, this.leaderPrevBox.x, this.leaderPrevBox.y, arrowW, arrowH, '', {
+        tone: 'ghost', radius: 12, fontSize: 0,
+        icon: (gg, x, y, col, size) => drawIcon(gg, 'prev', x, y, size * 0.42, col),
+      });
+      drawButton(r, this.leaderNextBox.x, this.leaderNextBox.y, arrowW, arrowH, '', {
+        tone: 'ghost', radius: 12, fontSize: 0,
+        icon: (gg, x, y, col, size) => drawIcon(gg, 'next', x, y, size * 0.42, col),
+      });
+      r.text(game.title, px + pw / 2, cy - 7, 15, PAPER_WHITE, 'center', 800);
+      const modeLabel = t(MODE_LABEL[game.mode]);
+      const chipW = r.textWidth(modeLabel, 9.5, 700) + 20;
+      drawChip(r, px + pw / 2 - chipW / 2, cy + 5, chipW, 18, modeLabel, {
+        color: game.color, fill: 'rgba(36, 85, 104, 0.55)', fontSize: 9.5,
+      });
+      drawInkUnderline(r, px + pw / 2 - 34, cy + 33, 68, this.t, game.color, 0.6);
+
+      const listTop = py + 124;
       const hasNative = hasLeaderboards();
-      const btnH = hasNative ? 36 : 0;
-      const listBottom = py + ph - (hasNative ? btnH + 14 : 10);
+      const btnH = hasNative ? 38 : 0;
+      const listBottom = py + ph - (hasNative ? btnH + 16 : 12);
+      const centerY = (listTop + listBottom) / 2;
+
       if (this.leaderLoading) {
-        r.text(t('Загрузка…'), px + pw / 2, (listTop + listBottom) / 2, 13, MUTED, 'center', 600);
+        const cx0 = px + pw / 2, cy0 = centerY - 8;
+        for (let i = 0; i < 3; i++) {
+          const ph2 = (this.t * 1.6 + i * 0.3) % 1;
+          const wave = Math.sin(ph2 * Math.PI);
+          r.circle(cx0 + (i - 1) * 16, cy0, 3 + wave * 2.6, `rgba(160, 242, 219, ${(0.3 + 0.55 * wave).toFixed(2)})`);
+        }
+        r.text(t('Загрузка…'), cx0, cy0 + 26, 12.5, MUTED, 'center', 600);
       } else if (!this.leaderData || !this.leaderData.ok) {
         const err = this.leaderData?.error;
         const msg = err === 'unavailable' ? t('Таблица лидеров недоступна') : t('Не удалось загрузить таблицу лидеров');
-        r.text(msg, px + pw / 2, (listTop + listBottom) / 2 - 8, 12.5, PAPER_WHITE, 'center', 600);
         const sub = err === 'unavailable' ? t('Впишите ID таблиц лидеров в Play Console') : t('Проверьте вход в Google Play Игры');
-        r.text(sub, px + pw / 2, (listTop + listBottom) / 2 + 12, 10.5, MUTED, 'center', 500);
+        r.circle(px + pw / 2, centerY - 36, 21, 'rgba(160, 242, 219, 0.08)');
+        r.ring(px + pw / 2, centerY - 36, 21, 'rgba(160, 242, 219, 0.3)', 1.2);
+        drawIcon(g, 'records', px + pw / 2, centerY - 36, 8, SEA_GLASS);
+        r.text(msg, px + pw / 2, centerY, 13, PAPER_WHITE, 'center', 700);
+        r.text(sub, px + pw / 2, centerY + 20, 10.5, MUTED, 'center', 500);
       } else {
         const rows = this.leaderData.rows;
         const own = this.leaderData.own;
-        const rowH = Math.min(36, Math.max(24, (listBottom - listTop - 66) / Math.max(1, Math.min(10, rows.length))));
-        const headerY = listTop;
-        r.text(t('Место'), px + 30, headerY, 9.5, MUTED, 'left', 700);
-        r.text(t('Игрок'), px + 72, headerY, 9.5, MUTED, 'left', 700);
-        r.text(t('Очки'), px + pw - 24, headerY, 9.5, MUTED, 'right', 700);
+        const ownH = 42;
+        const ownY = listBottom - ownH;
+        const listAreaBottom = ownY - 8;
+        const listAreaH = listAreaBottom - listTop;
+
+        const showPodium = rows.length >= 3 && listAreaH >= 240;
+        if (showPodium) this.drawPodium(r, px, pw, listTop, rows.slice(0, 3), own);
+
+        const restTop = showPodium ? listTop + 114 : listTop;
+        r.text(t('Место'), px + 30, restTop + 6, 9.5, MUTED, 'left', 700);
+        r.text(t('Игрок'), px + 78, restTop + 6, 9.5, MUTED, 'left', 700);
+        r.text(t('Очки'), px + pw - 26, restTop + 6, 9.5, MUTED, 'right', 700);
+
+        const rowsTop = restTop + 16;
+        const rest = rows.slice(showPodium ? 3 : 0, 10);
         if (rows.length === 0) {
-          r.text(t('Пока нет результатов'), px + pw / 2, headerY + 40, 12, MUTED, 'center', 600);
+          r.text(t('Пока нет результатов'), px + pw / 2, rowsTop + 34, 12.5, MUTED, 'center', 600);
         }
-        rows.slice(0, 10).forEach((row, i) => {
-          const y = headerY + 12 + i * rowH;
-          const cyRow = y + rowH / 2;
-          const highlight = own !== null && (row.rank === own.rank || (row.rank <= 0 && row.name === own.name));
-          r.roundRect(px + 12, y, pw - 24, rowH - 3, Math.min(10, rowH / 2.5), highlight ? 'rgba(160, 242, 219, 0.15)' : 'rgba(255,255,255,0.04)');
-          r.text(row.rank > 0 ? `${row.rank}` : '—', px + 30, cyRow, 11.5, highlight ? SEA_GLASS : PAPER_WHITE, 'left', 800);
-          let name = row.name;
-          const maxName = pw - 24 - 60 - 110;
-          while (name.length > 2 && r.textWidth(name, 11.5, 600) > maxName) name = name.slice(0, -1);
-          if (name !== row.name) name += '…';
-          r.text(name, px + 72, cyRow, 11.5, PAPER_WHITE, 'left', 600);
-          r.text(row.displayScore, px + pw - 24, cyRow, 12, APRICOT, 'right', 800);
-        });
-        const ownY = listBottom - 48;
-        r.roundRect(px + 12, ownY, pw - 24, 42, 12, 'rgba(160, 242, 219, 0.09)');
+        const avail = listAreaBottom - rowsTop;
+        if (rest.length > 0 && avail > 12) {
+          const rowH = Math.min(36, Math.max(18, avail / rest.length));
+          rest.forEach((row, i) => {
+            const y = rowsTop + i * rowH;
+            const rh = rowH - 3;
+            const cyRow = y + rh / 2;
+            const highlight = own !== null && (row.rank === own.rank || (row.rank <= 0 && row.name === own.name));
+            r.roundRect(px + 16, y, pw - 32, rh, Math.min(11, rh / 2.4), highlight ? 'rgba(160, 242, 219, 0.15)' : 'rgba(255,255,255,0.04)');
+            r.text(row.rank > 0 ? `${row.rank}` : '—', px + 30, cyRow, 11.5, highlight ? SEA_GLASS : PAPER_WHITE, 'left', 800);
+            const name = fitText(r, row.name, 11.5, 600, pw - 32 - 62 - 108);
+            r.text(name, px + 78, cyRow, 11.5, PAPER_WHITE, 'left', 600);
+            r.text(row.displayScore, px + pw - 26, cyRow, 12, APRICOT, 'right', 800);
+          });
+        }
+
+        // Строка «Вы»: своя позиция всегда на виду
+        r.roundRect(px + 16, ownY, pw - 32, ownH, 13, 'rgba(160, 242, 219, 0.10)');
+        g.strokeStyle = 'rgba(160, 242, 219, 0.38)';
+        g.lineWidth = 1.2;
+        g.stroke();
+        r.roundRect(px + 16, ownY + 8, 3, ownH - 16, 1.5, SEA_GLASS);
+        const ownCy = ownY + ownH / 2 + 0.5;
+        r.text(t('Вы'), px + 32, ownCy, 12, SEA_GLASS, 'left', 800);
         if (own) {
-          r.text(t('Вы'), px + 30, ownY + 21, 11.5, SEA_GLASS, 'left', 800);
-          r.text(own.rank > 0 ? `${own.rank}` : '—', px + 72, ownY + 21, 12, PAPER_WHITE, 'left', 800);
-          r.text(own.displayScore, px + pw - 24, ownY + 21, 12.5, APRICOT, 'right', 800);
+          r.text(own.rank > 0 ? `${own.rank}` : '—', px + 78, ownCy, 12.5, PAPER_WHITE, 'left', 800);
+          const nm = fitText(r, own.name, 12, 600, Math.max(40, pw - 246));
+          r.text(nm, px + 120, ownCy, 12, PAPER_WHITE, 'left', 600);
+          r.text(own.displayScore, px + pw - 26, ownCy, 13, APRICOT, 'right', 800);
         } else {
-          r.text(t('Вы'), px + 30, ownY + 21, 11.5, SEA_GLASS, 'left', 800);
-          r.text(t('Нет результата'), px + 72, ownY + 21, 11.5, MUTED, 'left', 600);
+          r.text(t('Нет результата'), px + 78, ownCy, 11.5, MUTED, 'left', 600);
         }
       }
       if (hasNative) {
-        const bw = Math.min(pw - 44, 290);
+        const bw = Math.min(pw - 48, 300);
         this.actionBox = { x: px + (pw - bw) / 2, y: py + ph - btnH - 12, w: bw, h: btnH };
-        r.roundRect(this.actionBox.x, this.actionBox.y, bw, btnH, btnH / 2, SEA_GLASS);
-        drawIcon(g, 'records', this.actionBox.x + 24, this.actionBox.y + btnH / 2, 8.5, INK_DEEP);
-        r.text(t('ОТКРЫТЬ В GOOGLE PLAY'), this.actionBox.x + bw / 2 + 10, this.actionBox.y + btnH / 2 + 1, 11, INK_DEEP, 'center', 800);
+        drawButton(r, this.actionBox.x, this.actionBox.y, bw, btnH, t('ОТКРЫТЬ В GOOGLE PLAY'), {
+          tone: 'primary', accent: SEA_GLASS, fontSize: 11,
+          icon: (gg, x, y, col, size) => drawIcon(gg, 'records', x, y, size * 0.5, col),
+        });
       } else {
         this.actionBox = { x: -1, y: -1, w: 0, h: 0 };
       }
@@ -629,91 +680,113 @@ export class Title implements Scene {
       const hasAchievements = ctx.input.hasAchievements;
       const list = achievementProgress(ctx.save);
       const done = list.filter((p) => p.unlocked).length;
-      r.text(t('Открыто {0} из {1}', { 0: done, 1: list.length }), px + 22, py + 48, 11, MUTED, 'left', 600);
+      const total = Math.max(1, list.length);
+
+      // Сводка: счётчик и шкала прогресса
+      const sumY = py + 56;
+      r.text(t('Открыто {0} из {1}', { 0: done, 1: total }), px + 24, sumY + 6, 11.5, MUTED, 'left', 600);
+      r.text(`${Math.round((done / total) * 100)}%`, px + pw - 24, sumY + 6, 11.5, SEA_GLASS, 'right', 800);
+      drawProgressBar(r, px + 24, sumY + 17, pw - 48, 5, done / total, SEA_GLASS);
+
+      const btnH = 36;
       if (hasAchievements) {
-        const bw = Math.min(pw - 44, 250), bh = 34;
-        this.actionBox = { x: px + (pw - bw) / 2, y: py + ph - bh - 10, w: bw, h: bh };
-        r.roundRect(this.actionBox.x, this.actionBox.y, bw, bh, bh / 2, SEA_GLASS);
-        drawIcon(g, 'records', this.actionBox.x + 22, this.actionBox.y + bh / 2, 7.5, INK_DEEP);
-        r.text(t('GOOGLE PLAY'), this.actionBox.x + bw / 2 + 9, this.actionBox.y + bh / 2 + 1, 11, INK_DEEP, 'center', 800);
+        const bw = Math.min(pw - 48, 260);
+        this.actionBox = { x: px + (pw - bw) / 2, y: py + ph - btnH - 12, w: bw, h: btnH };
+        drawButton(r, this.actionBox.x, this.actionBox.y, bw, btnH, t('GOOGLE PLAY'), {
+          tone: 'secondary', accent: SEA_GLASS, fontSize: 11,
+          icon: (gg, x, y, col, size) => drawIcon(gg, 'records', x, y, size * 0.5, col),
+        });
       } else {
         this.actionBox = { x: -1, y: -1, w: 0, h: 0 };
       }
       this.reviewBox = { x: -1, y: -1, w: 0, h: 0 };
-      const top = py + 58;
-      const bottom = py + ph - (hasAchievements ? 52 : 8);
-      const rowH = Math.max(26, (bottom - top) / list.length);
-      const descSize = rowH >= 34 ? 9.5 : 8;
-      const titleSize = rowH >= 34 ? 11.5 : 10;
+
+      const listTop = sumY + 32;
+      const listBottom = py + ph - (hasAchievements ? btnH + 20 : 10);
+      const rowH = Math.max(22, (listBottom - listTop) / list.length);
+
       list.forEach((p, i) => {
-        const y = top + i * rowH + 1;
+        const y = listTop + i * rowH + 1.5;
         const rh = rowH - 3;
         const cy = y + rh / 2;
-        const col = p.unlocked ? SEA_GLASS : '#5e7e8c';
-        r.roundRect(px + 12, y, pw - 24, rh, Math.min(11, rh / 2.5), p.unlocked ? 'rgba(160, 242, 219, 0.12)' : 'rgba(255, 255, 255, 0.04)');
-        r.circle(px + 32, cy, Math.min(13, rh * 0.34), p.unlocked ? 'rgba(160, 242, 219, 0.2)' : 'rgba(255, 255, 255, 0.06)');
-        drawItemIcon(r, p.def.icon, px + 32, cy, Math.min(9, rh * 0.25), col);
-        r.text(p.def.title, px + 52, cy - (rowH >= 34 ? 5 : 0) + 0.5, titleSize, p.unlocked ? PAPER_WHITE : '#a9c1cc', 'left', 700);
-        if (rowH >= 34) {
-          const maxW = pw - 24 - 60 - 74;
-          let desc = p.def.desc;
-          if (r.textWidth(desc, descSize, 500) > maxW) {
-            while (desc.length > 4 && r.textWidth(desc + '…', descSize, 500) > maxW) desc = desc.slice(0, -1);
-            desc += '…';
-          }
-          r.text(desc, px + 52, cy + 8, descSize, MUTED, 'left', 500);
+        const detailed = rowH >= 42;
+        const medR = Math.max(8, Math.min(18, rh * 0.34));
+        const mx = px + 24 + medR;
+
+        rrPath(g, px + 14, y, pw - 28, rh, Math.min(14, rh / 2.4));
+        g.fillStyle = p.unlocked ? 'rgba(160, 242, 219, 0.10)' : 'rgba(255, 255, 255, 0.035)';
+        g.fill();
+        g.strokeStyle = p.unlocked ? 'rgba(160, 242, 219, 0.30)' : 'rgba(235, 242, 234, 0.09)';
+        g.lineWidth = 1;
+        g.stroke();
+
+        drawAchievementMedal(r, p.def.key, mx, cy, medR, p.unlocked, this.t + i * 0.6);
+
+        const textX = mx + medR + 12;
+        const rightBlock = detailed ? 74 : 46;
+        const maxW = Math.max(40, px + pw - 24 - rightBlock - textX);
+        const title = fitText(r, p.def.title, detailed ? 12.5 : 10.5, 700, maxW);
+        r.text(title, textX, detailed ? cy - 8.5 : cy + 0.5, detailed ? 12.5 : 10.5, p.unlocked ? PAPER_WHITE : '#a9c1cc', 'left', 700);
+        if (detailed) {
+          const desc = fitText(r, p.def.desc, 9.5, 500, maxW);
+          r.text(desc, textX, cy + 8.5, 9.5, MUTED, 'left', 500);
         }
-        const barW = Math.min(52, pw * 0.14), barX = px + pw - 20 - barW, barY = cy - 2;
+
         if (p.unlocked) {
-          g.strokeStyle = SEA_GLASS; g.lineWidth = 2.2; g.lineCap = 'round'; g.lineJoin = 'round';
-          g.beginPath(); g.moveTo(barX + barW * 0.2, cy); g.lineTo(barX + barW * 0.45, cy + barW * 0.2); g.lineTo(barX + barW * 0.82, cy - barW * 0.22); g.stroke();
-          g.lineCap = 'butt';
+          drawCheckSeal(r, px + pw - 24 - 9, cy, detailed ? 9 : 7, SEA_GLASS);
         } else {
-          r.roundRect(barX, barY, barW, 4, 2, 'rgba(255, 255, 255, 0.12)');
-          const f = clamp(p.value / p.target, 0, 1);
-          if (f > 0.01) r.roundRect(barX, barY, Math.max(4, barW * f), 4, 2, APRICOT);
-          r.text(`${p.value}/${p.target}`, barX + barW / 2, cy + 9, 8.5, MUTED, 'center', 600);
+          const f = clamp(p.value / Math.max(1, p.target), 0, 1);
+          const barW = detailed ? 64 : 42;
+          const barX = px + pw - 24 - barW;
+          r.text(`${p.value}/${p.target}`, px + pw - 24, cy - (detailed ? 9 : 0.5), 9.5, APRICOT, 'right', 700);
+          if (detailed) drawProgressBar(r, barX, cy + 4, barW, 4.5, f, APRICOT);
         }
       });
     } else if (which === 'settings') {
       const rowCount = SLIDERS.length + TOGGLES.length + 1;
-      const rh = Math.min(58, bodyH / rowCount);
+      const rh = Math.min(60, bodyH / rowCount);
       this.rowBoxes = [];
+      const rowBg = (b: Box) => {
+        r.roundRect(b.x, b.y + 2, b.w, b.h - 4, 12, 'rgba(235, 242, 234, 0.035)');
+      };
       SLIDERS.forEach((sl, i) => {
         const b = { x: px + 14, y: top + i * rh, w: pw - 28, h: rh };
         this.rowBoxes.push(b);
+        rowBg(b);
         const v = ctx.save[sl.key];
         const f = clamp((v - sl.min) / (sl.max - sl.min), 0, 1);
         const cy = b.y + rh / 2;
-        r.text(sl.label, b.x + 16, cy - 11, 13.5, PAPER_WHITE, 'left', 600);
-        r.text(`${Math.round(v * 100)}%`, b.x + b.w - 16, cy - 11, 13, SEA_GLASS, 'right', 700);
-        const tx = b.x + 16, tw = b.w - 32, ty = cy + 11;
-        r.roundRect(tx, ty - 3.5, tw, 7, 3.5, 'rgba(255,255,255,0.14)');
-        r.roundRect(tx, ty - 3.5, Math.max(7, tw * f), 7, 3.5, SEA_GLASS);
-        if (this.dragSlider === i) r.glow(tx + tw * f, ty, 22, SEA_GLASS, 0.7);
-        r.circle(tx + tw * f, ty, this.dragSlider === i ? 11 : 9, PAPER_WHITE);
+        r.text(sl.label, b.x + 16, cy - 12, 13, PAPER_WHITE, 'left', 600);
+        drawChip(r, b.x + b.w - 16 - 52, cy - 24, 52, 20, `${Math.round(v * 100)}%`, {
+          color: SEA_GLASS, fill: 'rgba(160, 242, 219, 0.12)', fontSize: 10.5,
+        });
+        drawSlider(r, b.x + 16, cy + 12, b.w - 32, f, SEA_GLASS, this.dragSlider === i);
       });
       TOGGLES.forEach(({ key, label }, j) => {
         const i = SLIDERS.length + j;
         const b = { x: px + 14, y: top + i * rh, w: pw - 28, h: rh };
         this.rowBoxes.push(b);
+        rowBg(b);
         const cy = b.y + rh / 2;
-        r.text(label, b.x + 16, cy, 14.5, PAPER_WHITE, 'left', 600);
-        drawSwitch(r, b.x + b.w - 16 - 52, cy, ctx.save[key]);
+        r.text(label, b.x + 16, cy, 14, PAPER_WHITE, 'left', 600);
+        drawToggle(r, b.x + b.w - 16 - 50, cy, ctx.save[key], SEA_GLASS);
       });
       {
         const i = SLIDERS.length + TOGGLES.length;
         const b = { x: px + 14, y: top + i * rh, w: pw - 28, h: rh };
         this.rowBoxes.push(b);
+        rowBg(b);
         const cy = b.y + rh / 2;
         const ru = getLang() === 'ru';
-        r.text(t('Язык'), b.x + 16, cy, 14.5, PAPER_WHITE, 'left', 600);
-        const pillW = 46, pillH = 24;
-        const x0 = b.x + b.w - 16 - pillW * 2 - 4;
-        r.roundRect(x0, cy - pillH / 2, pillW, pillH, pillH / 2, ru ? SEA_GLASS : 'rgba(255,255,255,0.10)');
-        r.roundRect(x0 + pillW + 4, cy - pillH / 2, pillW, pillH, pillH / 2, ru ? 'rgba(255,255,255,0.10)' : SEA_GLASS);
-        r.text('РУС', x0 + pillW / 2, cy, 11.5, ru ? INK_DEEP : MUTED, 'center', 800);
-        r.text('ENG', x0 + pillW + 4 + pillW / 2, cy, 11.5, ru ? MUTED : INK_DEEP, 'center', 800);
+        r.text(t('Язык'), b.x + 16, cy, 14, PAPER_WHITE, 'left', 600);
+        const pillW = 48, pillH = 26;
+        const x0 = b.x + b.w - 16 - pillW * 2 - 6;
+        drawButton(r, x0, cy - pillH / 2, pillW, pillH, 'РУС', {
+          tone: ru ? 'primary' : 'ghost', accent: SEA_GLASS, fontSize: 10.5, radius: pillH / 2, glow: false,
+        });
+        drawButton(r, x0 + pillW + 6, cy - pillH / 2, pillW, pillH, 'ENG', {
+          tone: ru ? 'ghost' : 'primary', accent: SEA_GLASS, fontSize: 10.5, radius: pillH / 2, glow: false,
+        });
       }
     } else if (which === 'records') {
       const hasAchievements = ctx.input.hasAchievements;
@@ -721,19 +794,24 @@ export class Title implements Scene {
       const listH = bodyH - (hasAchievements ? btnH + 14 : 0);
       const twoCols = pw >= 440;
 
+      const modeHeader = (label: string, x: number, y: number) => {
+        r.roundRect(x, y - 5, 3, 10, 1.5, SEA_GLASS);
+        r.text(label, x + 9, y, 10, SEA_GLASS, 'left', 800);
+      };
+
       if (twoCols) {
         const cw = (pw - 44) / 2;
         // Левая колонка: «В воздухе» (7 игр)
         const airGames = GAMES.filter(gm => gm.mode === 'air');
         const airX = px + 18;
-        r.text(MODE_LABEL.air.toUpperCase(), airX + 4, top + 8, 10, SEA_GLASS, 'left', 800);
-        const airRowH = Math.min(28, (listH - 20) / Math.max(1, airGames.length));
+        modeHeader(MODE_LABEL.air.toUpperCase(), airX + 4, top + 8);
+        const airRowH = Math.min(28, (listH - 22) / Math.max(1, airGames.length));
         airGames.forEach((gm, idx) => {
-          const y = top + 20 + idx * airRowH + airRowH / 2;
+          const y = top + 22 + idx * airRowH + airRowH / 2;
           const best = ctx.save.best[gm.id] ?? 0;
           r.circle(airX + 6, y, 4, gm.color);
           r.text(gm.title, airX + 16, y, 11.5, PAPER_WHITE, 'left', 600);
-          r.text(best > 0 ? `${best}` : '—', airX + cw - 6, y, 12.5, best > 0 ? APRICOT : '#5e7e8c', 'right', 800);
+          r.text(best > 0 ? `${best}` : '—', airX + cw - 6, y, 12.5, best > 0 ? APRICOT : PALETTE.mutedDim, 'right', 800);
         });
 
         // Правая колонка: «Над экраном» и «На стекле»
@@ -742,15 +820,15 @@ export class Title implements Scene {
         const rightModes: ArcadeMode[] = ['hover', 'ink'];
         rightModes.forEach((m) => {
           const list = GAMES.filter(gm => gm.mode === m);
-          r.text(MODE_LABEL[m].toUpperCase(), rightX + 4, ry + 8, 10, SEA_GLASS, 'left', 800);
-          ry += 20;
-          const rowH = Math.min(28, (listH - 54) / 4);
+          modeHeader(MODE_LABEL[m].toUpperCase(), rightX + 4, ry + 8);
+          ry += 22;
+          const rowH = Math.min(28, (listH - 58) / 4);
           list.forEach((gm) => {
             const y = ry + rowH / 2;
             const best = ctx.save.best[gm.id] ?? 0;
             r.circle(rightX + 6, y, 4, gm.color);
             r.text(gm.title, rightX + 16, y, 11.5, PAPER_WHITE, 'left', 600);
-            r.text(best > 0 ? `${best}` : '—', rightX + cw - 6, y, 12.5, best > 0 ? APRICOT : '#5e7e8c', 'right', 800);
+            r.text(best > 0 ? `${best}` : '—', rightX + cw - 6, y, 12.5, best > 0 ? APRICOT : PALETTE.mutedDim, 'right', 800);
             ry += rowH;
           });
           ry += 12;
@@ -763,14 +841,14 @@ export class Title implements Scene {
         const rowH = Math.min(28, (listH - headerSpan) / Math.max(1, totalRows));
         MODES.forEach((m) => {
           const list = GAMES.filter(gm => gm.mode === m);
-          r.text(MODE_LABEL[m].toUpperCase(), px + 20, ry + 9, 10, SEA_GLASS, 'left', 800);
-          ry += 20;
+          modeHeader(MODE_LABEL[m].toUpperCase(), px + 20, ry + 9);
+          ry += 22;
           list.forEach((gm) => {
             const y = ry + rowH / 2;
             const best = ctx.save.best[gm.id] ?? 0;
             r.circle(px + 24, y, 4, gm.color);
             r.text(gm.title, px + 36, y, 12, PAPER_WHITE, 'left', 600);
-            r.text(best > 0 ? `${best}` : '—', px + pw - 22, y, 12.5, best > 0 ? APRICOT : '#5e7e8c', 'right', 800);
+            r.text(best > 0 ? `${best}` : '—', px + pw - 22, y, 12.5, best > 0 ? APRICOT : PALETTE.mutedDim, 'right', 800);
             ry += rowH;
           });
           ry += 4;
@@ -782,12 +860,13 @@ export class Title implements Scene {
         const bw = (pw - 36 - gap) / 2;
         const by = py + ph - btnH - 12;
         this.actionBox = { x: px + 18, y: by, w: bw, h: btnH };
-        r.roundRect(this.actionBox.x, this.actionBox.y, bw, btnH, btnH / 2, 'rgba(160, 242, 219, 0.16)');
-        g.strokeStyle = SEA_GLASS; g.lineWidth = 1; g.stroke();
-        r.text(t('ДОСТИЖЕНИЯ'), this.actionBox.x + bw / 2, by + btnH / 2 + 1, 11.5, SEA_GLASS, 'center', 800);
+        drawButton(r, this.actionBox.x, this.actionBox.y, bw, btnH, t('ДОСТИЖЕНИЯ'), {
+          tone: 'secondary', accent: SEA_GLASS, fontSize: 11.5,
+        });
         this.leaderBox = { x: px + 18 + bw + gap, y: by, w: bw, h: btnH };
-        r.roundRect(this.leaderBox.x, this.leaderBox.y, bw, btnH, btnH / 2, SEA_GLASS);
-        r.text(t('ЛИДЕРЫ'), this.leaderBox.x + bw / 2, by + btnH / 2 + 1, 11.5, INK_DEEP, 'center', 800);
+        drawButton(r, this.leaderBox.x, this.leaderBox.y, bw, btnH, t('ЛИДЕРЫ'), {
+          tone: 'primary', accent: SEA_GLASS, fontSize: 11.5,
+        });
       }
       this.reviewBox = { x: -1, y: -1, w: 0, h: 0 };
     } else if (which === 'donate') {
@@ -803,49 +882,109 @@ export class Title implements Scene {
         t('и добавлять новые мини-игры. Спасибо!'),
       ];
       lines.forEach((line, i) => {
-        r.text(line, px + 22, top + 6 + i * 20, i === 0 ? 13.5 : 12, i === 0 ? APRICOT : PAPER_WHITE, 'left', i === 0 ? 700 : 500);
+        r.text(line, px + 24, top + 8 + i * 20, i === 0 ? 13.5 : 12, i === 0 ? APRICOT : PAPER_WHITE, 'left', i === 0 ? 700 : 500);
       });
-      const bw = Math.min(pw - 44, 270), bh = 40;
+      if (lines[0]) drawInkUnderline(r, px + 24, top + 22, 112, this.t, APRICOT, 0.85);
+      const bw = Math.min(pw - 48, 280), bh = 42;
       this.actionBox = { x: px + (pw - bw) / 2, y: py + ph - bh - 14, w: bw, h: bh };
-      r.roundRect(this.actionBox.x, this.actionBox.y, bw, bh, bh / 2, APRICOT);
-      drawIcon(g, 'donate', this.actionBox.x + 26, this.actionBox.y + bh / 2, 8.5, INK_DEEP);
-      r.text(t('ПОДДЕРЖАТЬ'), this.actionBox.x + bw / 2 + 10, this.actionBox.y + bh / 2 + 1, 13.5, INK_DEEP, 'center', 800);
+      drawButton(r, this.actionBox.x, this.actionBox.y, bw, bh, t('ПОДДЕРЖАТЬ'), {
+        tone: 'primary', accent: APRICOT, fontSize: 13.5,
+        icon: (gg, x, y, col, size) => drawIcon(gg, 'donate', x, y, size * 0.5, col),
+      });
     } else {
-      const x = px + 22;
+      const x = px + 24;
       const line = clamp((ph - 120) / 9, 16, 21);
-      r.text(t("Версия {0}", { 0: (VERSION) }), px + pw - 58, py + 28, 12, MUTED, 'right', 500);
-      r.text(t('11 мини-игр для S Pen'), x, top + 5, 21, SEA_GLASS, 'left', 750);
+      r.text(t('Версия {0}', { 0: (VERSION) }), px + pw - 58, py + 29, 12, MUTED, 'right', 500);
+      r.text(t('11 мини-игр для S Pen'), x, top + 6, 20, SEA_GLASS, 'left', 800);
+      drawInkUnderline(r, x, top + 22, Math.min(150, pw * 0.4), this.t, SEA_GLASS, 0.85);
 
-      const bodyY = top + 5 + line * 1.5;
-      r.text(t('Рисуй руны прямо в воздухе.'), x, bodyY, 15, PAPER_WHITE, 'left', 500);
-      r.text(t('Веди стаю рыб, не касаясь экрана.'), x, bodyY + line, 15, PAPER_WHITE, 'left', 500);
-      r.text(t('Чини фарфор штрихами по стеклу.'), x, bodyY + line * 2, 15, PAPER_WHITE, 'left', 500);
+      const bodyY = top + 6 + line * 1.7;
+      r.text(t('Рисуй руны прямо в воздухе.'), x, bodyY, 14.5, PAPER_WHITE, 'left', 500);
+      r.text(t('Веди стаю рыб, не касаясь экрана.'), x, bodyY + line, 14.5, PAPER_WHITE, 'left', 500);
+      r.text(t('Чини фарфор штрихами по стеклу.'), x, bodyY + line * 2, 14.5, PAPER_WHITE, 'left', 500);
 
-      r.text(t('Играй один или позови друга на гонку.'), x, bodyY + line * 3.5, 14, PAPER_WHITE, 'left', 500);
-      r.text(t('Для двоих — два телефона рядом.'), x, bodyY + line * 4.5, 14, PAPER_WHITE, 'left', 500);
+      r.text(t('Играй один или позови друга на гонку.'), x, bodyY + line * 3.5, 13.5, PAPER_WHITE, 'left', 500);
+      r.text(t('Для двоих — два телефона рядом.'), x, bodyY + line * 4.5, 13.5, PAPER_WHITE, 'left', 500);
 
-      r.text(t('Музыка семи игр и меню: Kevin MacLeod'), x, py + ph - 84, 11.5, MUTED, 'left', 500);
-      r.text(t('incompetech.com · CC BY 4.0 · Записи сокращены.'), x, py + ph - 68, 11.5, MUTED, 'left', 500);
+      r.text(t('Музыка семи игр и меню: Kevin MacLeod'), x, py + ph - 86, 11, MUTED, 'left', 500);
+      r.text(t('incompetech.com · CC BY 4.0 · Записи сокращены.'), x, py + ph - 70, 11, MUTED, 'left', 500);
 
       const btnW = Math.min(180, (pw - 52) / 2), btnH = 38;
       this.reviewBox = { x: px + 20, y: py + ph - btnH - 14, w: btnW, h: btnH };
-      r.roundRect(this.reviewBox.x, this.reviewBox.y, btnW, btnH, 12, 'rgba(160, 242, 219, 0.14)');
-      g.strokeStyle = SEA_GLASS; g.lineWidth = 1; g.stroke();
-      r.text(t('ОЦЕНИТЬ В RUSTORE'), this.reviewBox.x + btnW / 2, this.reviewBox.y + btnH / 2 + 1, 11, SEA_GLASS, 'center', 700);
+      drawButton(r, this.reviewBox.x, this.reviewBox.y, btnW, btnH, t('ОЦЕНИТЬ В RUSTORE'), {
+        tone: 'secondary', accent: SEA_GLASS, fontSize: 10.5, radius: 12,
+      });
 
       this.actionBox = { x: px + pw - 20 - btnW, y: py + ph - btnH - 14, w: btnW, h: btnH };
-      r.roundRect(this.actionBox.x, this.actionBox.y, btnW, btnH, 12, 'rgba(255, 255, 255, 0.06)');
+      drawButton(r, this.actionBox.x, this.actionBox.y, btnW, btnH, '', {
+        tone: 'ghost', radius: 12, fontSize: 0,
+      });
       r.text('FPS', this.actionBox.x + 16, this.actionBox.y + btnH / 2 + 1, 12, PAPER_WHITE, 'left', 600);
-      drawSwitch(r, this.actionBox.x + btnW - 56, this.actionBox.y + btnH / 2, ctx.save.showFps);
+      drawToggle(r, this.actionBox.x + btnW - 16 - 50, this.actionBox.y + btnH / 2, ctx.save.showFps, SEA_GLASS);
     }
-    g.globalAlpha = 1;
+    g.restore();
+  }
+
+  /** Пьедестал топ-3: 2-е место слева, 1-е в центре, 3-е справа. */
+  private drawPodium(
+    r: SceneContext['r'],
+    px: number, pw: number, top: number,
+    rows: LeaderboardData['rows'],
+    own: LeaderboardData['own'],
+  ) {
+    const g = r.ctx;
+    const gap = 10;
+    const colW = (pw - 36 - gap * 2) / 3;
+    const baseY = top + 106;
+    const cols = [
+      { x: px + 18, row: rows[1], bh: 44, color: SEA_GLASS, fill: 'rgba(160, 242, 219, 0.12)', rank: 2 },
+      { x: px + 18 + colW + gap, row: rows[0], bh: 60, color: PALETTE.gold, fill: 'rgba(255, 209, 102, 0.14)', rank: 1 },
+      { x: px + 18 + (colW + gap) * 2, row: rows[2], bh: 32, color: APRICOT, fill: 'rgba(255, 174, 115, 0.12)', rank: 3 },
+    ];
+    for (const c of cols) {
+      const row = c.row;
+      if (!row) continue;
+      const cx = c.x + colW / 2;
+      const mine = own !== null && (row.rank === own.rank || (row.rank <= 0 && row.name === own.name));
+
+      // Аватар-буква
+      if (c.rank === 1) r.glow(cx, top + 16, 26, PALETTE.gold, 0.32);
+      r.circle(cx, top + 16, 14, c.fill);
+      r.ring(cx, top + 16, 14, c.color, 1.6);
+      const initial = (row.name.trim()[0] ?? '?').toUpperCase();
+      r.text(initial, cx, top + 16.5, 12.5, c.color, 'center', 800);
+      if (c.rank === 1) {
+        r.circle(cx + 11, top + 4, 2.2, PALETTE.gold);
+      }
+      if (mine) r.ring(cx, top + 16, 17.5, PALETTE.seaGlass, 1);
+
+      r.text(fitText(r, row.name, 10.5, 600, colW - 6), cx, top + 39, 10.5, PAPER_WHITE, 'center', 600);
+
+      const py0 = baseY - c.bh;
+      rrPath(g, c.x, py0, colW, c.bh, 10);
+      g.fillStyle = c.fill;
+      g.fill();
+      g.save();
+      g.strokeStyle = c.color;
+      g.globalAlpha *= 0.55;
+      g.lineWidth = 1.2;
+      g.stroke();
+      g.restore();
+      r.roundRect(c.x + 8, py0 + 1.5, colW - 16, 2, 1, c.color);
+      const numSize = c.rank === 1 ? 21 : 15;
+      r.text(`${c.rank}`, cx, py0 + (c.rank === 1 ? 21 : 15), numSize, c.color, 'center', 800);
+      r.text(row.displayScore, cx, py0 + (c.rank === 1 ? 43 : 29), c.rank === 1 ? 12 : 10.5, PAPER_WHITE, 'center', 800);
+    }
   }
 }
 
-function drawSwitch(r: SceneContext['r'], x: number, cy: number, on: boolean) {
-  const sw = 50, sh = 26;
-  r.roundRect(x, cy - sh / 2, sw, sh, sh / 2, on ? SEA_GLASS : 'rgba(255, 255, 255, 0.16)');
-  r.circle(on ? x + sw - sh / 2 : x + sh / 2, cy, sh / 2 - 3, on ? INK_DEEP : PAPER_WHITE);
+/** Обрезает строку многоточием по ширине в пикселях. */
+function fitText(r: SceneContext['r'], s: string, size: number, weight: number, maxW: number): string {
+  if (maxW <= 0) return '';
+  if (r.textWidth(s, size, weight) <= maxW) return s;
+  let out = s;
+  while (out.length > 1 && r.textWidth(out + '…', size, weight) > maxW) out = out.slice(0, -1);
+  return out + '…';
 }
 
 /** Значки круглых кнопок. s — «радиус» значка. */

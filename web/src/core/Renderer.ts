@@ -1,5 +1,7 @@
 import { clamp, damp, TAU } from './math';
 import { drawIcon, type IconId } from './Icons';
+import { PALETTE, FONT_STACK } from './Theme';
+import { drawAchievementMedal } from '../art/AchievementMedals';
 
 interface Popup {
   x: number; y: number; vy: number;
@@ -8,7 +10,7 @@ interface Popup {
 }
 
 interface Toast {
-  title: string; desc: string; icon: IconId;
+  title: string; desc: string; icon: IconId; key?: string;
   life: number; maxLife: number;
 }
 
@@ -18,7 +20,7 @@ interface Particle {
   color: string; drag: number; gravity: number; additive: boolean;
 }
 
-const FONT = '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif';
+const FONT = FONT_STACK;
 
 /**
  * Canvas2D-рендерер с камерой, тряской, пулом частиц и аддитивным слоем.
@@ -246,9 +248,12 @@ export class Renderer {
   }
 
   /** Тост о новом достижении. */
-  achievementToast(def: { title: string; desc: string; icon: IconId }) {
+  achievementToast(def: { title: string; desc: string; icon: IconId; key?: string }) {
     if (this.toasts.length >= Renderer.MAX_TOASTS) this.toasts.shift();
-    this.toasts.push({ title: def.title, desc: def.desc, icon: def.icon, life: 3.4, maxLife: 3.4 });
+    this.toasts.push({
+      title: def.title, desc: def.desc, icon: def.icon, key: def.key,
+      life: 3.4, maxLife: 3.4,
+    });
   }
 
   /** Отрисовка тостов в экранном слое. Вызывается после сцены. */
@@ -257,9 +262,9 @@ export class Renderer {
     const g = this.ctx;
     g.save();
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    const w = Math.min(this.width - 24, 380);
+    const w = Math.min(this.width - 24, 400);
     const x = (this.width - w) / 2;
-    const h = 58;
+    const h = 62;
     for (let i = 0; i < this.toasts.length; i++) {
       const tt = this.toasts[i];
       const age = tt.maxLife - tt.life;
@@ -269,15 +274,21 @@ export class Renderer {
       const ease = 1 - (1 - appear) * (1 - appear);
       const y = 12 + i * (h + 8) - (1 - ease) * (h + 16);
       g.globalAlpha = k;
-      this.roundRect(x, y, w, h, 15, 'rgba(16,40,58,0.96)');
+      this.glow(x + 33, y + h / 2, 44, PALETTE.seaGlass, 0.16);
+      this.roundRect(x, y, w, h, 16, PALETTE.plate);
       g.strokeStyle = 'rgba(160,242,219,0.55)';
       g.lineWidth = 1.4;
       g.stroke();
-      // слева — плашка со значком
-      this.roundRect(x + 9, y + 9, 40, 40, 12, 'rgba(160,242,219,0.16)');
-      drawIcon(this, tt.icon, x + 29, y + 29, 11, '#a0f2db');
-      this.text(tt.title, x + 60, y + 21, 13.5, '#f4f8ff', 'left', 800);
-      this.text(tt.desc, x + 60, y + 39, 10.5, '#9fc3d3', 'left', 500);
+      this.roundRect(x + 5, y + 5, w - 10, h - 10, 12, 'rgba(235,242,234,0.10)', true);
+      // слева — медаль достижения
+      if (tt.key) {
+        drawAchievementMedal(this, tt.key, x + 33, y + h / 2, 19, true, this.time);
+      } else {
+        this.roundRect(x + 11, y + 11, 42, 42, 12, 'rgba(160,242,219,0.16)');
+        drawIcon(this, tt.icon, x + 32, y + 32, 11, PALETTE.seaGlass);
+      }
+      this.text(tt.title, x + 64, y + 22, 13.5, PALETTE.vellum, 'left', 800);
+      this.text(tt.desc, x + 64, y + 41, 10.5, PALETTE.muted, 'left', 500);
     }
     g.restore();
   }

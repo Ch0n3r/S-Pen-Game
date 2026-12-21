@@ -9,6 +9,7 @@ import { drawIcon, IconId } from '../core/Icons';
 import { drawGesture, drawHelpRow, helpFor } from '../core/Gestures';
 import { buyOrEquip, Item, itemsOf } from '../core/Shop';
 import { clamp, damp, lerp, makeRng, TAU } from '../core/math';
+import { PALETTE, drawButton, drawChip, drawInkUnderline, drawPlate, drawScrim } from '../core/Theme';
 
 type G = CanvasRenderingContext2D;
 
@@ -37,11 +38,11 @@ interface ModeTab extends Box {
 
 const MODES: readonly ArcadeMode[] = ['air', 'hover', 'ink'];
 
-const INK_BG = '#10283A';
-const PETROL = '#245568';
-const SEA_GLASS = '#A0F2DB';
-const PAPER_WHITE = '#EBF2EA';
-const APRICOT = '#FFAE73';
+const INK_BG = PALETTE.ink;
+const PETROL = PALETTE.petrol;
+const SEA_GLASS = PALETTE.seaGlass;
+const PAPER_WHITE = PALETTE.vellum;
+const APRICOT = PALETTE.copper;
 
 const ART: Record<string, (g: G, w: number, h: number, t: number, color: string) => void> = {
   sky: artSky,
@@ -487,10 +488,10 @@ export class Hub implements Scene {
     const { r } = ctx;
     const w = ctx.w, h = ctx.h;
     const g = this.duelGeo(ctx);
-    r.roundRect(0, 0, w, h, 0, 'rgba(6,16,24,0.84)');
-    r.roundRect(g.px, g.py, g.pw, g.ph, 20, INK_BG);
-    r.roundRect(g.px, g.py, g.pw, g.ph, 20, SEA_GLASS, true);
+    drawScrim(r, w, h, 1);
+    drawPlate(r, g.px, g.py, g.pw, g.ph, { radius: 20, accent: PALETTE.seaGlass });
     r.text(t('ИГРА ВДВОЁМ'), w / 2, g.py + 28, 16, SEA_GLASS, 'center', 800);
+    drawInkUnderline(r, w / 2 - 40, g.py + 38, 80, this.t, SEA_GLASS, 0.7);
     r.text(t("ты — {0} · живая игра вдвоём на одном поле в любой мини-игре", { 0: (duel.myName) }), w / 2, g.py + 50, 10.5, '#9ec3d4', 'center', 500);
     const btnY = g.py + g.ph - 54;
     const button = (x: number, bw: number, label: string, color: string, primary: boolean) => {
@@ -779,6 +780,10 @@ export class Hub implements Scene {
       const tw = r.textWidth(c.title, titleFs, 800);
       if (tw > maxTitleW && tw > 0) titleFs = Math.max(10.5, titleFs * (maxTitleW / tw));
       r.text(c.title, 8, fy + footerH / 2, titleFs, PAPER_WHITE, 'center', 800);
+      if (focus > 0.5) {
+        const half = Math.min(cw * 0.22, 48);
+        drawInkUnderline(r, -half, fy + footerH / 2 + titleFs * 0.62, half * 2, this.t, c.color, 0.55);
+      }
       // Внешняя рамка картриджа
       g.globalAlpha = alpha * (0.35 + 0.65 * focus);
       g.lineWidth = focus > 0.6 ? 2 : 1.5;
@@ -861,13 +866,10 @@ export class Hub implements Scene {
       if (modeW + 8 + promptW <= maxPromptW) {
         const totalW = modeW + 8 + promptW;
         const sx0 = w / 2 - totalW / 2;
-        r.roundRect(sx0, infoY - 9, modeW, 18, 9, 'rgba(36, 85, 104, 0.55)');
-        r.roundRect(sx0, infoY - 9, modeW, 18, 9, sel.color, true);
-        r.text(modeText, sx0 + modeW / 2, infoY, modeFs, sel.color, 'center', 700);
-        r.text(promptText, sx0 + modeW + 8, infoY, promptFs, PAPER_WHITE, 'left', 600);
+        drawChip(r, sx0, infoY - 9, modeW, 18, modeText, { color: sel.color, fontSize: modeFs, stroke: true });
+        r.text(promptText, sx0 + modeW + 8, infoY, promptFs, PALETTE.vellum, 'left', 600);
       } else {
-        r.roundRect(w / 2 - modeW / 2, infoY - 9, modeW, 18, 9, 'rgba(36, 85, 104, 0.55)');
-        r.text(modeText, w / 2, infoY, modeFs, sel.color, 'center', 700);
+        drawChip(r, w / 2 - modeW / 2, infoY - 9, modeW, 18, modeText, { color: sel.color, fontSize: modeFs, stroke: true });
         r.text(promptText, w / 2, infoY + 17, promptFs - 0.5, PAPER_WHITE, 'center', 600);
       }
 
@@ -893,26 +895,26 @@ export class Hub implements Scene {
       const activeMode = sel.mode;
       for (const tab of tabs) {
         const on = tab.mode === activeMode;
-        r.roundRect(tab.x, tab.y, tab.w, tab.h, 13, on ? 'rgba(160, 242, 219, 0.16)' : 'rgba(16, 40, 58, 0.65)');
-        r.roundRect(tab.x, tab.y, tab.w, tab.h, 13, on ? SEA_GLASS : 'rgba(36, 85, 104, 0.75)', true);
-        r.text(tab.label, tab.x + tab.w / 2, tab.y + tab.h / 2 + 0.5, ctx.w < 520 ? 11 : 11.5, on ? SEA_GLASS : '#b9d4df', 'center', on ? 800 : 600);
+        drawButton(r, tab.x, tab.y, tab.w, tab.h, tab.label, {
+          tone: on ? 'primary' : 'ghost',
+          radius: 13,
+          fontSize: ctx.w < 520 ? 11 : 11.5,
+          accent: PALETTE.seaGlass,
+        });
       }
       g.globalAlpha = 1;
     }
 
     // Верхние утилитарные кнопки
     const btns = this.topButtons(ctx);
-    r.roundRect(btns.back.x, btns.back.y, btns.back.w, btns.back.h, 16, 'rgba(16, 40, 58, 0.75)');
-    r.roundRect(btns.back.x, btns.back.y, btns.back.w, btns.back.h, 16, PETROL, true);
-    r.text('‹', btns.back.x + btns.back.w / 2 - 1, btns.back.y + btns.back.h / 2 - 1, 21, PAPER_WHITE, 'center', 700);
+    drawPlate(r, btns.back.x, btns.back.y, btns.back.w, btns.back.h, { radius: 16, accent: PALETTE.petrol });
+        r.text('‹', btns.back.x + btns.back.w / 2 - 1, btns.back.y + btns.back.h / 2 - 1, 21, PAPER_WHITE, 'center', 700);
 
-    r.roundRect(btns.help.x, btns.help.y, btns.help.w, btns.help.h, 16, 'rgba(16, 40, 58, 0.75)');
-    r.roundRect(btns.help.x, btns.help.y, btns.help.w, btns.help.h, 16, PETROL, true);
-    r.text('?', btns.help.x + btns.help.w / 2, btns.help.y + btns.help.h / 2 + 0.5, 16, PAPER_WHITE, 'center', 800);
+    drawPlate(r, btns.help.x, btns.help.y, btns.help.w, btns.help.h, { radius: 16, accent: PALETTE.petrol });
+        r.text('?', btns.help.x + btns.help.w / 2, btns.help.y + btns.help.h / 2 + 0.5, 16, PAPER_WHITE, 'center', 800);
 
-    r.roundRect(btns.duel.x, btns.duel.y, btns.duel.w, btns.duel.h, 16, 'rgba(16, 40, 58, 0.75)');
-    r.roundRect(btns.duel.x, btns.duel.y, btns.duel.w, btns.duel.h, 16, duel.connected ? SEA_GLASS : PETROL, true);
-    const dc = duel.connected ? SEA_GLASS : PAPER_WHITE;
+    drawPlate(r, btns.duel.x, btns.duel.y, btns.duel.w, btns.duel.h, { radius: 16, accent: duel.connected ? PALETTE.seaGlass : PALETTE.petrol });
+        const dc = duel.connected ? SEA_GLASS : PAPER_WHITE;
     const dcx = btns.duel.x + btns.duel.w / 2;
     const dcy = btns.duel.y + btns.duel.h / 2;
     for (const dx of [-6.5, 6.5]) {
@@ -928,8 +930,7 @@ export class Hub implements Scene {
     const cwid = r.textWidth(coins, 13, 700) + 32;
     const sx = this.shake > 0 ? Math.sin(this.t * 60) * 5 * (this.shake / 0.35) : 0;
     const cy = btns.back.y + 3;
-    r.roundRect(w - cwid - 12 + sx, cy, cwid, 26, 13, 'rgba(16, 40, 58, 0.78)');
-    r.roundRect(w - cwid - 12 + sx, cy, cwid, 26, 13, PETROL, true);
+    drawPlate(r, w - cwid - 12 + sx, cy, cwid, 26, { radius: 13, accent: PALETTE.copper, fill: 'rgba(16, 40, 58, 0.82)' });
     r.circle(w - cwid - 12 + 13 + sx, cy + 13, 5.5, APRICOT);
     r.text(coins, w - 22 + sx, cy + 13.5, 13, this.shake > 0 ? '#ff8080' : APRICOT, 'right', 700);
 
@@ -998,16 +999,16 @@ export class Hub implements Scene {
     const { r } = ctx;
     const w = ctx.w;
     const h = ctx.h;
-    r.roundRect(0, 0, w, h, 0, 'rgba(6,16,24,0.84)');
+    drawScrim(r, w, h, 1);
     const pw = Math.min(w - 32, 470);
     const ph = Math.min(h - 24, 300);
     const px = (w - pw) / 2;
     const py = (h - ph) / 2;
-    r.roundRect(px, py, pw, ph, 20, INK_BG);
-    r.roundRect(px, py, pw, ph, 20, sel.color, true);
+    drawPlate(r, px, py, pw, ph, { radius: 20, accent: sel.color });
 
     if (this.shopOpen) {
       r.text(t('МАГАЗИН'), w / 2, py + 30, 16, sel.color, 'center', 800);
+      drawInkUnderline(r, w / 2 - 34, py + 40, 68, this.t, sel.color, 0.7);
       const items: ['moveX' | 'press' | 'moveY', string][] = [
         ['moveX', t('выбрать')],
         ['press', t('купить · надеть')],
@@ -1023,6 +1024,7 @@ export class Hub implements Scene {
     }
 
     r.text(sel.title, w / 2, py + 28, 16, sel.color, 'center', 800);
+    drawInkUnderline(r, w / 2 - 34, py + 38, 68, this.t, sel.color, 0.7);
     const help = helpFor(sel.id, duel.connected);
     if (help) {
       drawHelpRow(r, help, w / 2, py + ph * 0.44, this.t, Math.min(130, (pw - 30) / help.rows.length), 62);
