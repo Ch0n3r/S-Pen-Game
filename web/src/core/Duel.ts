@@ -273,7 +273,7 @@ export class Duel {
         }
         if (typeof e.host === 'boolean') this.isHost = e.host;
         this.state = 'connected';
-        this.peerName = name || this.peers.find(p => p.id === id)?.name || 'соперник';
+        this.peerName = name || this.peers.find(p => p.id === id)?.name || t('соперник');
         this.pending = ''; this.incoming = null;
         break;
       case 'rejected':

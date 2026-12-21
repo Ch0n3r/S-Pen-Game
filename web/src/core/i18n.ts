@@ -416,6 +416,8 @@ const EN: Record<string, string> = {
   'Чаша {0} · {1}/{2}': 'Bowl {0} · {1}/{2}',
   'Вы {0}': 'You {0}',
   'Партнёр {0}': 'Partner {0}',
+  'Партнёр': 'Partner',
+  'соперник': 'opponent',
   '{0} см  ◆{1}  ×{2}': '{0} cm  ◆{1}  ×{2}',
   'Остывание': 'Cooling down',
 
@@ -612,6 +614,7 @@ const EN: Record<string, string> = {
   'Проверьте вход в Google Play Игры': 'Check your Google Play Games sign-in',
   'Нет результата': 'No score yet',
   'ОТКРЫТЬ В GOOGLE PLAY': 'OPEN IN GOOGLE PLAY',
+  'GOOGLE PLAY': 'GOOGLE PLAY',
 };
 
 /**
