@@ -470,6 +470,7 @@ export class Shell {
           accent: this.info.color,
           accentAlpha: 0.55,
           strokeWidth: 1.5,
+          ticks: false,
         });
 
         // Заголовок билета: игра слева, режим справа
@@ -512,6 +513,8 @@ export class Shell {
       strokeWidth: 1.5,
       glow: true,
       glowY: 24,
+      inner: false,
+      ticks: false,
     });
 
     // Верхняя строка карточки: название игры и плашка режима

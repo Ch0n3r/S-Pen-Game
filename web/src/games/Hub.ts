@@ -905,16 +905,13 @@ export class Hub implements Scene {
       g.globalAlpha = 1;
     }
 
-    // Верхние утилитарные кнопки
+    // Верхние утилитарные кнопки — только значки, без плашек-подложек.
     const btns = this.topButtons(ctx);
-    drawPlate(r, btns.back.x, btns.back.y, btns.back.w, btns.back.h, { radius: 16, accent: PALETTE.petrol });
-        r.text('‹', btns.back.x + btns.back.w / 2 - 1, btns.back.y + btns.back.h / 2 - 1, 21, PAPER_WHITE, 'center', 700);
+    r.text('‹', btns.back.x + btns.back.w / 2 - 1, btns.back.y + btns.back.h / 2 - 1, 22, PAPER_WHITE, 'center', 700);
 
-    drawPlate(r, btns.help.x, btns.help.y, btns.help.w, btns.help.h, { radius: 16, accent: PALETTE.petrol });
-        r.text('?', btns.help.x + btns.help.w / 2, btns.help.y + btns.help.h / 2 + 0.5, 16, PAPER_WHITE, 'center', 800);
+    r.text('?', btns.help.x + btns.help.w / 2, btns.help.y + btns.help.h / 2 + 0.5, 17, PAPER_WHITE, 'center', 800);
 
-    drawPlate(r, btns.duel.x, btns.duel.y, btns.duel.w, btns.duel.h, { radius: 16, accent: duel.connected ? PALETTE.seaGlass : PALETTE.petrol });
-        const dc = duel.connected ? SEA_GLASS : PAPER_WHITE;
+    const dc = duel.connected ? SEA_GLASS : PAPER_WHITE;
     const dcx = btns.duel.x + btns.duel.w / 2;
     const dcy = btns.duel.y + btns.duel.h / 2;
     for (const dx of [-6.5, 6.5]) {
@@ -930,7 +927,6 @@ export class Hub implements Scene {
     const cwid = r.textWidth(coins, 13, 700) + 32;
     const sx = this.shake > 0 ? Math.sin(this.t * 60) * 5 * (this.shake / 0.35) : 0;
     const cy = btns.back.y + 3;
-    drawPlate(r, w - cwid - 12 + sx, cy, cwid, 26, { radius: 13, accent: PALETTE.copper, fill: 'rgba(16, 40, 58, 0.82)' });
     r.circle(w - cwid - 12 + 13 + sx, cy + 13, 5.5, APRICOT);
     r.text(coins, w - 22 + sx, cy + 13.5, 13, this.shake > 0 ? '#ff8080' : APRICOT, 'right', 700);
 
