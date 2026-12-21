@@ -1,4 +1,5 @@
 import { PenInput, PenState } from '../input/PenInput';
+import { t, setLang, detectLang, normalizeLang, type Lang } from './i18n';
 import { Renderer } from './Renderer';
 import { AudioBus } from './AudioBus';
 import { duel } from './Duel';
@@ -63,6 +64,8 @@ export interface SaveData {
   owned: string[];
   /** Надетые облики по категориям (plane, car, ball). */
   equip: Record<string, string>;
+  /** Выбранный язык интерфейса; пусто — ещё не выбирали, берём локаль. */
+  lang: Lang | '';
 }
 
 /** Открыта ли мини-игра. Пока покупка игр выключена — открыты все. */
@@ -122,7 +125,7 @@ function loadSave(): SaveData {
     ...newProgress(), sensitivity: 1, deadzone: 0.07,
     invertY: false, invertX: false, swapAxes: false,
     pointerSpeed: 1, smoothing: 0.3, invertPointerY: false, sound: true, music: true, haptics: true,
-    trackIndex: 0, hubIndex: 0, showFps: false,
+    trackIndex: 0, hubIndex: 0, showFps: false, lang: '',
   };
   try {
     const raw = localStorage.getItem(SAVE_KEY);
@@ -143,6 +146,7 @@ function loadSave(): SaveData {
     out.unlocked = Array.isArray(out.unlocked) ? out.unlocked.filter((id) => typeof id === 'string') : [];
     if (!isLoadout(out.equip)) out.equip = {};
     if (!isEpochMillis(out.savedAt)) out.savedAt = 0;
+    out.lang = normalizeLang(out.lang);
     // Старые общие усиления разошлись по магазинам отдельных игр.
     const split: Record<string, string[]> = {
       perk_time: ['race_time', 'hunt_time', 'maze_time'],
@@ -165,6 +169,7 @@ function loadSave(): SaveData {
 /** Применить настройки из сохранения к вводу и звуку. */
 export function applySettings(ctx: Pick<SceneContext, 'save' | 'input' | 'audio'>) {
   const { save, input, audio } = ctx;
+  setLang(save.lang || detectLang());
   input.sensitivity = save.sensitivity;
   input.deadzone = save.deadzone;
   input.invertX = save.invertX;
@@ -398,6 +403,7 @@ export class Engine {
     audio: AudioBus
   ) {
     const save = loadSave();
+    setLang(save.lang || detectLang());
     progressState(save);
     this.ctx = {
       pen: input.state,
@@ -431,7 +437,7 @@ export class Engine {
 
   switchTo(name: string, payload?: unknown) {
     const next = this.scenes.get(name);
-    if (!next) throw new Error(`Нет сцены "${name}"`);
+    if (!next) throw new Error(t("Нет сцены \"{0}\"", { 0: (name) }));
     this.current?.exit?.(this.ctx);
     this.renderer.reset();
     this.current = next;
@@ -557,12 +563,12 @@ export class Engine {
       const y = -60 + this.lostShown * 72;
       r.roundRect(x, y, w, 50, 14, 'rgba(60,16,22,0.95)');
       r.roundRect(x, y, w, 50, 14, '#ff6b6b', true);
-      r.text('S Pen отключился', x + w / 2, y + 17, 15, '#ffffff', 'center', 800);
-      r.text('вставь перо в телефон — оно зарядится и подключится', x + w / 2, y + 36, 11, '#ffc9c9', 'center', 500);
+      r.text(t('S Pen отключился'), x + w / 2, y + 17, 15, '#ffffff', 'center', 800);
+      r.text(t('вставь перо в телефон — оно зарядится и подключится'), x + w / 2, y + 36, 11, '#ffc9c9', 'center', 500);
       r.restore();
     }
     if (this.airGame && this.input.penNearSurface) {
-      const message = 'Отведи S Pen от экрана';
+      const message = t('Отведи S Pen от экрана');
       const y = r.height - (this.errorT > 0 ? 64 : 36);
       r.ui();
       const w = r.textWidth(message, 12, 700) + 22;
@@ -572,7 +578,7 @@ export class Engine {
     }
     if (this.ctx.save.showFps) {
       r.ui();
-      r.label(`${Math.round(this.fpsAvg)} к/с · ${Math.round(r.quality * 100)}%`, r.width / 2, r.height - 10, 10, '#7dffb0', 'center');
+      r.label(t("{0} к/с · {1}%", { 0: (Math.round(this.fpsAvg)), 1: (Math.round(r.quality * 100)) }), r.width / 2, r.height - 10, 10, '#7dffb0', 'center');
       r.restore();
     }
     if (this.errorT > 0) {
@@ -586,7 +592,7 @@ export class Engine {
 
   /** Сцена упала: показываем причину и возвращаемся в меню, а не «висим». */
   private fail(e: unknown) {
-    this.errorText = `ошибка в «${this.ctx.scene}»: ${e instanceof Error ? e.message : String(e)}`.slice(0, 140);
+    this.errorText = t("ошибка в «{0}»: {1}", { 0: (this.ctx.scene), 1: (e instanceof Error ? e.message : String(e)) }).slice(0, 140);
     this.errorT = 12;
     console.error(e);
     if (this.ctx.scene !== 'hub' && this.scenes.has('hub')) {

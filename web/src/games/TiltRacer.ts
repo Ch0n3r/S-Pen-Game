@@ -1,4 +1,5 @@
 import { modeOf } from '../core/ArcadeCatalog';
+import { t as tr } from '../core/i18n';
 import { duel } from '../core/Duel';
 import { Scene, SceneContext, owns, persist } from '../core/Engine';
 import { drawGesture } from '../core/Gestures';
@@ -186,11 +187,11 @@ export class TiltRacer implements Scene {
   private static readonly GATE_STEP = 45;
 
   private static readonly TRACKS: TrackPreset[] = [
-    { name: 'КОЛЬЦО',    seed: 101, radius: 1400, aspect: 0.78, wobble: 520, width: 150, cones: 0.3 },
-    { name: 'СЕРПАНТИН', seed: 202, radius: 1250, aspect: 0.92, wobble: 820, width: 130, cones: 0.4 },
-    { name: 'ОВАЛ',      seed: 303, radius: 1600, aspect: 0.55, wobble: 240, width: 175, cones: 0.25 },
-    { name: 'УЗЛЫ',      seed: 404, radius: 1320, aspect: 0.85, wobble: 980, width: 125, cones: 0.45 },
-    { name: 'ДЛИННАЯ',   seed: 505, radius: 1750, aspect: 0.7,  wobble: 430, width: 160, cones: 0.35 },
+    { name: tr('КОЛЬЦО'),    seed: 101, radius: 1400, aspect: 0.78, wobble: 520, width: 150, cones: 0.3 },
+    { name: tr('СЕРПАНТИН'), seed: 202, radius: 1250, aspect: 0.92, wobble: 820, width: 130, cones: 0.4 },
+    { name: tr('ОВАЛ'),      seed: 303, radius: 1600, aspect: 0.55, wobble: 240, width: 175, cones: 0.25 },
+    { name: tr('УЗЛЫ'),      seed: 404, radius: 1320, aspect: 0.85, wobble: 980, width: 125, cones: 0.45 },
+    { name: tr('ДЛИННАЯ'),   seed: 505, radius: 1750, aspect: 0.7,  wobble: 430, width: 160, cones: 0.35 },
   ];
 
   private preset: TrackPreset = TiltRacer.TRACKS[0];
@@ -729,7 +730,7 @@ export class TiltRacer implements Scene {
     this.score = Math.max(0, this.score - 250);
     this.timeLeft = Math.max(1, this.timeLeft - 3);
     this.combo = 0;
-    const message = penalty > 0 ? `ПАДЕНИЕ В ВОДУ  −${penalty}` : 'ПАДЕНИЕ В ВОДУ';
+    const message = penalty > 0 ? tr("ПАДЕНИЕ В ВОДУ  −{0}", { 0: (penalty) }) : tr('ПАДЕНИЕ В ВОДУ');
     ctx.r.popup(this.x, this.y - 30, message, '#64b5f6', 20);
   }
 
@@ -789,8 +790,8 @@ export class TiltRacer implements Scene {
       this.time += dt;
       if (this.time > 1.2) {
         this.shell.finish(ctx, {
-          title: 'ВРЕМЯ ВЫШЛО', score: this.score,
-          note: `${this.preset.name} · круг ${this.lap}`,
+          title: tr('ВРЕМЯ ВЫШЛО'), score: this.score,
+          note: tr("{0} · круг {1}", { 0: (this.preset.name), 1: (this.lap) }),
         });
       }
       return;
@@ -949,7 +950,7 @@ export class TiltRacer implements Scene {
           } else if (landing >= f.len || landing < -f.len - 2) {
             this.air = null;
             this.score += 300; ctx.save.coins += 2;
-            r.popup(this.x, this.y - 30, 'ПРЫЖОК +300', '#ffd166', 19);
+            r.popup(this.x, this.y - 30, tr('ПРЫЖОК +300'), '#ffd166', 19);
             r.addShake(9); audio.thud(); ctx.input.vibrate(30);
             r.burst(this.x, this.y, 14, 160, '#b9bcc6', 0.5);
           }
@@ -962,7 +963,7 @@ export class TiltRacer implements Scene {
         this.vx = -tx * 130; this.vy = -ty * 130;
         this.x -= tx * 14; this.y -= ty * 14;
         this.score = Math.max(0, this.score - 150); this.combo = 0;
-        r.popup(this.x, this.y - 26, 'ПЕРЕЕЗД ЗАКРЫТ  −150', '#ff8a5c', 15);
+        r.popup(this.x, this.y - 26, tr('ПЕРЕЕЗД ЗАКРЫТ  −150'), '#ff8a5c', 15);
         r.addShake(9); audio.hit(); ctx.input.vibrate(40);
       }
     }
@@ -982,7 +983,7 @@ export class TiltRacer implements Scene {
       this.driftHold -= dt;
       if (this.driftHold <= 0) {
         if (this.driftBank >= 30) {
-          r.popup(this.x, this.y - 30, `ДРИФТ +${Math.round(this.driftBank)}`, '#ffd166', this.driftBank > 400 ? 22 : 17);
+          r.popup(this.x, this.y - 30, tr("ДРИФТ +{0}", { 0: (Math.round(this.driftBank)) }), '#ffd166', this.driftBank > 400 ? 22 : 17);
           if (this.driftBank > 400) { audio.win(); ctx.save.coins += 1; }
         }
         this.driftBank = 0;
@@ -1072,7 +1073,7 @@ export class TiltRacer implements Scene {
         if (!inDuel || duel.isHost) this.advanceConeEpoch(inDuel ? this.lap : this.coneEpoch + 1);
         if (inDuel) this.sendRaceEvent({ kind: 'lap', lap: this.lap });
         r.flash('#7dffb0', 0.22);
-        r.popup(this.x, this.y - 40, `КРУГ ${this.lap}  +1000`, '#ffffff', 20);
+        r.popup(this.x, this.y - 40, tr("КРУГ {0}  +1000", { 0: (this.lap) }), '#ffffff', 20);
         audio.win();
       }
     }
@@ -1102,7 +1103,7 @@ export class TiltRacer implements Scene {
           ctx.input.vibrate(45);
           r.addShake(9);
           r.burst((this.x + rivalX) / 2, (this.y + rivalY) / 2, 22, 280, '#ffea70', 0.6);
-          r.popup(this.x, this.y - 30, 'ТАРАН! +200', '#ffd166', 20);
+          r.popup(this.x, this.y - 30, tr('ТАРАН! +200'), '#ffd166', 20);
         } else {
           const dot = this.vx * nx + this.vy * ny;
           if (dot < 0) {
@@ -1235,7 +1236,7 @@ export class TiltRacer implements Scene {
         if (this.finished || !isCount(id) || id === 0 || !this.spendRivalShot(id) || this.fall) return;
         this.angVel += Math.random() < 0.5 ? 8 : -8;
         this.vx *= 0.45; this.vy *= 0.45;
-        ctx.r.popup(this.x, this.y - 30, '💥 ВАС ПОДБИЛИ!', '#ff3344', 22);
+        ctx.r.popup(this.x, this.y - 30, tr('💥 ВАС ПОДБИЛИ!'), '#ff3344', 22);
         ctx.r.addShake(12); ctx.audio.explode(); ctx.input.vibrate(60);
         ctx.r.burst(this.x, this.y, 22, 260, '#ff4422', 0.6);
         return;
@@ -1314,16 +1315,16 @@ export class TiltRacer implements Scene {
     if (p.kind === 'nitro') {
       this.nitroT = 4.8;
       r.burst(p.x, p.y, 18, 220, '#4ae8ff', 0.6);
-      r.popup(this.x, this.y - 32, '⚡ НИТРО-УСКОРЕНИЕ!', '#4ae8ff', 20);
+      r.popup(this.x, this.y - 32, tr('⚡ НИТРО-УСКОРЕНИЕ!'), '#4ae8ff', 20);
     } else if (p.kind === 'shield') {
       this.shieldT = 6;
       r.burst(p.x, p.y, 18, 220, '#ffcc00', 0.6);
-      r.popup(this.x, this.y - 32, '🛡️ СИЛОВОЙ ТАРАН!', '#ffcc00', 20);
+      r.popup(this.x, this.y - 32, tr('🛡️ СИЛОВОЙ ТАРАН!'), '#ffcc00', 20);
     } else {
       this.cannonShots = 5;
       this.cannonCd = 0;
       r.burst(p.x, p.y, 22, 260, '#ff3344', 0.6);
-      r.popup(this.x, this.y - 32, '💥 БОЕВАЯ ПУШКА (x5)!', '#ff3344', 20);
+      r.popup(this.x, this.y - 32, tr('💥 БОЕВАЯ ПУШКА (x5)!'), '#ff3344', 20);
     }
   }
 
@@ -1377,7 +1378,7 @@ export class TiltRacer implements Scene {
           this.sendRaceEvent({ kind: 'hitRival', id: b.id });
           audio.explode(); ctx.input.vibrate(45); r.addShake(8);
           r.burst(b.x, b.y, 24, 300, '#ff3322', 0.6);
-          r.popup(rival.x, rival.y - 26, 'СБИТ! +300', '#ff3344', 20);
+          r.popup(rival.x, rival.y - 26, tr('СБИТ! +300'), '#ff3344', 20);
           continue;
         }
         for (let i = 0; i < this.cones.length; i++) {
@@ -2598,22 +2599,22 @@ export class TiltRacer implements Scene {
     r.vignette(0.35);
 
     r.label(`${Math.floor(this.score)}`, 18, 30, 28, '#ffffff', 'left', 800);
-    r.label(`круг ${this.lap}`, 18, 54, 12, '#7dffb0');
+    r.label(tr("круг {0}", { 0: (this.lap) }), 18, 54, 12, '#7dffb0');
     let badgeY = 70;
     if (this.nitroT > 0) {
-      r.label(`⚡ НИТРО ${this.nitroT.toFixed(1)}с`, 18, badgeY, 11, '#4ae8ff', 'left', 800);
+      r.label(tr("⚡ НИТРО {0}с", { 0: (this.nitroT.toFixed(1)) }), 18, badgeY, 11, '#4ae8ff', 'left', 800);
       badgeY += 15;
     }
     if (this.shieldT > 0) {
-      r.label(`🛡 ТАРАН ${this.shieldT.toFixed(1)}с`, 18, badgeY, 11, '#ffcc00', 'left', 800);
+      r.label(tr("🛡 ТАРАН {0}с", { 0: (this.shieldT.toFixed(1)) }), 18, badgeY, 11, '#ffcc00', 'left', 800);
       badgeY += 15;
     }
     if (this.cannonShots > 0) {
-      r.label(`💥 ПУШКА ${this.cannonShots}/5`, 18, badgeY, 11, '#ff4433', 'left', 800);
+      r.label(tr("💥 ПУШКА {0}/5", { 0: (this.cannonShots) }), 18, badgeY, 11, '#ff4433', 'left', 800);
       badgeY += 15;
     }
     if (this.inDuel && this.draft > 0.15 && !this.fall && this.rivalFinish === null) {
-      r.label(`СЛИПСТРИМ +${Math.round(this.draft * 12)}%`, 18, badgeY, 11, '#a0f2db', 'left', 800);
+      r.label(tr("СЛИПСТРИМ +{0}%", { 0: (Math.round(this.draft * 12)) }), 18, badgeY, 11, '#a0f2db', 'left', 800);
     }
 
     // время — по центру сверху, главное число заезда
@@ -2640,7 +2641,7 @@ export class TiltRacer implements Scene {
     } else if (!this.fall && fwd < -4) r.label('R', w / 2, cy, 22, '#ff9f6b', 'center', 800);
     else if (this.driftBank > 4) {
       const heat = clamp(this.driftBank / 500, 0, 1);
-      r.juice('ДРИФТ', w / 2, cy - 4, 20, heat > 0.6 ? '#ff9f43' : '#ffd166', heat);
+      r.juice(tr('ДРИФТ'), w / 2, cy - 4, 20, heat > 0.6 ? '#ff9f43' : '#ffd166', heat);
       r.juice(`+${Math.round(this.driftBank)}`, w / 2, cy + 24 + heat * 6, 17, '#ffffff', heat);
     }
     if (this.shell.phase === 'playing' && !this.fall && this.time < 5 && this.pedal < 0.1) {
@@ -2671,7 +2672,7 @@ export class TiltRacer implements Scene {
       if (this.inDuel) {
         const rival = this.ghost;
         if (rival) r.circle(mx + (rival.x - b.minX) * ms, my + (rival.y - b.minY) * ms, 3, '#5ad2ff');
-        const status = this.rivalFinish === null ? `Соперник: круг ${this.rivalLap}` : `Финиш соперника: ${this.rivalFinish}`;
+        const status = this.rivalFinish === null ? tr("Соперник: круг {0}", { 0: (this.rivalLap) }) : tr("Финиш соперника: {0}", { 0: (this.rivalFinish) });
         r.label(status, mx + mw, my - 19, 11, '#8fd6ff', 'right', 800);
       }
       r.circle(mx + (this.x - b.minX) * ms, my + (this.y - b.minY) * ms, 3.5, '#ff5a5a');

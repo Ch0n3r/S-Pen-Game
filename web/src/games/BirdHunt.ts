@@ -1,4 +1,5 @@
 import { duel } from '../core/Duel';
+import { t } from '../core/i18n';
 import { drawGun, gunLen } from '../core/GunArt';
 import { Scene, SceneContext, owns } from '../core/Engine';
 import { equipped } from '../core/Shop';
@@ -21,9 +22,9 @@ const netAim = (v: number, span: number) => clamp(packed(v, span) / 1000, 0, 1);
 const isBirdKind = (v: unknown): v is Bird['kind'] => finite(v) && Number.isInteger(v) && v >= 0 && v <= 5;
 
 const BOSS_ATTACKS = [
-  { first: 5.5, interval: 7, windup: 2.1, hits: 3, color: '#ffd166', name: 'Вожак', hint: 'Сорви сигнал к пикированию' },
-  { first: 5, interval: 7, windup: 2.1, hits: 3, color: '#c6b5ff', name: 'Крикун', hint: 'Сорви крик: патроны и +5 с' },
-  { first: 6, interval: 7, windup: 1.25, hits: 1, color: '#ff9873', name: 'Бомбардир', hint: 'Сбей бомбу или прерви бросок' },
+  { first: 5.5, interval: 7, windup: 2.1, hits: 3, color: '#ffd166', name: t('Вожак'), hint: t('Сорви сигнал к пикированию') },
+  { first: 5, interval: 7, windup: 2.1, hits: 3, color: '#c6b5ff', name: t('Крикун'), hint: t('Сорви крик: патроны и +5 с') },
+  { first: 6, interval: 7, windup: 1.25, hits: 1, color: '#ff9873', name: t('Бомбардир'), hint: t('Сбей бомбу или прерви бросок') },
 ] as const;
 const CUES = ['charge', 'rally', 'broken', 'refill', 'scream', 'drop', 'airburst', 'jam', 'raid', 'splash'] as const;
 type WorldCue = typeof CUES[number];
@@ -110,45 +111,45 @@ interface Upgrade {
 
 /** Редкость улучшения: от голубого «обычного» до золотого «легендарного». */
 const TIERS = [
-  { name: 'ОБЫЧНОЕ',     color: '#7fd4ff', weight: 50 },
-  { name: 'НЕОБЫЧНОЕ',   color: '#4a7dff', weight: 28 },
-  { name: 'РЕДКОЕ',      color: '#b388ff', weight: 14 },
-  { name: 'ЭПИЧЕСКОЕ',   color: '#ff5a5a', weight: 6 },
-  { name: 'ЛЕГЕНДАРНОЕ', color: '#ffd166', weight: 2 },
+  { name: t('ОБЫЧНОЕ'),     color: '#7fd4ff', weight: 50 },
+  { name: t('НЕОБЫЧНОЕ'),   color: '#4a7dff', weight: 28 },
+  { name: t('РЕДКОЕ'),      color: '#b388ff', weight: 14 },
+  { name: t('ЭПИЧЕСКОЕ'),   color: '#ff5a5a', weight: 6 },
+  { name: t('ЛЕГЕНДАРНОЕ'), color: '#ffd166', weight: 2 },
 ] as const;
 
 const UPGRADES: Upgrade[] = [
   // обычные
-  { id: 'pellets', title: 'Картечь +2', symbol: 'pellets', tier: 0, max: 4, apply: (m) => { m.pellets += 2; } },
-  { id: 'mag', title: 'Магазин +2', symbol: 'mag', tier: 0, max: 3, apply: (m) => { m.mag += 2; } },
-  { id: 'reload', title: 'Быстрая зарядка', symbol: 'reload', tier: 0, max: 3, apply: (m) => { m.reload *= 0.78; } },
-  { id: 'choke', title: 'Кучность', symbol: 'choke', tier: 0, max: 2, apply: (m) => { m.spread *= 0.7; m.bloomMax *= 0.6; m.aimRange *= 1.3; } },
-  { id: 'range', title: 'Дальнобойность', symbol: 'pierce', tier: 1, max: 2, apply: (m) => { m.farDmg = Math.min(1, m.farDmg + (1 - m.farDmg) * 0.5); } },
-  { id: 'time', title: '+10 секунд', symbol: 'time', tier: 0, max: 99, apply: (_m, g) => { g.addTime(10); } },
+  { id: 'pellets', title: t('Картечь +2'), symbol: 'pellets', tier: 0, max: 4, apply: (m) => { m.pellets += 2; } },
+  { id: 'mag', title: t('Магазин +2'), symbol: 'mag', tier: 0, max: 3, apply: (m) => { m.mag += 2; } },
+  { id: 'reload', title: t('Быстрая зарядка'), symbol: 'reload', tier: 0, max: 3, apply: (m) => { m.reload *= 0.78; } },
+  { id: 'choke', title: t('Кучность'), symbol: 'choke', tier: 0, max: 2, apply: (m) => { m.spread *= 0.7; m.bloomMax *= 0.6; m.aimRange *= 1.3; } },
+  { id: 'range', title: t('Дальнобойность'), symbol: 'pierce', tier: 1, max: 2, apply: (m) => { m.farDmg = Math.min(1, m.farDmg + (1 - m.farDmg) * 0.5); } },
+  { id: 'time', title: t('+10 секунд'), symbol: 'time', tier: 0, max: 99, apply: (_m, g) => { g.addTime(10); } },
   // необычные
-  { id: 'rate', title: 'Скорострельность', symbol: 'rate', tier: 1, max: 3, apply: (m) => { m.rate *= 0.8; } },
-  { id: 'bigshot', title: 'Крупная дробь', symbol: 'bigshot', tier: 1, max: 2, apply: (m) => { m.hitPad += 4; } },
-  { id: 'greed', title: 'Трофеи: +1 монета', symbol: 'coin', tier: 1, max: 2, apply: (m) => { m.coinBonus += 1; } },
+  { id: 'rate', title: t('Скорострельность'), symbol: 'rate', tier: 1, max: 3, apply: (m) => { m.rate *= 0.8; } },
+  { id: 'bigshot', title: t('Крупная дробь'), symbol: 'bigshot', tier: 1, max: 2, apply: (m) => { m.hitPad += 4; } },
+  { id: 'greed', title: t('Трофеи: +1 монета'), symbol: 'coin', tier: 1, max: 2, apply: (m) => { m.coinBonus += 1; } },
   // редкие
-  { id: 'pierce', title: 'Пробивная: +1 птица', symbol: 'pierce', tier: 2, max: 3, apply: (m) => { m.pierce += 1; } },
-  { id: 'slow', title: 'Сонные птицы', symbol: 'slow', tier: 2, max: 2, apply: (m) => { m.slow *= 0.8; } },
-  { id: 'crit', title: 'Меткий глаз: крит 25%', symbol: 'crit', tier: 2, max: 2, apply: (m) => { m.crit += 0.25; } },
+  { id: 'pierce', title: t('Пробивная: +1 птица'), symbol: 'pierce', tier: 2, max: 3, apply: (m) => { m.pierce += 1; } },
+  { id: 'slow', title: t('Сонные птицы'), symbol: 'slow', tier: 2, max: 2, apply: (m) => { m.slow *= 0.8; } },
+  { id: 'crit', title: t('Меткий глаз: крит 25%'), symbol: 'crit', tier: 2, max: 2, apply: (m) => { m.crit += 0.25; } },
   // эпические
-  { id: 'explosive', title: 'Разрывная дробь', symbol: 'explosive', tier: 3, max: 1, apply: (m) => { m.explosive = true; } },
-  { id: 'auto', title: 'Автомат', symbol: 'auto', tier: 3, max: 1, apply: (m) => { m.auto = true; m.mag += 4; m.rate = Math.min(m.rate, 0.16); } },
-  { id: 'dmg', title: 'Тяжёлый заряд: урон +50%', symbol: 'dmg', tier: 3, max: 2, apply: (m) => { m.dmg *= 1.5; } },
+  { id: 'explosive', title: t('Разрывная дробь'), symbol: 'explosive', tier: 3, max: 1, apply: (m) => { m.explosive = true; } },
+  { id: 'auto', title: t('Автомат'), symbol: 'auto', tier: 3, max: 1, apply: (m) => { m.auto = true; m.mag += 4; m.rate = Math.min(m.rate, 0.16); } },
+  { id: 'dmg', title: t('Тяжёлый заряд: урон +50%'), symbol: 'dmg', tier: 3, max: 2, apply: (m) => { m.dmg *= 1.5; } },
   // легендарные
-  { id: 'double', title: 'Очки ×2', symbol: 'double', tier: 4, max: 1, apply: (m) => { m.scoreMul *= 2; } },
-  { id: 'wind', title: 'Второе дыхание: +30 с', symbol: 'wind', tier: 4, max: 1, apply: (m) => { m.secondWind = true; } },
+  { id: 'double', title: t('Очки ×2'), symbol: 'double', tier: 4, max: 1, apply: (m) => { m.scoreMul *= 2; } },
+  { id: 'wind', title: t('Второе дыхание: +30 с'), symbol: 'wind', tier: 4, max: 1, apply: (m) => { m.secondWind = true; } },
 ];
 
 const KINDS = [
   { body: '#2b3550', wing: '#1b2238', belly: '#56658f', pts: 100, name: '' },
-  { body: '#7a3fa0', wing: '#4d2470', belly: '#b07fd0', pts: 180, name: 'стриж' },
-  { body: '#8a5a2b', wing: '#5c3a18', belly: '#d9a35c', pts: 260, name: 'гусь' },
-  { body: '#ffcf3a', wing: '#e09a12', belly: '#fff2b0', pts: 500, name: 'золотая' },
-  { body: '#5a1420', wing: '#2e0a12', belly: '#b03a48', pts: 1500, name: 'босс' },
-  { body: '#3a4a5e', wing: '#202a36', belly: '#7f94ab', pts: 450, name: 'броненосец' },
+  { body: '#7a3fa0', wing: '#4d2470', belly: '#b07fd0', pts: 180, name: t('стриж') },
+  { body: '#8a5a2b', wing: '#5c3a18', belly: '#d9a35c', pts: 260, name: t('гусь') },
+  { body: '#ffcf3a', wing: '#e09a12', belly: '#fff2b0', pts: 500, name: t('золотая') },
+  { body: '#5a1420', wing: '#2e0a12', belly: '#b03a48', pts: 1500, name: t('босс') },
+  { body: '#3a4a5e', wing: '#202a36', belly: '#7f94ab', pts: 450, name: t('броненосец') },
 ] as const;
 
 /**
@@ -890,8 +891,8 @@ export class BirdHunt implements Scene {
     else if (this.over) {
       this.overTimer += dt;
       if (this.overTimer > 1) this.shell.finish(ctx, {
-        title: 'ОХОТА ОКОНЧЕНА', score: this.score,
-        note: `сбито ${this.kills} · упущено ${this.misses} · зерна унесли ${this.grain}`,
+        title: t('ОХОТА ОКОНЧЕНА'), score: this.score,
+        note: t("сбито {0} · упущено {1} · зерна унесли {2}", { 0: (this.kills), 1: (this.misses), 2: (this.grain) }),
       });
     } else {
       this.t += dt;
@@ -987,7 +988,7 @@ export class BirdHunt implements Scene {
         this.usedWind = true;
         this.timeLeft = 30;
         ctx.r.flash('#ffd166', 0.35);
-        ctx.r.popup(this.arenaW / 2, this.arenaH * 0.3, 'ВТОРОЕ ДЫХАНИЕ', '#ffd166', 22);
+        ctx.r.popup(this.arenaW / 2, this.arenaH * 0.3, t('ВТОРОЕ ДЫХАНИЕ'), '#ffd166', 22);
         ctx.audio.win();
       } else { this.timeLeft = 0; this.over = true; ctx.audio.fail(); return; }
     }
@@ -1318,21 +1319,21 @@ export class BirdHunt implements Scene {
     audio.hit();
     if (flags & VOLLEY) {
       r.burst(x, y, 20, 260, '#ffd166', 0.55);
-      r.popup(x, y + radius + 22, 'Кооп-залп ×2 · +500', '#ffd166', 16);
+      r.popup(x, y + radius + 22, t('Кооп-залп ×2 · +500'), '#ffd166', 16);
     }
     if (flags & COUNTER) {
       const col = BOSS_ATTACKS[this.bossKind].color;
       r.burst(x, y, 10, 185, col, 0.38);
-      r.popup(x, y + radius + 4, 'Контрудар +150', col, 15);
-    } else if (flags & CRIT) r.popup(x, y - radius - 25, 'Крит', '#ff8080', 13);
+      r.popup(x, y + radius + 4, t('Контрудар +150'), col, 15);
+    } else if (flags & CRIT) r.popup(x, y - radius - 25, t('Крит'), '#ff8080', 13);
     if (armor > 0) {
       r.burst(x, y, 10, 160, '#aab4c8', 0.35);
-      r.popup(x, y - radius - 18, `Броня −${armor}`, '#aab4c8', 13);
+      r.popup(x, y - radius - 18, t("Броня −{0}", { 0: (armor) }), '#aab4c8', 13);
     } else r.burst(x, y, 5, 110, KINDS[kind].belly, 0.5, 160);
     if (!kill) return;
 
     r.popup(x, y - radius - 10, `+${gain}`, this.streak >= 3 ? '#ffd166' : '#ffffff', kind === 2 ? 18 : 15);
-    if (raid) r.popup(x, y - radius - 29, raid === 2 ? 'Зерно спасено +3 с' : 'Налёт сорван', '#7dffb0', 13);
+    if (raid) r.popup(x, y - radius - 29, raid === 2 ? t('Зерно спасено +3 с') : t('Налёт сорван'), '#7dffb0', 13);
     r.burst(x, y, 14, 200, '#fff0d0', 0.4, 300);
     if (flags & EXPLOSIVE) {
       r.burst(x, y, 16, 380, KINDS[kind].wing, 0.75, 620);
@@ -1359,27 +1360,27 @@ export class BirdHunt implements Scene {
       case 'charge': audio.beep(false); break;
       case 'drop': audio.tick(); break;
       case 'rally':
-        r.popup(x, y - 65, 'Стая пикирует!', '#ffd166', 17);
+        r.popup(x, y - 65, t('Стая пикирует!'), '#ffd166', 17);
         r.burst(x, y, 20, 240, '#ffd166', 0.4); audio.thud();
         break;
       case 'broken':
-        r.popup(x, y - 65, 'Атака сорвана', '#7dffb0', 16);
+        r.popup(x, y - 65, t('Атака сорвана'), '#7dffb0', 16);
         r.burst(x, y, 18, 200, '#7dffb0', 0.5); audio.pickup();
         break;
       case 'refill':
         this.refill();
-        r.popup(x, y - 65, 'Крик сорван · боезапас и +5 с', '#7dffb0', 16);
+        r.popup(x, y - 65, t('Крик сорван · боезапас и +5 с'), '#7dffb0', 16);
         r.burst(x, y, 26, 240, '#ffd166', 0.6, 240); audio.pickup();
         break;
       case 'scream':
         this.ammo = 0; this.reloading = 0; this.emptyTimer = 0;
         this.shockT = SHOCK_LENGTH;
         r.addShake(16); r.flash('#eee5ff', 0.25);
-        r.popup(x, y + 58, 'Патроны выбиты!', '#ff9aa5', 17);
+        r.popup(x, y + 58, t('Патроны выбиты!'), '#ff9aa5', 17);
         audio.fail(); ctx.input.vibrate(80, 1);
         break;
       case 'airburst':
-        r.popup(x, y - 22, 'Перехват +120', '#7dffb0', 16);
+        r.popup(x, y - 22, t('Перехват +120'), '#7dffb0', 16);
         r.flash('#ffd166', 0.09);
         r.burst(x, y, 24, 260, '#ffb154', 0.45, 300);
         r.burst(x, y, 12, 200, '#8a6a3a', 0.55, 440);
@@ -1387,11 +1388,11 @@ export class BirdHunt implements Scene {
         break;
       case 'jam':
         this.jamT = 3.5;
-        r.popup(x, y - 55, 'Ружьё заклинило!', '#ff8080', 16);
+        r.popup(x, y - 55, t('Ружьё заклинило!'), '#ff8080', 16);
         r.addShake(8); audio.thud(); ctx.input.vibrate(60, 0.9);
         break;
       case 'raid':
-        r.popup(x, y - 24, '−3 с', '#ff8080', 17);
+        r.popup(x, y - 24, t('−3 с'), '#ff8080', 17);
         r.burst(x, y, 12, 150, '#f0c84a', 0.5, 300);
         audio.fail(); ctx.input.vibrate(30, 0.6);
         break;
@@ -1727,8 +1728,8 @@ export class BirdHunt implements Scene {
     }
     if (this.choosing) this.drawChoice(ctx);
     if (this.room === 'guest' && this.shell.phase === 'playing') {
-      if (this.hostPhase === 0) r.label('Ждём ведущего', w / 2, h * 0.5, 18, PEER_INK, 'center', 800);
-      else if (this.hostPhase === 3) r.label('Ведущий выбирает улучшение', w / 2, h * 0.5, 18, PEER_INK, 'center', 800);
+      if (this.hostPhase === 0) r.label(t('Ждём ведущего'), w / 2, h * 0.5, 18, PEER_INK, 'center', 800);
+      else if (this.hostPhase === 3) r.label(t('Ведущий выбирает улучшение'), w / 2, h * 0.5, 18, PEER_INK, 'center', 800);
     }
     const ax = this.ax * w / worldW, ay = (this.ay + this.kick) * h / worldH;
     const reloading = this.reloading > 0;
@@ -1785,7 +1786,7 @@ export class BirdHunt implements Scene {
       r.ring(pax, pay, ring, 'rgba(8,18,28,0.8)', 4.2);
       r.ring(pax, pay, ring, PEER_INK, 1.8);
       r.circle(pax, pay, 2.8, PEER_INK);
-      r.label('Напарник', pax, pay - ring - 7, 10, PEER_INK, 'center', 800);
+      r.label(t('Напарник'), pax, pay - ring - 7, 10, PEER_INK, 'center', 800);
     }
 
     if (reloading) {
@@ -1821,10 +1822,10 @@ export class BirdHunt implements Scene {
         }
       }
     }
-    if (this.jamT > 0) r.juice('ЗАКЛИНИЛО', w / 2, h - 96, 15, '#ff8080', 0.6);
+    if (this.jamT > 0) r.juice(t('ЗАКЛИНИЛО'), w / 2, h - 96, 15, '#ff8080', 0.6);
 
     r.label(`${Math.floor(this.score)}`, 18, 30, 28, '#ffffff', 'left', 800);
-    r.label(`волна ${this.wave}`, 18, 55, 13, '#e6eeff');
+    r.label(t("волна {0}", { 0: (this.wave) }), 18, 55, 13, '#e6eeff');
     // До следующего улучшения: полоса и сколько очков осталось.
     {
       const span = this.nextUpgradeAt - this.prevUpgradeAt;
@@ -1834,9 +1835,9 @@ export class BirdHunt implements Scene {
       g.fillStyle = '#7dffb0';
       g.beginPath(); g.moveTo(24, 104); g.lineTo(30, 112); g.lineTo(26.5, 112); g.lineTo(26.5, 118); g.lineTo(21.5, 118); g.lineTo(21.5, 112); g.lineTo(18, 112); g.fill();
       r.bar(38, 102, 116, 7, f, ready ? '#ffd166' : '#7dffb0', 'rgba(255,255,255,0.12)');
-      r.text(ready ? 'улучшение после волны' : `ещё ${Math.max(0, Math.ceil(this.nextUpgradeAt - this.score))}`, 38, 118, 9.5, ready ? '#ffd166' : '#a9bde8', 'left', 600);
+      r.text(ready ? t('улучшение после волны') : t("ещё {0}", { 0: (Math.max(0, Math.ceil(this.nextUpgradeAt - this.score))) }), 38, 118, 9.5, ready ? '#ffd166' : '#a9bde8', 'left', 600);
     }
-    if (this.streak > 1) r.juice(`серия ×${this.streak}`, w / 2, this.boss ? 92 : 66, 14, '#ffd166', clamp(this.streak / 10, 0, 1));
+    if (this.streak > 1) r.juice(t("серия ×{0}", { 0: (this.streak) }), w / 2, this.boss ? 92 : 66, 14, '#ffd166', clamp(this.streak / 10, 0, 1));
 
     const low = this.timeLeft < 10;
     const tw = 150;
@@ -1845,7 +1846,7 @@ export class BirdHunt implements Scene {
 
     if (this.waveBanner > 0) {
       g.globalAlpha = clamp(this.waveBanner * 2, 0, 1) * clamp((1.6 - this.waveBanner) * 6, 0, 1);
-      r.label(`ВОЛНА ${this.wave}`, w / 2, h * 0.3, 26, '#ffffff', 'center', 800);
+      r.label(t("ВОЛНА {0}", { 0: (this.wave) }), w / 2, h * 0.3, 26, '#ffffff', 'center', 800);
       g.globalAlpha = 1;
     }
 
@@ -1922,7 +1923,7 @@ export class BirdHunt implements Scene {
       }
       g.restore();
       const remaining = attack.hits - this.windupHits;
-      r.label(remaining === 1 ? 'Нужно 1 попадание' : `Нужно ${remaining} попадания`,
+      r.label(remaining === 1 ? t('Нужно 1 попадание') : t("Нужно {0} попадания", { 0: (remaining) }),
         clamp(x, 84, this.arenaW - 84), y + radius + 26, 13, attack.color, 'center', 800);
     }
     if (this.shockT > 0 && this.bossKind === 1) {
@@ -1942,7 +1943,7 @@ export class BirdHunt implements Scene {
     const ch = this.choosing!;
     const k = clamp(ch.t * 4, 0, 1);
     r.roundRect(0, 0, w, h, 0, `rgba(5,7,16,${0.72 * k})`);
-    r.label(ch.rare ? '★ НАГРАДА ★' : 'УЛУЧШЕНИЕ', w / 2, h * 0.15, 18, ch.rare ? '#ffd166' : '#ffffff', 'center', 800);
+    r.label(ch.rare ? t('★ НАГРАДА ★') : t('УЛУЧШЕНИЕ'), w / 2, h * 0.15, 18, ch.rare ? '#ffd166' : '#ffffff', 'center', 800);
     const n = ch.options.length;
     const cw = Math.min(190, (w - 40) / 3 - 14), chh = Math.min(h * 0.56, 200);
     const hov = this.hovered();

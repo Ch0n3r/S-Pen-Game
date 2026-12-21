@@ -1,4 +1,5 @@
 import { duel } from '../core/Duel';
+import { t } from '../core/i18n';
 import { owns, Scene, SceneContext } from '../core/Engine';
 import { skinColor } from '../core/Shop';
 import { Shell } from '../core/Shell';
@@ -309,7 +310,7 @@ export class Shoal implements Scene {
     this.jellies = this.jellies.filter(j => !nearby(j));
     this.clearLure(lure);
     this.spawnRipple(lure.x, lure.y, radius, lure.color, 1);
-    this.popup(ctx, lure.x, lure.y, '+18 с', lure.color, 18);
+    this.popup(ctx, lure.x, lure.y, t('+18 с'), lure.color, 18);
   }
 
   private clearRipples() {
@@ -585,9 +586,9 @@ export class Shoal implements Scene {
     for (const lure of this.lures) this.clearLure(lure);
     const n = this.nurseries[this.local];
     this.shell.finish(ctx, {
-      title: this.tide > 1 ? 'Прилив завершён' : 'Время вышло',
+      title: this.tide > 1 ? t('Прилив завершён') : t('Время вышло'),
       score: n.score,
-      note: `Приливов: ${this.tide - 1}`,
+      note: t("Приливов: {0}", { 0: (this.tide - 1) }),
       win: this.paired ? n.score > this.nurseries[1 - this.local].score : this.tide >= 2,
     });
   }
@@ -989,14 +990,14 @@ export class Shoal implements Scene {
       }
       ctx.r.burst(x, y, 24, 180, color, 0.75);
       this.spawnRipple(x, y, 92, color, 0.85);
-      this.popup(ctx, x, y - 38, `Бонус прилива +${points}`, color, 17);
+      this.popup(ctx, x, y - 38, t("Бонус прилива +{0}", { 0: (points) }), color, 17);
     } else if (kind === 'spook') {
       if (player === this.local) {
         ctx.audio.hit();
         ctx.input.vibrate(21);
       }
       this.spawnRipple(x, y, this.aggroRadius() * this.calmFactor(player), REEF_RED, 0.48);
-      this.popup(ctx, x, y - 20, 'Стая вспугнута', REEF_RED, 14);
+      this.popup(ctx, x, y - 20, t('Стая вспугнута'), REEF_RED, 14);
     } else {
       const koi = fishKind === FishKind.Koi;
       if (player === this.local) {
@@ -1006,7 +1007,7 @@ export class Shoal implements Scene {
       const tint = koi ? GOLD : color;
       this.spawnRipple(x, y, 72, tint, 0.52);
       ctx.r.burst(x, y, 9, 105, tint, 0.42);
-      this.popup(ctx, x, y - 29, koi ? `+${points}  +2,5 с` : `+${points}`, tint, koi ? 16 : 14);
+      this.popup(ctx, x, y - 29, koi ? t("+{0}  +2,5 с", { 0: (points) }) : `+${points}`, tint, koi ? 16 : 14);
     }
   }
 
@@ -1580,7 +1581,7 @@ export class Shoal implements Scene {
     r.ctx.globalAlpha = a * 0.77;
     r.ring(this.surgeX, this.surgeY, radius, SURGE_LIGHT, 2.5);
     r.ring(this.surgeX, this.surgeY, radius * 0.8, SEA_GLASS, 1);
-    r.label('Резонанс', this.surgeX, this.surgeY - 24, 15, SURGE_LIGHT, 'center', 800);
+    r.label(t('Резонанс'), this.surgeX, this.surgeY - 24, 15, SURGE_LIGHT, 'center', 800);
     r.ctx.globalAlpha = 1;
   }
 
@@ -1746,9 +1747,9 @@ export class Shoal implements Scene {
 
     r.ui();
     r.panel(12, hudY, hudW, 34, 12, 0.66);
-    r.text(`Прилив ${this.tide}`, 22, hudY + 17, 12, color, 'left', 800);
+    r.text(t("Прилив {0}", { 0: (this.tide) }), 22, hudY + 17, 12, color, 'left', 800);
     r.text(String(n.score), 12 + hudW * 0.56, hudY + 17, 15, PAPER, 'center', 800);
-    r.text(`${Math.ceil(this.timeLeft)} с`, hudW, hudY + 17, 13.5, this.timeLeft <= 10 ? REEF_RED : PAPER, 'right', 800);
+    r.text(t("{0} с", { 0: (Math.ceil(this.timeLeft)) }), hudW, hudY + 17, 13.5, this.timeLeft <= 10 ? REEF_RED : PAPER, 'right', 800);
 
     if (this.shell.phase === 'playing') {
       const y = Math.max(60, this.waterY / this.h * h + 14);
@@ -1756,24 +1757,24 @@ export class Shoal implements Scene {
       if (waiting || !this.hasHovered) {
         const pw = Math.min(w - 24, 380);
         r.panel((w - pw) / 2, y, pw, 51, 11, 0.8);
-        const title = waiting ? (this.local === 0 ? 'Ждём второго игрока' : 'Ждём ведущего') : 'Держите перо над стеклом';
-        const hint = waiting ? 'Поле и таймер общие' : 'Ведите плавно, обходите медуз и барракуду';
+        const title = waiting ? (this.local === 0 ? t('Ждём второго игрока') : t('Ждём ведущего')) : t('Держите перо над стеклом');
+        const hint = waiting ? t('Поле и таймер общие') : t('Ведите плавно, обходите медуз и барракуду');
         r.text(title, w / 2, y + 16, 13, color, 'center', 800);
         r.text(hint, w / 2, y + 34, w < 310 ? 10 : 11.5, PAPER, 'center');
       } else if (this.tideBanner > 0) {
         const winnerColor = TEAM[this.tideWinner];
         g.globalAlpha = Math.min(1, this.tideBanner * 1.8);
-        r.label(`Прилив ${this.tide}`, w / 2, y + 8, 20, winnerColor, 'center', 800);
-        const hint = this.paired ? `P${this.tideWinner + 1} забрал бонус прилива` : 'Течение меняет направление';
+        r.label(t("Прилив {0}", { 0: (this.tide) }), w / 2, y + 8, 20, winnerColor, 'center', 800);
+        const hint = this.paired ? t("P{0} забрал бонус прилива", { 0: (this.tideWinner + 1) }) : t('Течение меняет направление');
         r.label(hint, w / 2, y + 30, 12, PAPER, 'center', 700);
         g.globalAlpha = 1;
       }
-      if (n.streak > 1) r.label(`Серия ×${n.streak}`, 22, lowHud ? hudY - 13 : hudY + 46, 11, color, 'left', 800);
+      if (n.streak > 1) r.label(t("Серия ×{0}", { 0: (n.streak) }), 22, lowHud ? hudY - 13 : hudY + 46, 11, color, 'left', 800);
     }
     if (w >= 370 && h >= 260 && !lowHud) {
-      r.text('Фонарики', w * 0.17, h - 15, 11, SEA_GLASS, 'center', 700);
-      r.text('Серебрянки', w * 0.39, h - 15, 11, SILVER, 'center', 700);
-      r.text('Жемчужный карп +2,5 с', w * 0.71, h - 15, 11, GOLD, 'center', 700);
+      r.text(t('Фонарики'), w * 0.17, h - 15, 11, SEA_GLASS, 'center', 700);
+      r.text(t('Серебрянки'), w * 0.39, h - 15, 11, SILVER, 'center', 700);
+      r.text(t('Жемчужный карп +2,5 с'), w * 0.71, h - 15, 11, GOLD, 'center', 700);
     }
     r.restore();
   }

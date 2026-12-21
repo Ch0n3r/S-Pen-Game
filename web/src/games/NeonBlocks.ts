@@ -1,4 +1,5 @@
 import { duel } from '../core/Duel';
+import { t } from '../core/i18n';
 import { Scene, SceneContext, owns } from '../core/Engine';
 import { drawGesture } from '../core/Gestures';
 import { Shell } from '../core/Shell';
@@ -69,10 +70,10 @@ function duelEffect(m: Record<string, unknown>): m is Record<string, unknown> & 
 }
 
 const DROP_INFO: Record<DropKind, { color: string; label: string; text: string }> = {
-  wide:  { color: '#5ad2ff', label: '↔', text: 'ШИРОКАЯ РАКЕТКА' },
-  multi: { color: '#ffd166', label: '●●', text: 'ТРИ ШАРА' },
-  life:  { color: '#ff7ab8', label: '♥', text: '+1 ЖИЗНЬ' },
-  slow:  { color: '#7dffb0', label: '∿', text: 'ЗАМЕДЛЕНИЕ' },
+  wide:  { color: '#5ad2ff', label: '↔', text: t('ШИРОКАЯ РАКЕТКА') },
+  multi: { color: '#ffd166', label: '●●', text: t('ТРИ ШАРА') },
+  life:  { color: '#ff7ab8', label: '♥', text: t('+1 ЖИЗНЬ') },
+  slow:  { color: '#7dffb0', label: '∿', text: t('ЗАМЕДЛЕНИЕ') },
 };
 const HP_COLORS = ['#5ad2ff', '#ffd166', '#ff7ab8'];
 
@@ -433,8 +434,8 @@ export class NeonBlocks implements Scene {
       this.overT += dt;
       if (this.overT > 0.9) {
         const win = this.online && this.lives > 0;
-        this.shell.finish(ctx, { title: win ? 'ПОБЕДА!' : 'ШАРЫ КОНЧИЛИСЬ', win,
-          score: this.score, note: `уровень ${this.level}` });
+        this.shell.finish(ctx, { title: win ? t('ПОБЕДА!') : t('ШАРЫ КОНЧИЛИСЬ'), win,
+          score: this.score, note: t("уровень {0}", { 0: (this.level) }) });
       }
     } else {
       this.updatePaddles(ctx, dt);
@@ -655,7 +656,7 @@ export class NeonBlocks implements Scene {
     b.vx += clamp(this.paddleVel, -900, 900) * 0.55;
     if (ctx.pen.button || this.holdCharge > 0.25) {
       b.fire = Math.min(3, Math.max(1, Math.floor(this.holdCharge * 2.5) + 1));
-      r.popup(b.x, py - 20, b.fire >= 3 ? '🔥 ОГНЕННЫЙ ШАР МАКС!' : '⚡ УСКОРЕНИЕ!', '#4ae8ff', 16);
+      r.popup(b.x, py - 20, b.fire >= 3 ? t('🔥 ОГНЕННЫЙ ШАР МАКС!') : t('⚡ УСКОРЕНИЕ!'), '#4ae8ff', 16);
       ctx.input.vibrate(30);
       r.burst(b.x, py, 14, 180, '#4ae8ff', 0.4);
     } else {
@@ -739,7 +740,7 @@ export class NeonBlocks implements Scene {
         if (mine) {
           input.vibrate(e.ch ? 30 : 8);
           if (e.ch) r.popup(e.x * w, (y - 20) / COURT_H * h,
-            e.f >= 3 ? '🔥 ОГНЕННЫЙ ШАР МАКС!' : '⚡ УСКОРЕНИЕ!', color, 16);
+            e.f >= 3 ? t('🔥 ОГНЕННЫЙ ШАР МАКС!') : t('⚡ УСКОРЕНИЕ!'), color, 16);
         }
         break;
       }
@@ -748,7 +749,7 @@ export class NeonBlocks implements Scene {
           audio.win();
           input.vibrate(35);
           r.flash('#7dffb0', 0.2);
-          r.popup(w / 2, h * 0.38, `ГОЛ! СОПЕРНИК −1 ЖИЗНЬ  +${e.g}`, '#7dffb0', 20);
+          r.popup(w / 2, h * 0.38, t("ГОЛ! СОПЕРНИК −1 ЖИЗНЬ  +{0}", { 0: (e.g) }), '#7dffb0', 20);
         }
         break;
       case 'life':
@@ -758,7 +759,7 @@ export class NeonBlocks implements Scene {
           input.vibrate(60);
           r.addShake(e.l === 0 ? 12 : 8);
           r.flash('#ff4060', 0.2);
-          r.popup(w / 2, h * 0.62, 'ПРОПУСК! −1 ЖИЗНЬ', '#ff4060', 20);
+          r.popup(w / 2, h * 0.62, t('ПРОПУСК! −1 ЖИЗНЬ'), '#ff4060', 20);
         } else this.pickupEffect(ctx, 'life');
         break;
       case 'pickup':
@@ -1071,26 +1072,26 @@ export class NeonBlocks implements Scene {
     r.label(`${this.level}`, w / 2, 24, 15, '#ffb3d6', 'center');
     r.ring(w / 2, 23.5, 13, 'rgba(255,179,214,0.6)', 1.5);
     if (this.combo >= (this.online ? 2 : 3)) {
-      r.juice(`комбо ×${this.combo}`, w / 2, h * 0.52, 16, '#ff7ab8', clamp(this.combo / 14, 0, 1));
+      r.juice(t("комбо ×{0}", { 0: (this.combo) }), w / 2, h * 0.52, 16, '#ff7ab8', clamp(this.combo / 14, 0, 1));
     }
 
     if (this.online) {
       // Keep the rival's lives clear of Shell's pause and score badge.
       const rivalHudX = w / 4;
-      r.label('СОПЕРНИК', rivalHudX, 14, 10, '#ffd166', 'center', 800);
+      r.label(t('СОПЕРНИК'), rivalHudX, 14, 10, '#ffd166', 'center', 800);
       for (let i = 0; i < this.rivalLives; i++) {
         r.label('♥', rivalHudX + (i - (this.rivalLives - 1) / 2) * 16, 28, 14, '#ffd166', 'center');
       }
 
       // Жизни игрока 1 (снизу слева)
-      r.label('ВЫ', 18, h - 28, 10, '#ff7ab8', 'left', 800);
+      r.label(t('ВЫ'), 18, h - 28, 10, '#ff7ab8', 'left', 800);
       for (let i = 0; i < this.lives; i++) r.label('♥', 18 + i * 16, h - 14, 14, '#ff7ab8', 'left');
 
       // Индикатор накопления заряда огненного шара
       if (this.holdCharge > 0.05) {
         const chargeRatio = clamp(this.holdCharge / 1.2, 0, 1);
         r.bar(w / 2 - 50, h * 0.72, 100, 6, chargeRatio, chargeRatio >= 1 ? '#ffcc00' : '#4ae8ff');
-        r.label('🔥 ЗАРЯДКА ОГНЯ', w / 2, h * 0.72 - 10, 11, '#4ae8ff', 'center', 800);
+        r.label(t('🔥 ЗАРЯДКА ОГНЯ'), w / 2, h * 0.72 - 10, 11, '#4ae8ff', 'center', 800);
       }
     } else {
       // Одиночный HUD: жизни справа вверху

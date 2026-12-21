@@ -1,4 +1,5 @@
 import { duel } from '../core/Duel';
+import { t } from '../core/i18n';
 import { Scene, SceneContext, owns } from '../core/Engine';
 import { skinColor } from '../core/Shop';
 import { Shell } from '../core/Shell';
@@ -13,10 +14,10 @@ interface Spinner { x: number; y: number; len: number; rot: number; spin: number
 /** Локация: набор цветов. Сменяются каждые ZONE_LEN пикселей пути. */
 interface Zone { name: string; sky: [string, string, string]; far: [string, string]; rock: [string, string]; rim: string; stone: string; sun: string; mote: string; }
 const ZONES: Zone[] = [
-  { name: 'НОЧНОЙ КАНЬОН', sky: ['#060818', '#0d1533', '#1a2a5c'], far: ['#0d1536', '#131d47'], rock: ['#1a2a5e', '#0c1434'], rim: '#6f8fe0', stone: '#46578f', sun: '#8fa8ff', mote: '#ffffff' },
-  { name: 'ЛАВОВЫЕ ПЕЩЕРЫ', sky: ['#140406', '#3a0d0a', '#7a2a10'], far: ['#240a0a', '#3a1210'], rock: ['#3a1512', '#150606'], rim: '#ff8a3c', stone: '#6a3a30', sun: '#ff7a3c', mote: '#ffb347' },
-  { name: 'ЛЕДНИК', sky: ['#0a2038', '#2a5f86', '#a8d8ea'], far: ['#1d4666', '#2f6a8e'], rock: ['#3f7fa6', '#173450'], rim: '#e6fbff', stone: '#8fc4dc', sun: '#ffffff', mote: '#ffffff' },
-  { name: 'РАССВЕТ', sky: ['#2a1c4a', '#7a3f70', '#e08a52'], far: ['#4a2c5e', '#5e3464'], rock: ['#3b2748', '#1c1226'], rim: '#ffb07a', stone: '#6a4a5e', sun: '#ffb070', mote: '#ffe2b0' },
+  { name: t('НОЧНОЙ КАНЬОН'), sky: ['#060818', '#0d1533', '#1a2a5c'], far: ['#0d1536', '#131d47'], rock: ['#1a2a5e', '#0c1434'], rim: '#6f8fe0', stone: '#46578f', sun: '#8fa8ff', mote: '#ffffff' },
+  { name: t('ЛАВОВЫЕ ПЕЩЕРЫ'), sky: ['#140406', '#3a0d0a', '#7a2a10'], far: ['#240a0a', '#3a1210'], rock: ['#3a1512', '#150606'], rim: '#ff8a3c', stone: '#6a3a30', sun: '#ff7a3c', mote: '#ffb347' },
+  { name: t('ЛЕДНИК'), sky: ['#0a2038', '#2a5f86', '#a8d8ea'], far: ['#1d4666', '#2f6a8e'], rock: ['#3f7fa6', '#173450'], rim: '#e6fbff', stone: '#8fc4dc', sun: '#ffffff', mote: '#ffffff' },
+  { name: t('РАССВЕТ'), sky: ['#2a1c4a', '#7a3f70', '#e08a52'], far: ['#4a2c5e', '#5e3464'], rock: ['#3b2748', '#1c1226'], rim: '#ffb07a', stone: '#6a4a5e', sun: '#ffb070', mote: '#ffe2b0' },
 ];
 interface Orb { x: number; y: number; taken: boolean; }
 type Pickup = Ring | Orb;
@@ -257,7 +258,7 @@ export class SkyDrifter implements Scene {
         this.shell.finish(ctx, {
           title: this.crashReason,
           score: this.score,
-          note: `${(this.distance / 1000).toFixed(2)} км`,
+          note: t("{0} км", { 0: ((this.distance / 1000).toFixed(2)) }),
         });
       }
       return;
@@ -368,7 +369,7 @@ export class SkyDrifter implements Scene {
         this.leverY = hitTop ? 0.3 : -0.3;
         this.breakShield(ctx);
       } else {
-        this.crash(ctx, 'СТЕНА КАНЬОНА');
+        this.crash(ctx, t('СТЕНА КАНЬОНА'));
         return;
       }
     }
@@ -383,7 +384,7 @@ export class SkyDrifter implements Scene {
           r.burst(rock.x, rock.y, 26, 320, '#8fd6ff', 0.7);
           this.breakShield(ctx);
         } else {
-          this.crash(ctx, 'СТОЛКНОВЕНИЕ');
+          this.crash(ctx, t('СТОЛКНОВЕНИЕ'));
           return;
         }
       }
@@ -400,7 +401,7 @@ export class SkyDrifter implements Scene {
           // Щит выталкивает за перекладину, чтобы не снять второй заряд тем же касанием.
           this.px = sp.x + sp.len + 34;
           this.breakShield(ctx);
-        } else { this.crash(ctx, 'ПЕРЕКЛАДИНА'); return; }
+        } else { this.crash(ctx, t('ПЕРЕКЛАДИНА')); return; }
       }
     }
 
@@ -445,7 +446,7 @@ export class SkyDrifter implements Scene {
         ctx.input.vibrate(28);
         r.addShake(5);
         r.burst((this.px + this.rival.x) / 2, (this.py + this.rival.y) / 2, 14, 220, '#aee4ff', 0.4);
-        r.popup(this.px, this.py - 24, 'ТОЛЧОК КРЫЛОМ!', '#aee4ff', 14);
+        r.popup(this.px, this.py - 24, t('ТОЛЧОК КРЫЛОМ!'), '#aee4ff', 14);
       }
 
       // Спутная струя (драфтинг за хвостом соперника)
@@ -460,7 +461,7 @@ export class SkyDrifter implements Scene {
         }
         if (this.draftTimer > 1.4) {
           this.draftTimer = 0;
-          r.popup(this.px, this.py - 24, '⚡ ДРАФТИНГ +СКОРОСТЬ!', '#7dffb0', 16);
+          r.popup(this.px, this.py - 24, t('⚡ ДРАФТИНГ +СКОРОСТЬ!'), '#7dffb0', 16);
           audio.pickup();
         }
       }
@@ -567,7 +568,7 @@ export class SkyDrifter implements Scene {
       this.shieldFlash = 0.5;
       this.score += 100;
       audio.pickup();
-      r.popup(pickup.x, pickup.y - 22, 'ЩИТ', '#8fd6ff');
+      r.popup(pickup.x, pickup.y - 22, t('ЩИТ'), '#8fd6ff');
       r.burst(pickup.x, pickup.y, 18, 200, '#8fd6ff', 0.5);
     }
   }
@@ -1144,16 +1145,16 @@ export class SkyDrifter implements Scene {
     r.ui();
     r.vignette(0.4);
     r.label(`${Math.floor(this.score)}`, 18, 30, 28, '#ffffff', 'left', 800);
-    r.label(`${(this.distance / 1000).toFixed(2)} км`, 18, 56, 13, '#a9bde8');
+    r.label(t("{0} км", { 0: ((this.distance / 1000).toFixed(2)) }), 18, 56, 13, '#a9bde8');
 
     // индикатор дуэли / дистанции соперника (только в дуэли)
     if (duel.connected && !this.rival.alive) {
-      r.label('СОПЕРНИК РАЗБИЛСЯ', ctx.w / 2, 30, 13, '#ffd166', 'center', 800);
+      r.label(t('СОПЕРНИК РАЗБИЛСЯ'), ctx.w / 2, 30, 13, '#ffd166', 'center', 800);
     } else if (this.hasLiveRival()) {
       const gap = this.px - this.rival.x;
       const leading = gap >= 0;
       const gapMeters = (Math.abs(gap) / 10).toFixed(0);
-      const duelText = leading ? `🥇 1-Е МЕСТО (+${gapMeters}м)` : `🥈 2-Е МЕСТО (−${gapMeters}м)`;
+      const duelText = leading ? t("🥇 1-Е МЕСТО (+{0}м)", { 0: (gapMeters) }) : t("🥈 2-Е МЕСТО (−{0}м)", { 0: (gapMeters) });
       r.label(duelText, ctx.w / 2, 30, 13, leading ? '#7dffb0' : '#ffd166', 'center', 800);
     }
     if (this.combo > 1) {
@@ -1174,7 +1175,7 @@ export class SkyDrifter implements Scene {
       this.overheated ? '#ff4d4d' : this.heat > 0.7 ? '#ff9f5a' : '#5ad2ff', 'rgba(8,12,26,0.6)');
     const kmh = Math.round(this.speed * 1.8);
     const spdCol = this.overheated ? '#ff6b6b' : this.boosting ? '#ffae73' : '#cfe0ff';
-    const spdLabel = this.overheated ? `${kmh} км/ч · ПЕРЕГРЕВ` : this.boosting ? `${kmh} км/ч · ФОРСАЖ` : `${kmh} км/ч`;
+    const spdLabel = this.overheated ? t("{0} км/ч · ПЕРЕГРЕВ", { 0: (kmh) }) : this.boosting ? t("{0} км/ч · ФОРСАЖ", { 0: (kmh) }) : t("{0} км/ч", { 0: (kmh) });
     r.label(spdLabel, bx + bw, by + 20, 11, spdCol, 'right', 700);
 
     // положение рычагов: точка в кружке — тангаж по вертикали, ход по горизонтали

@@ -1,4 +1,5 @@
 import { SceneContext, persist } from './Engine';
+import { t } from './i18n';
 import { clamp, TAU } from './math';
 import { duel } from './Duel';
 import { drawGesture, drawHelpRow, GameHelp, helpFor } from './Gestures';
@@ -533,7 +534,7 @@ export class Shell {
     let y = divY + (compact ? 22 : 28);
 
     if (paused) {
-      r.text('ПАУЗА', cx, y + (compact ? 8 : 14), compact ? 26 : 32, PAPER, 'center', 800);
+      r.text(t('ПАУЗА'), cx, y + (compact ? 8 : 14), compact ? 26 : 32, PAPER, 'center', 800);
       if (this.mode === 'air' && this.penQuiet) {
         const qw = pw - 36;
         const qx = cx - qw / 2;
@@ -543,8 +544,8 @@ export class Shell {
         g.strokeStyle = 'rgba(255, 174, 115, 0.45)';
         g.lineWidth = 1;
         g.stroke();
-        r.text('перо не отвечает — возможно, село', cx, qy + qh * 0.36, 12, COPPER, 'center', 700);
-        r.text('вставь его в телефон на минуту', cx, qy + qh * 0.72, 10.5, 'rgba(235, 242, 234, 0.78)', 'center', 500);
+        r.text(t('перо не отвечает — возможно, село'), cx, qy + qh * 0.36, 12, COPPER, 'center', 700);
+        r.text(t('вставь его в телефон на минуту'), cx, qy + qh * 0.72, 10.5, 'rgba(235, 242, 234, 0.78)', 'center', 500);
       }
     } else if (this.over) {
       const o = this.over;
@@ -558,24 +559,24 @@ export class Shell {
       if (this.newRecord) {
         const blink = 0.78 + Math.sin(this.t * 7) * 0.22;
         g.globalAlpha = blink;
-        r.text('★ НОВЫЙ РЕКОРД ★', cx, y, 13.5, '#ffd166', 'center', 800);
+        r.text(t('★ НОВЫЙ РЕКОРД ★'), cx, y, 13.5, '#ffd166', 'center', 800);
         g.globalAlpha = 1;
       } else {
-        r.text(`рекорд ${best}`, cx, y, 12.5, 'rgba(235, 242, 234, 0.62)', 'center', 600);
+        r.text(t("рекорд {0}", { 0: (best) }), cx, y, 12.5, 'rgba(235, 242, 234, 0.62)', 'center', 600);
       }
       y += compact ? 18 : 22;
 
       const earned = ctx.save.coins - this.coinsAtStart;
       const mine = Math.floor(o.score);
       const verdict = !duel.connected ? ''
-        : !duel.oppDone ? `${duel.peerName} ещё играет: ${duel.oppScore}`
-        : mine > duel.oppScore ? `ПОБЕДА над ${duel.peerName} (${duel.oppScore})`
-        : mine < duel.oppScore ? `${duel.peerName} победил: ${duel.oppScore}`
-        : `ничья с ${duel.peerName}`;
-      const adWarning = this.waitingAd && this.adOverdue ? 'реклама не отвечает — начните заново'
-        : this.adNote > 0 ? 'ролик закрыт раньше времени' : '';
+        : !duel.oppDone ? t("{0} ещё играет: {1}", { 0: (duel.peerName), 1: (duel.oppScore) })
+        : mine > duel.oppScore ? t("ПОБЕДА над {0} ({1})", { 0: (duel.peerName), 1: (duel.oppScore) })
+        : mine < duel.oppScore ? t("{0} победил: {1}", { 0: (duel.peerName), 1: (duel.oppScore) })
+        : t("ничья с {0}", { 0: (duel.peerName) });
+      const adWarning = this.waitingAd && this.adOverdue ? t('реклама не отвечает — начните заново')
+        : this.adNote > 0 ? t('ролик закрыт раньше времени') : '';
       const note = adWarning
-        || [verdict || o.note, earned > 0 ? `+${earned} монет` : ''].filter(Boolean).join('  ·  ');
+        || [verdict || o.note, earned > 0 ? t("+{0} монет", { 0: (earned) }) : ''].filter(Boolean).join('  ·  ');
       if (note) {
         const nSize = r.textWidth(note, 11.5, 600) > pw - 32 ? 10 : 11.5;
         r.text(note, cx, y, nSize, adWarning ? COPPER : SEA_GLASS, 'center', 600);
@@ -596,12 +597,12 @@ export class Shell {
       g.lineTo(rb.x + 30, rb.y + rb.h / 2);
       g.lineTo(rb.x + 18, rb.y + rb.h / 2 + 7);
       g.fill();
-      r.text(this.waitingAd ? 'РЕКЛАМА…' : 'ВОЗРОДИТЬСЯ', rb.x + rb.w / 2 + 6, rb.y + rb.h / 2 - 6, 14, INK, 'center', 800);
-      r.text('продолжить с этим счётом · за рекламу', rb.x + rb.w / 2 + 6, rb.y + rb.h / 2 + 10, 9.5, 'rgba(16, 40, 58, 0.80)', 'center', 600);
+      r.text(this.waitingAd ? t('РЕКЛАМА…') : t('ВОЗРОДИТЬСЯ'), rb.x + rb.w / 2 + 6, rb.y + rb.h / 2 - 6, 14, INK, 'center', 800);
+      r.text(t('продолжить с этим счётом · за рекламу'), rb.x + rb.w / 2 + 6, rb.y + rb.h / 2 + 10, 9.5, 'rgba(16, 40, 58, 0.80)', 'center', 600);
     }
 
-    this.button(ctx, this.leftBox, paused ? 'ПРОДОЛЖИТЬ' : 'ЕЩЁ РАЗ', this.info.color, true);
-    this.button(ctx, this.rightBox, 'В МЕНЮ', PAPER, false);
+    this.button(ctx, this.leftBox, paused ? t('ПРОДОЛЖИТЬ') : t('ЕЩЁ РАЗ'), this.info.color, true);
+    this.button(ctx, this.rightBox, t('В МЕНЮ'), PAPER, false);
 
     // В воздушном режиме (air) показываем значок кнопки стилуса, если хватает ширины кнопки.
     if (this.mode === 'air' && this.leftBox.w >= 165) {

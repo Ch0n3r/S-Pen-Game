@@ -1,3 +1,4 @@
+import { t } from './i18n';
 /**
  * ДУЭЛЬ — игра вдвоём на двух телефонах рядом.
  *
@@ -76,7 +77,7 @@ export class Duel {
     let name = '';
     try { name = localStorage.getItem('spen-arcade-name') ?? ''; } catch { /* нет хранилища */ }
     if (!name) {
-      name = `Игрок ${100 + Math.floor(Math.random() * 900)}`;
+      name = `${t('Игрок')} ${100 + Math.floor(Math.random() * 900)}`;
       try { localStorage.setItem('spen-arcade-name', name); } catch { /* нет хранилища */ }
     }
     this.myName = name;
@@ -250,7 +251,7 @@ export class Duel {
     let e: Record<string, unknown>;
     try { e = JSON.parse(json); } catch { return; }
     if (!e || typeof e !== 'object' || Array.isArray(e)) return;
-    const id = String(e.id ?? ''), name = String(e.name ?? 'Игрок').slice(0, 24);
+    const id = String(e.id ?? ''), name = String(e.name ?? t('Игрок')).slice(0, 24);
     switch (e.t) {
       case 'found':
         if (!this.peers.some(p => p.id === id)) this.peers.push({ id, name });

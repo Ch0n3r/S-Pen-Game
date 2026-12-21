@@ -1,4 +1,5 @@
 import { owns, Scene, SceneContext } from '../core/Engine';
+import { t } from '../core/i18n';
 import { duel } from '../core/Duel';
 import { Shell } from '../core/Shell';
 import { skinColor } from '../core/Shop';
@@ -737,8 +738,8 @@ export class Regatta implements Scene {
             duel.oppDone = true; // Both boats share the same finish time.
           }
           this.shell.finish(ctx, {
-            title: 'РЕГАТА ЗАВЕРШЕНА', score: b.score,
-            note: `этап ${this.stage} · буйков ${b.cleared}`,
+            title: t('РЕГАТА ЗАВЕРШЕНА'), score: b.score,
+            note: t("этап {0} · буйков {1}", { 0: (this.stage), 1: (b.cleared) }),
           });
         }
       }
@@ -980,7 +981,7 @@ export class Regatta implements Scene {
     this.spawnRipple(x, y, 58, color);
     ctx.r.burst(x, y, 14, 170, color, 0.55);
     if (this.multiplayer) {
-      ctx.r.popup(x, y - 24, `P${p + 1}  +${gain - LEAD_BONUS}${streak}  ·  Лидер +${LEAD_BONUS}`, color, 14);
+      ctx.r.popup(x, y - 24, t("P{0}  +{1}{2}  ·  Лидер +{3}", { 0: (p + 1), 1: (gain - LEAD_BONUS), 2: (streak), 3: (LEAD_BONUS) }), color, 14);
     } else {
       ctx.r.popup(x, y - 20, `+${gain}${streak}`, combo >= 3 ? COL_APRICOT : color, 15);
     }
@@ -998,7 +999,7 @@ export class Regatta implements Scene {
     this.spawnRipple(x, y, what === 'lily' ? 33 : 51, color);
     if (what === 'reef') {
       ctx.r.burst(x, y, 11, 125, color, 0.44);
-      ctx.r.popup(x, y - 25, `Риф −${String(loss).replace('.', ',')} с`, color, 15);
+      ctx.r.popup(x, y - 25, t("Риф −{0} с", { 0: (String(loss).replace('.', ',')) }), color, 15);
       ctx.audio.thud();
       if (p === this.player) ctx.input.vibrate(34);
     } else {
@@ -1011,7 +1012,7 @@ export class Regatta implements Scene {
     this.stageBannerT = 1.6;
     ctx.r.flash(COL_SEAGLASS, 0.15);
     const title = this.multiplayer ? `P${p + 1}  +${bonus}` : `+${bonus}`;
-    ctx.r.popup(this.worldW * 0.5, this.worldH * 0.36, `ЭТАП ${stage}  ${title}`, teamColor(p), 19);
+    ctx.r.popup(this.worldW * 0.5, this.worldH * 0.36, t("ЭТАП {0}  {1}", { 0: (stage), 1: (title) }), teamColor(p), 19);
     ctx.audio.win();
   }
 
@@ -1848,15 +1849,15 @@ export class Regatta implements Scene {
     r.ui();
     r.panel(12, y, panelW, 42, 12, 0.72);
     r.text(score, 24, y + 14, 17, this.multiplayer ? teamColor(this.player) : COL_PAPER, 'left', 800);
-    r.text(`Этап ${this.stage} · Буй ${this.nextBuoy + 1}/${this.buoys.length}`,
+    r.text(t("Этап {0} · Буй {1}/{2}", { 0: (this.stage), 1: (this.nextBuoy + 1), 2: (this.buoys.length) }),
       24, y + 31, 10.5, COL_SEAGLASS, 'left', 600);
-    r.text(`${this.timeLeft.toFixed(1)} с`, timerX, y + 15, 16, urgent ? COL_REEF : COL_PAPER, 'center', 800);
+    r.text(t("{0} с", { 0: (this.timeLeft.toFixed(1)) }), timerX, y + 15, 16, urgent ? COL_REEF : COL_PAPER, 'center', 800);
     r.bar(timerX - 26, y + 30, 52, 4, this.timeLeft / this.startTime, urgent ? COL_REEF : COL_SEAGLASS);
 
     if (this.shell.phase === 'playing' && !this.over) {
       const waiting = this.multiplayer && (this.guest ? !this.hostOpen : !this.guestRig);
-      const hint = waiting ? (this.guest ? 'Ждём старт от ведущего' : 'Ждём второй кораблик')
-        : this.hasMoved ? '' : 'Смахни от своего кораблика к бую 1';
+      const hint = waiting ? (this.guest ? t('Ждём старт от ведущего') : t('Ждём второй кораблик'))
+        : this.hasMoved ? '' : t('Смахни от своего кораблика к бую 1');
       if (hint) {
         const pw = Math.min(w - 28, r.textWidth(hint, 12.5, 600) + 28);
         const hintY = low ? h - 94 : h - 46;
@@ -1867,8 +1868,8 @@ export class Regatta implements Scene {
 
     if (this.stageBannerT > 0) {
       r.ctx.globalAlpha = clamp(this.stageBannerT, 0, 1);
-      r.label(`Этап ${this.stage}`, w * 0.5, h * 0.24, 24, COL_SEAGLASS, 'center', 800);
-      const tip = this.stage === 2 ? 'Вихри: скользи вдоль обода' : this.stage === 3 ? 'Буйки дрейфуют' : '';
+      r.label(t("Этап {0}", { 0: (this.stage) }), w * 0.5, h * 0.24, 24, COL_SEAGLASS, 'center', 800);
+      const tip = this.stage === 2 ? t('Вихри: скользи вдоль обода') : this.stage === 3 ? t('Буйки дрейфуют') : '';
       if (tip) r.label(tip, w * 0.5, h * 0.24 + 24, 13, COL_PAPER, 'center', 700);
       r.ctx.globalAlpha = 1;
     }

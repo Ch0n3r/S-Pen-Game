@@ -1,4 +1,5 @@
 import { ArcadeMode, GAMES, MODE_LABEL } from '../core/ArcadeCatalog';
+import { t } from '../core/i18n';
 import { drawGun } from '../core/GunArt';
 import { Scene, SceneContext, gameUnlocked, persist, unlockGame } from '../core/Engine';
 import { GAME_PRICES } from '../core/version';
@@ -190,7 +191,7 @@ export class Hub implements Scene {
       }
       if (hit(btns.duel, px, py, 4)) {
         this.duelOpen = true;
-        this.duelNote = duel.available ? '' : 'Игра вдвоём работает в приложении на телефоне';
+        this.duelNote = duel.available ? '' : t('Игра вдвоём работает в приложении на телефоне');
         if (duel.available && duel.state === 'off') duel.search();
         ctx.audio.tick();
         return;
@@ -487,8 +488,8 @@ export class Hub implements Scene {
     r.roundRect(0, 0, w, h, 0, 'rgba(6,16,24,0.84)');
     r.roundRect(g.px, g.py, g.pw, g.ph, 20, INK_BG);
     r.roundRect(g.px, g.py, g.pw, g.ph, 20, SEA_GLASS, true);
-    r.text('ИГРА ВДВОЁМ', w / 2, g.py + 28, 16, SEA_GLASS, 'center', 800);
-    r.text(`ты — ${duel.myName} · живая игра вдвоём на одном поле в любой мини-игре`, w / 2, g.py + 50, 10.5, '#9ec3d4', 'center', 500);
+    r.text(t('ИГРА ВДВОЁМ'), w / 2, g.py + 28, 16, SEA_GLASS, 'center', 800);
+    r.text(t("ты — {0} · живая игра вдвоём на одном поле в любой мини-игре", { 0: (duel.myName) }), w / 2, g.py + 50, 10.5, '#9ec3d4', 'center', 500);
     const btnY = g.py + g.ph - 54;
     const button = (x: number, bw: number, label: string, color: string, primary: boolean) => {
       r.roundRect(x, btnY, bw, 40, 12, primary ? color : 'rgba(18,46,64,0.95)');
@@ -496,25 +497,25 @@ export class Hub implements Scene {
       r.text(label, x + bw / 2, btnY + 21, 13.5, primary ? '#091a26' : color, 'center', 800);
     };
     if (this.duelNote || duel.error) {
-      r.text(this.duelNote || `не получилось: ${duel.error}`, w / 2, h / 2, 12.5, APRICOT, 'center', 600);
+      r.text(this.duelNote || t("не получилось: {0}", { 0: (duel.error) }), w / 2, h / 2, 12.5, APRICOT, 'center', 600);
       return;
     }
     if (duel.incoming) {
-      r.text(`${duel.incoming.name} зовёт играть`, w / 2, h / 2 - 10, 16, PAPER_WHITE, 'center', 800);
-      button(g.px + 20, g.pw / 2 - 28, 'ПРИНЯТЬ', SEA_GLASS, true);
-      button(w / 2 + 8, g.pw / 2 - 28, 'НЕТ', '#8ab4c9', false);
+      r.text(t("{0} зовёт играть", { 0: (duel.incoming.name) }), w / 2, h / 2 - 10, 16, PAPER_WHITE, 'center', 800);
+      button(g.px + 20, g.pw / 2 - 28, t('ПРИНЯТЬ'), SEA_GLASS, true);
+      button(w / 2 + 8, g.pw / 2 - 28, t('НЕТ'), '#8ab4c9', false);
       return;
     }
     if (duel.connected) {
-      r.text(`соперник: ${duel.peerName}`, w / 2, h / 2 - 22, 17, PAPER_WHITE, 'center', 800);
-      r.text('запусти любую игру — она откроется у обоих', w / 2, h / 2 + 4, 12, '#9ec3d4', 'center', 500);
-      button(g.px + 20, g.pw - 40, 'ОТКЛЮЧИТЬСЯ', '#ff8a8a', false);
+      r.text(t("соперник: {0}", { 0: (duel.peerName) }), w / 2, h / 2 - 22, 17, PAPER_WHITE, 'center', 800);
+      r.text(t('запусти любую игру — она откроется у обоих'), w / 2, h / 2 + 4, 12, '#9ec3d4', 'center', 500);
+      button(g.px + 20, g.pw - 40, t('ОТКЛЮЧИТЬСЯ'), '#ff8a8a', false);
       return;
     }
     if (!duel.peers.length) {
       const dots = '.'.repeat(1 + (Math.floor(this.t * 2) % 3));
-      r.text(`ищу телефоны рядом${dots}`, w / 2, h / 2, 14, PAPER_WHITE, 'center', 600);
-      r.text('на втором телефоне тоже открой «игру вдвоём»', w / 2, h / 2 + 22, 11, '#8ab4c9', 'center', 500);
+      r.text(t("ищу телефоны рядом{0}", { 0: (dots) }), w / 2, h / 2, 14, PAPER_WHITE, 'center', 600);
+      r.text(t('на втором телефоне тоже открой «игру вдвоём»'), w / 2, h / 2 + 22, 11, '#8ab4c9', 'center', 500);
       return;
     }
     duel.peers.slice(0, 4).forEach((p, i) => {
@@ -523,7 +524,7 @@ export class Hub implements Scene {
       r.roundRect(g.px + 16, y + 3, g.pw - 32, g.rowH - 6, 10, waiting ? 'rgba(160,242,219,0.18)' : 'rgba(235,242,234,0.06)');
       r.circle(g.px + 36, y + g.rowH / 2, 5, SEA_GLASS);
       r.text(p.name, g.px + 52, y + g.rowH / 2, 14, PAPER_WHITE, 'left', 700);
-      r.text(waiting ? 'ждём ответа…' : 'пригласить', g.px + g.pw - 30, y + g.rowH / 2, 11.5, waiting ? SEA_GLASS : '#8ab4c9', 'right', 600);
+      r.text(waiting ? t('ждём ответа…') : t('пригласить'), g.px + g.pw - 30, y + g.rowH / 2, 11.5, waiting ? SEA_GLASS : '#8ab4c9', 'right', 600);
     });
   }
 
@@ -982,7 +983,7 @@ export class Hub implements Scene {
         r.circle(x + cw / 2 - r.textWidth(`${it.price}`, 12.5, 800) / 2 - 4, py + ph / 2, 4, can ? '#1d1204' : '#8ab4c9');
       } else {
         const on = worn || !it.slot;
-        const label = it.slot ? (worn ? 'надето' : 'надеть') : 'куплено';
+        const label = it.slot ? (worn ? t('надето') : t('надеть')) : t('куплено');
         r.roundRect(px, py, pw, ph, ph / 2, on ? 'rgba(160,242,219,0.2)' : 'rgba(235,242,234,0.1)');
         r.text(label, x + cw / 2, py + ph / 2 + 0.5, 11.5, on ? SEA_GLASS : PAPER_WHITE, 'center', 700);
       }
@@ -1003,11 +1004,11 @@ export class Hub implements Scene {
     r.roundRect(px, py, pw, ph, 20, sel.color, true);
 
     if (this.shopOpen) {
-      r.text('МАГАЗИН', w / 2, py + 30, 16, sel.color, 'center', 800);
+      r.text(t('МАГАЗИН'), w / 2, py + 30, 16, sel.color, 'center', 800);
       const items: ['moveX' | 'press' | 'moveY', string][] = [
-        ['moveX', 'выбрать'],
-        ['press', 'купить · надеть'],
-        ['moveY', 'держи вверх — назад'],
+        ['moveX', t('выбрать')],
+        ['press', t('купить · надеть')],
+        ['moveY', t('держи вверх — назад')],
       ];
       items.forEach(([gk, label], i) => {
         const x = w / 2 + (i - 1) * Math.min(140, (pw - 30) / 3);
@@ -1028,12 +1029,12 @@ export class Hub implements Scene {
     }
 
     if (sel.id === 'shoal') {
-      r.text('Коснись карточки, чтобы начать', w / 2, py + ph - 32, 12, '#9ec3d4', 'center', 600);
+      r.text(t('Коснись карточки, чтобы начать'), w / 2, py + ph - 32, 12, '#9ec3d4', 'center', 600);
       return;
     }
     const row: ['moveX' | 'press' | 'moveY', string][] = this.items.length > 0
-      ? [['moveX', 'листать'], ['press', 'играть'], ['moveY', 'держи вниз — магазин']]
-      : [['moveX', 'листать'], ['press', 'играть']];
+      ? [['moveX', t('листать')], ['press', t('играть')], ['moveY', t('держи вниз — магазин')]]
+      : [['moveX', t('листать')], ['press', t('играть')]];
     const span = Math.min(150, (pw - 24) / row.length);
     row.forEach(([gk, label], i) => {
       const x = w / 2 + (i - (row.length - 1) / 2) * span;

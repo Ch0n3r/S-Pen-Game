@@ -1,0 +1,28 @@
+import assert from 'node:assert/strict';
+import { before, after, it } from 'node:test';
+import { createServer } from 'vite';
+import { serverOptions } from './peer-fixture.mjs';
+
+let vite, i18n;
+before(async () => {
+  vite = await createServer(serverOptions());
+  i18n = await vite.ssrLoadModule('/src/core/i18n.ts');
+});
+after(async () => { await vite?.close(); });
+
+it('translates interface strings and falls back to Russian when a key is unknown', () => {
+  i18n.setLang('ru');
+  assert.equal(i18n.t('ИГРАТЬ'), 'ИГРАТЬ');
+  i18n.setLang('en');
+  assert.equal(i18n.t('ИГРАТЬ'), 'PLAY');
+  assert.equal(i18n.t('нет такого ключа'), 'нет такого ключа');
+  assert.equal(i18n.t('ВОЛНА {0}', { 0: 3 }), 'WAVE 3');
+  i18n.setLang('ru');
+  assert.equal(i18n.getLang(), 'ru');
+});
+
+it('accepts only supported language codes in saved data', () => {
+  assert.equal(i18n.normalizeLang('en'), 'en');
+  assert.equal(i18n.normalizeLang('de'), '');
+  assert.equal(i18n.normalizeLang(undefined), '');
+});

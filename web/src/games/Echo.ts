@@ -1,4 +1,5 @@
 import { Scene, SceneContext, owns } from '../core/Engine';
+import { t } from '../core/i18n';
 import { duel } from '../core/Duel';
 import { Shell } from '../core/Shell';
 import { clamp, damp, makeRng, TAU } from '../core/math';
@@ -19,13 +20,13 @@ interface FossilMeta {
 }
 
 const FOSSILS: readonly FossilMeta[] = [
-  { kind: 'ammonite',  name: 'АММОНИТ',      short: 'Аммонит' },
-  { kind: 'trilobite', name: 'ТРИЛОБИТ',     short: 'Трилобит' },
-  { kind: 'belemnite', name: 'БЕЛЕМНИТ',     short: 'Белемнит' },
-  { kind: 'crinoid',   name: 'МОРСКАЯ ЛИЛИЯ', short: 'Лилия' },
-  { kind: 'tooth',     name: 'ЗУБ АКУЛЫ',    short: 'Зуб' },
-  { kind: 'fish',      name: 'СКЕЛЕТ РЫБЫ',  short: 'Скелет' },
-  { kind: 'coral',     name: 'ВЕЕРНЫЙ КОРАЛЛ', short: 'Коралл' },
+  { kind: 'ammonite',  name: t('АММОНИТ'),      short: t('Аммонит') },
+  { kind: 'trilobite', name: t('ТРИЛОБИТ'),     short: t('Трилобит') },
+  { kind: 'belemnite', name: t('БЕЛЕМНИТ'),     short: t('Белемнит') },
+  { kind: 'crinoid',   name: t('МОРСКАЯ ЛИЛИЯ'), short: t('Лилия') },
+  { kind: 'tooth',     name: t('ЗУБ АКУЛЫ'),    short: t('Зуб') },
+  { kind: 'fish',      name: t('СКЕЛЕТ РЫБЫ'),  short: t('Скелет') },
+  { kind: 'coral',     name: t('ВЕЕРНЫЙ КОРАЛЛ'), short: t('Коралл') },
 ];
 
 const FOSSIL_BY_KIND: Record<FossilKind, FossilMeta> = {
@@ -734,7 +735,7 @@ export class Echo implements Scene {
       const dx = cw * (0.14 + rng() * 0.72);
       const dy = ch * (0.22 + rng() * 0.68);
       const depth = baseDepth + Math.floor(rng() * 140);
-      g.fillText(`−${depth}м`, dx, dy);
+      g.fillText(t("−{0}м", { 0: (depth) }), dx, dy);
     }
 
     // Небольшая роза ветров в правом нижнем углу
@@ -753,7 +754,7 @@ export class Echo implements Scene {
     g.stroke();
     g.fillStyle = 'rgba(158, 216, 255, 0.35)';
     g.font = '700 8px "Inter", "Segoe UI", system-ui, sans-serif';
-    g.fillText('С', 0, -23);
+    g.fillText(t('С'), 0, -23);
     g.restore();
   }
 
@@ -1067,12 +1068,12 @@ export class Echo implements Scene {
     }
     ctx.r.burst(x + s.x * scale, y + s.y * scale, 15, 175 * scale, color, 0.55);
     ctx.r.popup(x + s.x * scale, y + (s.y - s.r - 8) * scale,
-      mine ? amber ? `Янтарь +${AMBER_COINS} монет` : `+${points}` : 'Находка соперника', color, 14);
+      mine ? amber ? t("Янтарь +{0} монет", { 0: (AMBER_COINS) }) : `+${points}` : t('Находка соперника'), color, 14);
     this.pings.push({ x: s.x, y: s.y, t: 0, maxT: 0.75, maxR: s.r * 2.8, color });
     if (this.boardClearT > 0) {
-      const bonus = extraTime > 0 ? ` · +${Math.ceil(extraTime)} с` : '';
+      const bonus = extraTime > 0 ? t(" · +{0} с", { 0: (Math.ceil(extraTime)) }) : '';
       if (mine) ctx.audio.win();
-      ctx.r.popup(ctx.w / 2, ctx.h * 0.42, `Сектор ${this.board} изучен${bonus}`, BLUE, 16);
+      ctx.r.popup(ctx.w / 2, ctx.h * 0.42, t("Сектор {0} изучен{1}", { 0: (this.board), 1: (bonus) }), BLUE, 16);
     }
   }
 
@@ -1088,9 +1089,9 @@ export class Echo implements Scene {
     this.over = true;
     for (const p of this.pilots) dropLens(p);
     this.shell.finish(ctx, {
-      title: 'ЭКСПЕДИЦИЯ ЗАВЕРШЕНА',
+      title: t('ЭКСПЕДИЦИЯ ЗАВЕРШЕНА'),
       score: this.self.score,
-      note: `сектор ${this.board} · образцов ${this.self.finds}`,
+      note: t("сектор {0} · образцов {1}", { 0: (this.board), 1: (this.self.finds) }),
       win: this.linked ? this.self.score > this.peer.score : this.self.finds >= 4,
     });
   }
@@ -1561,16 +1562,16 @@ export class Echo implements Scene {
     if (target) {
       const meta = FOSSIL_BY_KIND[target.kind];
       drawFossilGlyph(r.ctx, target.kind, narrow ? 30 : 37, top + 26, narrow ? 13 : 18, BLUE, 'rgba(158,216,255,0.15)');
-      r.text('Образец', narrow ? 49 : 64, top + 14, 10, BLUE, 'left', 700);
+      r.text(t('Образец'), narrow ? 49 : 64, top + 14, 10, BLUE, 'left', 700);
       r.text(narrow ? meta.short : meta.name, narrow ? 49 : 64, top + 34, narrow ? 11.5 : 13, '#EBF2EA', 'left', 800);
     } else {
-      r.text('Сектор изучен', 22, top + 26, 12, MINT, 'left', 800);
+      r.text(t('Сектор изучен'), 22, top + 26, 12, MINT, 'left', 800);
     }
-    r.label(`${Math.ceil(this.timeLeft)} с`, timerX, top + 16, 17, timerColor, 'center', 800);
+    r.label(t("{0} с", { 0: (Math.ceil(this.timeLeft)) }), timerX, top + 16, 17, timerColor, 'center', 800);
     r.bar(timerX - barW / 2, top + 33, barW, 5, this.timeLeft / this.maxTime, timerColor, 'rgba(235,242,234,0.14)');
     r.label(String(this.self.score), right - 10, top + 15, 16, '#EBF2EA', 'right', 800);
     const progress = `${this.targetIdx}/${targetCountFor(this.board)}`;
-    r.text(narrow ? `С${this.board} · ${progress}` : `Сектор ${this.board} · ${progress}`,
+    r.text(narrow ? t("С{0} · {1}", { 0: (this.board), 1: (progress) }) : t("Сектор {0} · {1}", { 0: (this.board), 1: (progress) }),
       right - 10, top + 35, 10, MINT, 'right', 700);
 
     if (this.shell.phase === 'playing' && !this.over) {
@@ -1578,45 +1579,45 @@ export class Echo implements Scene {
       const contact = ctx.input.surface.phase === 'contact' || (this.contactHintT > 0 && !this.self.on);
       const warning = this.self.warning > 0;
       if (contact) {
-        title = 'Приподними перо над экраном';
-        detail = 'Касание сбрасывает удержание';
+        title = t('Приподними перо над экраном');
+        detail = t('Касание сбрасывает удержание');
         color = COPPER;
       } else if (!this.hasHovered) {
-        title = 'Наведи перо над картой, не касаясь экрана';
-        detail = 'Таймер пойдёт после первого наведения';
+        title = t('Наведи перо над картой, не касаясь экрана');
+        detail = t('Таймер пойдёт после первого наведения');
       } else if (this.linked && this.seat === 1 && !this.hostPlaying) {
-        title = 'Ждём продолжения у ведущего';
+        title = t('Ждём продолжения у ведущего');
       } else if (warning) {
-        title = 'Ложный сигнал · отведи перо';
-        detail = 'Всплеск отнимет 3 секунды';
+        title = t('Ложный сигнал · отведи перо');
+        detail = t('Всплеск отнимет 3 секунды');
         color = COPPER;
       } else if (this.self.surge.time > 0 || this.peer.surge.time > 0) {
-        title = 'Всплеск мути · −3 с';
-        detail = 'В зоне всплеска сонар временно слеп';
+        title = t('Всплеск мути · −3 с');
+        detail = t('В зоне всплеска сонар временно слеп');
         color = COPPER;
       } else if (cross) {
-        title = 'Перекрёстный импульс';
-        detail = 'В перекрытии линз ил уходит быстрее';
+        title = t('Перекрёстный импульс');
+        detail = t('В перекрытии линз ил уходит быстрее');
         color = MINT;
       } else if (this.blastT > 0) {
-        title = 'Импульс восстановления · +18 с';
-        detail = 'Широкий сонар расчистил карту';
+        title = t('Импульс восстановления · +18 с');
+        detail = t('Широкий сонар расчистил карту');
         color = MINT;
       } else if (this.board === 1) {
-        title = 'Сверь силуэт и удерживай линзу';
-        detail = 'Обходи образцы с крестиком';
+        title = t('Сверь силуэт и удерживай линзу');
+        detail = t('Обходи образцы с крестиком');
       } else if (this.self.on && this.mudAt(this.self.x, this.self.y) > 0.55) {
-        title = 'Донный шлейф приглушает сонар';
-        detail = 'Обойди шлейф или дождись течения';
+        title = t('Донный шлейф приглушает сонар');
+        detail = t('Обойди шлейф или дождись течения');
       } else if (this.timeSinceFind >= HYDRO_DELAY) {
-        title = 'Гидрофон: ближе к цели — пульс чаще';
-        detail = 'Проведи линзой, чтобы смахнуть ил';
+        title = t('Гидрофон: ближе к цели — пульс чаще');
+        detail = t('Проведи линзой, чтобы смахнуть ил');
       } else {
-        title = 'Проведи линзой, чтобы смахнуть ил';
-        detail = 'Без линзы ил постепенно оседает снова';
+        title = t('Проведи линзой, чтобы смахнуть ил');
+        detail = t('Без линзы ил постепенно оседает снова');
       }
       const amber = !contact && !warning && this.amberOpen();
-      if (amber) detail = `Редкий янтарь · ${Math.ceil(this.amberUntil - this.boardAge)} с · +${AMBER_COINS} монет`;
+      if (amber) detail = t("Редкий янтарь · {0} с · +{1} монет", { 0: (Math.ceil(this.amberUntil - this.boardAge)), 1: (AMBER_COINS) });
       const pw = Math.min(w - 20, 378);
       const hintY = Math.min(h - 48, this.view.y + CHART_H * this.view.scale + 8);
       r.panel((w - pw) / 2, hintY, pw, 38, 10, 0.78);

@@ -1,6 +1,7 @@
 import type { Renderer } from './Renderer';
 import { TAU } from './math';
 import { GAMES } from './ArcadeCatalog';
+import { t as tr, getLang } from './i18n';
 
 /** Жест пером — пиктограмма вместо фразы «наклони перо, чтобы…». */
 export type Gesture = 'tiltX' | 'tiltY' | 'tilt' | 'moveX' | 'moveY' | 'move' | 'press' | 'hold' | 'draw' | 'hover' | 'hoverHold' | 'ink' | 'inkFlick';
@@ -9,7 +10,7 @@ export interface HelpRow { g: Gesture; label: string; }
 export interface GameHelp { title: string; color: string; rows: HelpRow[]; }
 
 /** Вся справка по управлению — в одном месте: её показывают и отсчёт, и «?» в меню. */
-const HELP_ROWS: Record<string, HelpRow[]> = {
+const HELP_ROWS: Record<string, { g: Gesture; label: string }[]> = {
   sky:     [{ g: 'moveY', label: 'нос вверх · вниз' }, { g: 'moveX', label: 'скорость' }, { g: 'hold', label: 'форсаж' }],
   race:    [{ g: 'hold', label: 'газ' }, { g: 'moveX', label: 'руль' }, { g: 'moveY', label: 'тормоз · назад' }],
   hunt:    [{ g: 'move', label: 'прицел' }, { g: 'press', label: 'выстрел' }, { g: 'hold', label: 'перезарядка' }],
@@ -24,17 +25,33 @@ const HELP_ROWS: Record<string, HelpRow[]> = {
 };
 
 /** Вся справка по управлению — в одном месте: её показывают и отсчёт, и «?» в меню. */
-const HELP: Record<string, GameHelp> = Object.fromEntries(
-  GAMES.map((g) => [g.id, { title: g.title, color: g.color, rows: HELP_ROWS[g.id] ?? [] }]),
-);
+const TANDEM_LABEL = 'кнопка — свой двигатель'; // переводится через t() в helpFor
+let cacheLang = '';
+let cache: Record<string, GameHelp> = {};
 
-const TANDEM_LANDER_HELP: GameHelp = {
-  ...HELP.lander,
-  rows: [{ g: 'hold', label: 'кнопка — свой двигатель' }],
-};
+function buildHelp(): Record<string, GameHelp> {
+  if (cacheLang === currentLangKey() && cache) return cache;
+  cacheLang = currentLangKey();
+  cache = Object.fromEntries(
+    GAMES.map((g) => [g.id, {
+      title: g.title,
+      color: g.color,
+      rows: (HELP_ROWS[g.id] ?? []).map((row) => ({ g: row.g, label: tr(row.label) })),
+    }]),
+  );
+  return cache;
+}
+
+/** Меняется при переключении языка — сбрасывает кэш подписей. */
+function currentLangKey(): string { return getLang(); }
 
 export function helpFor(id: string, paired: boolean): GameHelp | undefined {
-  return paired && id === 'lander' ? TANDEM_LANDER_HELP : HELP[id];
+  const help = buildHelp()[id];
+  if (!help) return undefined;
+  if (paired && id === 'lander') {
+    return { ...help, rows: [{ g: 'hold', label: tr(TANDEM_LABEL) }] };
+  }
+  return help;
 }
 
 /**

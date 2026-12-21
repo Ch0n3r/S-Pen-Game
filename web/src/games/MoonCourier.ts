@@ -1,4 +1,5 @@
 import { duel } from '../core/Duel';
+import { t } from '../core/i18n';
 import { Engine, Scene, SceneContext, owns } from '../core/Engine';
 import { drawGesture } from '../core/Gestures';
 import { Shell } from '../core/Shell';
@@ -33,17 +34,17 @@ interface World {
   dust: string;
 }
 const WORLDS: World[] = [
-  { name: 'ЛУНА', sky: ['#04050d', '#0b1026', '#1b1d3a'], far: ['#141731', '#1c2040'], soil: ['#565d7c', '#1e2238'],
+  { name: t('ЛУНА'), sky: ['#04050d', '#0b1026', '#1b1d3a'], far: ['#141731', '#1c2040'], soil: ['#565d7c', '#1e2238'],
     rim: '#aab3d6', planet: ['#9fd0ff', '#3b6fd0', '#152a66'], gravity: 62, wind: 0, fog: 0, dust: '#9aa2c0' },
-  { name: 'ЕВРОПА', sky: ['#020812', '#0a2238', '#1c4a66'], far: ['#12304a', '#1a3e5c'], soil: ['#b8d8e8', '#3a6078'],
+  { name: t('ЕВРОПА'), sky: ['#020812', '#0a2238', '#1c4a66'], far: ['#12304a', '#1a3e5c'], soil: ['#b8d8e8', '#3a6078'],
     rim: '#f2fbff', planet: ['#f0d8b0', '#c08a50', '#5a3418'], gravity: 54, wind: 0, fog: 2, dust: '#d8eef8' },
-  { name: 'МАРС', sky: ['#1a0806', '#5a2412', '#c06a3a'], far: ['#3a1810', '#4a2014'], soil: ['#9a5232', '#3a1a10'],
+  { name: t('МАРС'), sky: ['#1a0806', '#5a2412', '#c06a3a'], far: ['#3a1810', '#4a2014'], soil: ['#9a5232', '#3a1a10'],
     rim: '#f0a878', planet: null, gravity: 76, wind: 46, fog: 0, dust: '#d08a5a' },
-  { name: 'ТИТАН', sky: ['#171003', '#4a3812', '#9a7a30'], far: ['#33280e', '#40330f'], soil: ['#75632e', '#2a2410'],
+  { name: t('ТИТАН'), sky: ['#171003', '#4a3812', '#9a7a30'], far: ['#33280e', '#40330f'], soil: ['#75632e', '#2a2410'],
     rim: '#e6c878', planet: ['#f0dca0', '#c9a250', '#6a5020'], gravity: 68, wind: 70, fog: 3, dust: '#c9a85a' },
-  { name: 'ИО', sky: ['#0a0a04', '#2a2408', '#5a4a10'], far: ['#28220a', '#34300c'], soil: ['#a89a30', '#3a3410'],
+  { name: t('ИО'), sky: ['#0a0a04', '#2a2408', '#5a4a10'], far: ['#28220a', '#34300c'], soil: ['#a89a30', '#3a3410'],
     rim: '#f0e060', planet: ['#f0c890', '#b0703a', '#4a2810'], gravity: 72, wind: 95, fog: 1, dust: '#d8c850' },
-  { name: 'ВЕНЕРА', sky: ['#2a1404', '#8a4a10', '#e0a040'], far: ['#5a300c', '#6e3c10'], soil: ['#b0702a', '#40200a'],
+  { name: t('ВЕНЕРА'), sky: ['#2a1404', '#8a4a10', '#e0a040'], far: ['#5a300c', '#6e3c10'], soil: ['#b0702a', '#40200a'],
     rim: '#ffd890', planet: null, gravity: 90, wind: 80, fog: 4, dust: '#f0c070' },
 ];
 
@@ -64,12 +65,12 @@ interface Ship {
   hull: string;
 }
 const SHIPS: Ship[] = [
-  { name: 'СКАУТ',    scale: 1.0,  tall: 1.0, turn: 1.25, lag: 0.10, thrust: 200, burn: 8.5,  rcs: 1.6, hull: '#e6ecff' },
-  { name: 'КУРЬЕР',   scale: 1.15, tall: 1.5, turn: 1.05, lag: 0.14, thrust: 194, burn: 9.0,  rcs: 1.9, hull: '#d8f0ff' },
-  { name: 'ГРУЗОВИК', scale: 1.3,  tall: 2.0, turn: 0.9,  lag: 0.18, thrust: 188, burn: 9.5,  rcs: 2.2, hull: '#f0dcc8' },
-  { name: 'ТЯГАЧ',    scale: 1.45, tall: 2.6, turn: 0.75, lag: 0.23, thrust: 182, burn: 10.0, rcs: 2.5, hull: '#f0e2c4' },
-  { name: 'ТИТАН-М',  scale: 1.6,  tall: 3.2, turn: 0.62, lag: 0.28, thrust: 176, burn: 10.5, rcs: 2.8, hull: '#e8e0a0' },
-  { name: 'КОЛОСС',   scale: 1.75, tall: 3.9, turn: 0.52, lag: 0.34, thrust: 170, burn: 11.0, rcs: 3.1, hull: '#ffd8a0' },
+  { name: t('СКАУТ'),    scale: 1.0,  tall: 1.0, turn: 1.25, lag: 0.10, thrust: 200, burn: 8.5,  rcs: 1.6, hull: '#e6ecff' },
+  { name: t('КУРЬЕР'),   scale: 1.15, tall: 1.5, turn: 1.05, lag: 0.14, thrust: 194, burn: 9.0,  rcs: 1.9, hull: '#d8f0ff' },
+  { name: t('ГРУЗОВИК'), scale: 1.3,  tall: 2.0, turn: 0.9,  lag: 0.18, thrust: 188, burn: 9.5,  rcs: 2.2, hull: '#f0dcc8' },
+  { name: t('ТЯГАЧ'),    scale: 1.45, tall: 2.6, turn: 0.75, lag: 0.23, thrust: 182, burn: 10.0, rcs: 2.5, hull: '#f0e2c4' },
+  { name: t('ТИТАН-М'),  scale: 1.6,  tall: 3.2, turn: 0.62, lag: 0.28, thrust: 176, burn: 10.5, rcs: 2.8, hull: '#e8e0a0' },
+  { name: t('КОЛОСС'),   scale: 1.75, tall: 3.9, turn: 0.52, lag: 0.34, thrust: 170, burn: 11.0, rcs: 3.1, hull: '#ffd8a0' },
 ];
 
 interface FlightMotion {
@@ -489,7 +490,7 @@ export class MoonCourier implements Scene {
       this.buildWorld();
       ctx.r.camX = x; ctx.r.camY = y - 60;
     }
-    if (!wasStale && this.fuel > 0 && fu === 0) { this.say('ТОПЛИВО КОНЧИЛОСЬ', '#ff8080'); ctx.audio.fail(); }
+    if (!wasStale && this.fuel > 0 && fu === 0) { this.say(t('ТОПЛИВО КОНЧИЛОСЬ'), '#ff8080'); ctx.audio.fail(); }
     this.lever = 0;
     this.fuel = fu;
     const inactive = dd > 0 || wr > 0 || (li === 0 && dd === 0) || fu <= 0;
@@ -575,7 +576,7 @@ export class MoonCourier implements Scene {
       if (guest) this.sendThrustEdge(false);
       this.overT += dt;
       if (this.overT > 1.1) {
-        this.shell.finish(ctx, { title: 'МОДУЛИ КОНЧИЛИСЬ', score: this.score, note: `доставок: ${this.deliveries} · ${this.world.name}` });
+        this.shell.finish(ctx, { title: t('МОДУЛИ КОНЧИЛИСЬ'), score: this.score, note: t("доставок: {0} · {1}", { 0: (this.deliveries), 1: (this.world.name) }) });
       }
     } else if (guest) {
       this.updateGuest(ctx, dt);
@@ -691,7 +692,7 @@ export class MoonCourier implements Scene {
               0.35, 4 * ship.scale, this.rng() < 0.5 ? '#ffb347' : '#ffe9a8', { drag: 2 });
           }
         }
-        if (this.fuel <= 0) { this.say('ТОПЛИВО КОНЧИЛОСЬ', '#ff8080'); audio.fail(); }
+        if (this.fuel <= 0) { this.say(t('ТОПЛИВО КОНЧИЛОСЬ'), '#ff8080'); audio.fail(); }
       }
 
       this.moveFlight(this, dt);
@@ -700,8 +701,8 @@ export class MoonCourier implements Scene {
         const pad = this.landingPadAt(this.x, spread);
         if (pad >= 0 && this.vy < -5) { /* взлетаем с площадки — не касание */ }
         else if (pad >= 0 && this.canLand(ctx, this)) this.touchdown(ctx, pad);
-        else this.crash(ctx, pad < 0 ? 'МИМО ПЛОЩАДКИ'
-          : Math.abs(this.angle) >= MoonCourier.SAFE_ANGLE ? 'СЛИШКОМ КРИВО' : 'СЛИШКОМ БЫСТРО');
+        else this.crash(ctx, pad < 0 ? t('МИМО ПЛОЩАДКИ')
+          : Math.abs(this.angle) >= MoonCourier.SAFE_ANGLE ? t('СЛИШКОМ КРИВО') : t('СЛИШКОМ БЫСТРО'));
       }
     }
 
@@ -884,7 +885,7 @@ export class MoonCourier implements Scene {
     ctx.audio.win();
     ctx.r.popup(x, y - 40, `+${gain}`, '#7dffb0', 20);
     ctx.r.burst(x, y, 30, 240, '#7dffb0', 0.8);
-    if (soft) this.say('МЯГКАЯ ПОСАДКА', '#7dffb0');
+    if (soft) this.say(t('МЯГКАЯ ПОСАДКА'), '#7dffb0');
   }
 
   private touchdown(ctx: SceneContext, pad: number) {
@@ -969,7 +970,7 @@ export class MoonCourier implements Scene {
     if (world.planet) {
       const ex = w * 0.8 - r.camX * 0.02, ey = h * 0.24;
       r.glow(ex, ey, 115, world.planet[1], 0.35);
-      if (world.name === 'ТИТАН') {
+      if (world.name === t('ТИТАН')) {
         g.strokeStyle = 'rgba(240,220,160,0.45)'; g.lineWidth = 4;
         g.beginPath(); g.ellipse(ex, ey, 62, 12, -0.3, Math.PI, TAU); g.stroke();
       }
@@ -982,7 +983,7 @@ export class MoonCourier implements Scene {
       // Тень терминатора
       g.fillStyle = 'rgba(4,6,18,0.34)';
       g.beginPath(); g.arc(ex + 8, ey + 7, 31, -0.4, Math.PI * 0.85); g.fill();
-      if (world.name === 'ТИТАН') {
+      if (world.name === t('ТИТАН')) {
         g.strokeStyle = 'rgba(240,220,160,0.68)'; g.lineWidth = 4;
         g.beginPath(); g.ellipse(ex, ey, 62, 12, -0.3, 0, Math.PI); g.stroke();
         g.strokeStyle = 'rgba(255,245,210,0.35)'; g.lineWidth = 1.5;
@@ -1434,11 +1435,11 @@ export class MoonCourier implements Scene {
       const showR = guest ? localBtn : this.thrustR;
       r.roundRect(bx - 10, ey, 95, 17, 4, showL ? 'rgba(0,229,255,0.22)' : 'rgba(255,255,255,0.06)');
       r.circle(bx - 2, ey + 8.5, 3.5, showL ? '#00e5ff' : '#556677');
-      r.text('P1 ЛЕВЫЙ', bx + 6, ey + 12, 9, showL ? '#00e5ff' : '#8899aa', 'left', 700);
+      r.text(t('P1 ЛЕВЫЙ'), bx + 6, ey + 12, 9, showL ? '#00e5ff' : '#8899aa', 'left', 700);
 
       r.roundRect(bx + 95, ey, 95, 17, 4, showR ? 'rgba(255,179,71,0.22)' : 'rgba(255,255,255,0.06)');
       r.circle(bx + 103, ey + 8.5, 3.5, showR ? '#ffb347' : '#556677');
-      r.text('P2 ПРАВЫЙ', bx + 111, ey + 12, 9, showR ? '#ffb347' : '#8899aa', 'left', 700);
+      r.text(t('P2 ПРАВЫЙ'), bx + 111, ey + 12, 9, showR ? '#ffb347' : '#8899aa', 'left', 700);
 
       // индикатор крена: заданный крен от двигателей и текущий угол корпуса
       {
@@ -1468,7 +1469,7 @@ export class MoonCourier implements Scene {
       r.text(`↔${Math.abs(this.vx).toFixed(0)}`, bx + colW, by + 29, 12.5, okH ? good : bad, 'left', 700);
       r.text(`∠${Math.abs(this.angle * 57.3).toFixed(0)}°`, bx + colW * 2, by + 29, 12.5, okA ? good : bad, 'left', 700);
       const altM = Math.max(0, Math.round((this.ground(this.x) - this.y - this.foot) / 10));
-      r.text(`ВЫС ${altM} м`, w / 2, by + 44, 10, '#a9bde8', 'center', 700);
+      r.text(t("ВЫС {0} м", { 0: (altM) }), w / 2, by + 44, 10, '#a9bde8', 'center', 700);
 
       // рычаг крена: где он стоит и где сейчас корпус
       {
@@ -1503,13 +1504,13 @@ export class MoonCourier implements Scene {
       g.beginPath();
       g.moveTo(ax + bob + dir * 10, ay); g.lineTo(ax + bob - dir * 6, ay - 11); g.lineTo(ax + bob - dir * 6, ay + 11);
       g.fill();
-      r.label(`${Math.round(Math.abs(tp.x - this.x) / 10)} м`, ax - dir * 14, ay, 12, '#7dffb0', dir < 0 ? 'left' : 'right');
+      r.label(t("{0} м", { 0: (Math.round(Math.abs(tp.x - this.x) / 10)) }), ax - dir * 14, ay, 12, '#7dffb0', dir < 0 ? 'left' : 'right');
     }
 
     if (this.landed && this.dead <= 0 && !this.over && this.warp <= 0) {
       drawGesture(r, 'hold', w / 2, h * 0.36, 46, '#ffb347', this.t);
       if (duel.connected) {
-        r.text('КНОПКА: СВОЙ ДВИГАТЕЛЬ · ОБА: ПРЯМО', w / 2, h * 0.36 + 38, 11, '#c9d6ff', 'center', 700);
+        r.text(t('КНОПКА: СВОЙ ДВИГАТЕЛЬ · ОБА: ПРЯМО'), w / 2, h * 0.36 + 38, 11, '#c9d6ff', 'center', 700);
       }
     }
     if (this.note) {

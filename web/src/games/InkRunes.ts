@@ -1,4 +1,5 @@
 import { duel } from '../core/Duel';
+import { t } from '../core/i18n';
 import { Scene, SceneContext, owns } from '../core/Engine';
 import { Shell } from '../core/Shell';
 import { buildRuneRecognizer, buildRuneTemplates, Pt } from '../core/GestureRecognizer';
@@ -10,11 +11,11 @@ type FoeType = 'imp' | 'knight' | 'bat' | 'golem' | 'frost' | 'shaman' | 'boss';
 /** Стихия урона. У каждого врага своя слабость и своя неуязвимость. */
 type Elem = 'fire' | 'ice' | 'elec' | 'air' | 'steam';
 const ELEM: Record<Elem, { name: string; color: string; symbol: string }> = {
-  fire:  { name: 'огонь',  color: '#ff8a4a', symbol: '▲' },
-  ice:   { name: 'лёд',    color: '#8fe0ff', symbol: '✱' },
-  elec:  { name: 'молния', color: '#d8c8ff', symbol: 'ϟ' },
-  air:   { name: 'вихрь',  color: '#b388ff', symbol: '◎' },
-  steam: { name: 'пар',    color: '#f2f6ff', symbol: '≋' },
+  fire:  { name: t('огонь'),  color: '#ff8a4a', symbol: '▲' },
+  ice:   { name: t('лёд'),    color: '#8fe0ff', symbol: '✱' },
+  elec:  { name: t('молния'), color: '#d8c8ff', symbol: 'ϟ' },
+  air:   { name: t('вихрь'),  color: '#b388ff', symbol: '◎' },
+  steam: { name: t('пар'),    color: '#f2f6ff', symbol: '≋' },
 };
 /** Данные отрисовки: гостю не нужны скорость, маршрут или таймеры ИИ. */
 interface FoeView extends Pt {
@@ -45,11 +46,11 @@ type Rune = 'fire' | 'ice' | 'shield' | 'chain' | 'vortex';
 const RUNES: Rune[] = ['fire', 'ice', 'chain', 'vortex', 'shield'];
 
 const RUNE_INFO: Record<Rune, { name: string; color: string; cost: number; cd: number }> = {
-  fire:   { name: 'ОГОНЬ',   color: '#ff8a4a', cost: 20, cd: 0.4 },
-  ice:    { name: 'ЛЁД',     color: '#8fe0ff', cost: 18, cd: 0.8 },
-  chain:  { name: 'МОЛНИЯ',  color: '#c8b6ff', cost: 24, cd: 1.0 },
-  vortex: { name: 'ВОРОНКА', color: '#b388ff', cost: 34, cd: 5.0 },
-  shield: { name: 'ЩИТ',     color: '#7dd6ff', cost: 26, cd: 3.0 },
+  fire:   { name: t('ОГОНЬ'),   color: '#ff8a4a', cost: 20, cd: 0.4 },
+  ice:    { name: t('ЛЁД'),     color: '#8fe0ff', cost: 18, cd: 0.8 },
+  chain:  { name: t('МОЛНИЯ'),  color: '#c8b6ff', cost: 24, cd: 1.0 },
+  vortex: { name: t('ВОРОНКА'), color: '#b388ff', cost: 34, cd: 5.0 },
+  shield: { name: t('ЩИТ'),     color: '#7dd6ff', cost: 26, cd: 3.0 },
 };
 
 /**
@@ -59,22 +60,22 @@ const RUNE_INFO: Record<Rune, { name: string; color: string; cost: number; cd: n
 type ComboId = 'steam' | 'ring' | 'shatter' | 'storm' | 'wall' | 'tornado';
 interface Combo { id: ComboId; a: Rune; b: Rune; name: string; color: string; wave: number; }
 const COMBOS: Combo[] = [
-  { id: 'steam',   a: 'fire',   b: 'ice',    name: 'ПАРОВОЙ ВЗРЫВ',   color: '#e8f4ff', wave: 2 },
-  { id: 'ring',    a: 'fire',   b: 'shield', name: 'ОГНЕННОЕ КОЛЬЦО', color: '#ffb347', wave: 3 },
-  { id: 'shatter', a: 'ice',    b: 'chain',  name: 'ЛЕДЯНОЙ РАЗРЯД',  color: '#bfeaff', wave: 4 },
-  { id: 'storm',   a: 'fire',   b: 'chain',  name: 'ОГНЕННАЯ ГРОЗА',  color: '#ffd166', wave: 6 },
-  { id: 'wall',    a: 'ice',    b: 'shield', name: 'ЛЕДЯНАЯ СТЕНА',   color: '#9fdcff', wave: 7 },
-  { id: 'tornado', a: 'fire',   b: 'vortex', name: 'ОГНЕННЫЙ СМЕРЧ',  color: '#ff7a3c', wave: 8 },
+  { id: 'steam',   a: 'fire',   b: 'ice',    name: t('ПАРОВОЙ ВЗРЫВ'),   color: '#e8f4ff', wave: 2 },
+  { id: 'ring',    a: 'fire',   b: 'shield', name: t('ОГНЕННОЕ КОЛЬЦО'), color: '#ffb347', wave: 3 },
+  { id: 'shatter', a: 'ice',    b: 'chain',  name: t('ЛЕДЯНОЙ РАЗРЯД'),  color: '#bfeaff', wave: 4 },
+  { id: 'storm',   a: 'fire',   b: 'chain',  name: t('ОГНЕННАЯ ГРОЗА'),  color: '#ffd166', wave: 6 },
+  { id: 'wall',    a: 'ice',    b: 'shield', name: t('ЛЕДЯНАЯ СТЕНА'),   color: '#9fdcff', wave: 7 },
+  { id: 'tornado', a: 'fire',   b: 'vortex', name: t('ОГНЕННЫЙ СМЕРЧ'),  color: '#ff7a3c', wave: 8 },
 ];
 const COMBO_WINDOW = 5;
 
 /** Локация: сменяется каждые пять волн, после босса. */
 const HALLS = [
-  { name: 'ПОДЗЕМЕЛЬЕ',    sky: ['#0a0718', '#171034', '#2a1640'], arch: '#0d0920', col: ['#1d1538', '#161030'], cap: ['#2a2050', '#201844'],
+  { name: t('ПОДЗЕМЕЛЬЕ'),    sky: ['#0a0718', '#171034', '#2a1640'], arch: '#0d0920', col: ['#1d1538', '#161030'], cap: ['#2a2050', '#201844'],
     floor: ['#1a1236', '#1e153c', '#221842', '#261b48', '#2b1f50'], wall: '#3a2e62', wallTop: '#5a4a8c', torch: '#ff9a3c' },
-  { name: 'ЛЕДЯНОЙ ГРОТ',  sky: ['#04101c', '#0c2a40', '#1a4a66'], arch: '#06141f', col: ['#16384e', '#102c40'], cap: ['#22506c', '#1a4058'],
+  { name: t('ЛЕДЯНОЙ ГРОТ'),  sky: ['#04101c', '#0c2a40', '#1a4a66'], arch: '#06141f', col: ['#16384e', '#102c40'], cap: ['#22506c', '#1a4058'],
     floor: ['#0e2a3c', '#123246', '#163a50', '#1a425a', '#1e4a64'], wall: '#2c6484', wallTop: '#7cc4e4', torch: '#8fe0ff' },
-  { name: 'ОГНЕННЫЙ ХРАМ', sky: ['#160604', '#3a100a', '#6a2410'], arch: '#120403', col: ['#3a140e', '#2c0e0a'], cap: ['#541e14', '#421810'],
+  { name: t('ОГНЕННЫЙ ХРАМ'), sky: ['#160604', '#3a100a', '#6a2410'], arch: '#120403', col: ['#3a140e', '#2c0e0a'], cap: ['#541e14', '#421810'],
     floor: ['#2a0e0a', '#32120c', '#3a160e', '#421a10', '#4a1e12'], wall: '#6a2a1a', wallTop: '#c8603a', torch: '#ffd166' },
 ] as const;
 
@@ -133,9 +134,9 @@ interface CoopRound {
 
 const FUSION_WINDOW = 4;
 const FUSIONS = {
-  steam: { name: '⚡ КООП: ПАРОВОЙ СВЕРХВЗРЫВ!', color: '#e8f4ff' },
-  storm: { name: '⚡ КООП: ГРОЗОВОЙ ВИХРЬ!', color: '#d8c8ff' },
-  resonance: { name: '⚡ КООП: РЕЗОНАНС СТИХИЙ!', color: '#ffd166' },
+  steam: { name: t('⚡ КООП: ПАРОВОЙ СВЕРХВЗРЫВ!'), color: '#e8f4ff' },
+  storm: { name: t('⚡ КООП: ГРОЗОВОЙ ВИХРЬ!'), color: '#d8c8ff' },
+  resonance: { name: t('⚡ КООП: РЕЗОНАНС СТИХИЙ!'), color: '#ffd166' },
 } as const;
 type Fusion = keyof typeof FUSIONS;
 
@@ -321,7 +322,7 @@ export class InkRunes implements Scene {
     const match = this.rec.recognize(pts);
     if (!match || match.score < InkRunes.MIN_SCORE || !isRune(match.name)) {
       this.ghostColor = '#ff7070';
-      this.say('руна не распознана', '#ff8080');
+      this.say(t('руна не распознана'), '#ff8080');
       ctx.audio.fail();
       return;
     }
@@ -361,7 +362,7 @@ export class InkRunes implements Scene {
       ctx.input.vibrate(35);
     } else if (this.coop) {
       this.coop.partnerRune = rune;
-      ctx.r.popup(x, y - 20, `СОЮЗНИК: ${info.name}`, info.color, 14);
+      ctx.r.popup(x, y - 20, t("СОЮЗНИК: {0}", { 0: (info.name) }), info.color, 14);
     }
     ctx.audio.cast();
     const { r } = ctx;
@@ -393,7 +394,7 @@ export class InkRunes implements Scene {
         break;
       }
       case 'chain': {
-        if (!this.lightning(ctx, x, y, 6, 40, info.color)) this.say('молнии не в кого бить', '#ffd166');
+        if (!this.lightning(ctx, x, y, 6, 40, info.color)) this.say(t('молнии не в кого бить'), '#ffd166');
         break;
       }
       case 'vortex': {
@@ -430,7 +431,7 @@ export class InkRunes implements Scene {
       this.addFx('ring', c.x, c.y, 120, '#7dffb0', 0.8);
       r.burst(c.x, c.y, 40, 240, '#7dffb0', 0.9);
       r.flash('#7dffb0', 0.25);
-      this.say('ИСЦЕЛЕНИЕ +35', '#7dffb0', 2);
+      this.say(t('ИСЦЕЛЕНИЕ +35'), '#7dffb0', 2);
       ctx.audio.win();
     }
 
@@ -457,10 +458,10 @@ export class InkRunes implements Scene {
   private castBlocked(ctx: SceneContext, rune: Rune, why: 'cd' | 'mana' | 'wait') {
     const { name } = RUNE_INFO[rune];
     if (why === 'mana') {
-      this.say(`${name}: мало маны`, '#6b9cff');
+      this.say(t("{0}: мало маны", { 0: (name) }), '#6b9cff');
       ctx.audio.fail();
     } else {
-      this.say(why === 'cd' ? `${name}: ещё заряжается` : 'Ведущий не готов', '#ffd166');
+      this.say(why === 'cd' ? t("{0}: ещё заряжается", { 0: (name) }) : t('Ведущий не готов'), '#ffd166');
       ctx.audio.tick();
     }
   }
@@ -682,7 +683,7 @@ export class InkRunes implements Scene {
       this.unlockFlash = 4;
       const unlocked = COMBOS[uc - 1];
       if (unlocked && this.shell.phase === 'playing') {
-        this.say(`НОВОЕ КОМБО · ${unlocked.name}`, unlocked.color, 2.6);
+        this.say(t("НОВОЕ КОМБО · {0}", { 0: (unlocked.name) }), unlocked.color, 2.6);
         ctx.audio.win();
       }
     }
@@ -751,22 +752,22 @@ export class InkRunes implements Scene {
       this.ghostColor = info.color;
       ctx.input.vibrate(combo ? 60 : 35);
       this.say(info.name, info.color);
-    } else ctx.r.popup(px, py - 20, `СОЮЗНИК: ${info.name}`, info.color, 14);
+    } else ctx.r.popup(px, py - 20, t("СОЮЗНИК: {0}", { 0: (info.name) }), info.color, 14);
     const center = rune === 'shield' ? this.core(ctx) : { x: px, y: py };
     ctx.r.burst(center.x, center.y, rune === 'fire' ? 30 : 14, 220, info.color, 0.55);
     ctx.r.flash(combo?.color ?? info.color, 0.15);
     ctx.audio.cast();
     if (rune === 'fire') { ctx.r.addShake(10); ctx.audio.explode(); }
     if (rune === 'chain' && effects.length) ctx.audio.shot();
-    if (combo) { this.say(`КОМБО · ${combo.name}`, combo.color, 1.8); ctx.audio.win(); }
-    if (hl) { this.say('ИСЦЕЛЕНИЕ +35', '#7dffb0', 2); ctx.audio.win(); }
+    if (combo) { this.say(t("КОМБО · {0}", { 0: (combo.name) }), combo.color, 1.8); ctx.audio.win(); }
+    if (hl) { this.say(t('ИСЦЕЛЕНИЕ +35'), '#7dffb0', 2); ctx.audio.win(); }
     return true;
   }
 
   private showWave(wave: number) {
     if (wave <= 1) return;
     if (wave % 5 === 1) this.say(HALLS[this.hall(wave)].name, '#ffffff', 2.4);
-    else this.say(wave % 5 === 0 ? 'АРХИДЕМОН' : `ВОЛНА ${wave}`, '#ffffff', 1.6);
+    else this.say(wave % 5 === 0 ? t('АРХИДЕМОН') : t("ВОЛНА {0}", { 0: (wave) }), '#ffffff', 1.6);
   }
 
   /** Урон по площади с линейным спадом; each — добавка для каждого задетого. */
@@ -814,7 +815,7 @@ export class InkRunes implements Scene {
   private combo(ctx: SceneContext, c: Combo, x: number, y: number, player: Player) {
     const { r } = ctx;
     const core = this.core(ctx);
-    this.say(`КОМБО · ${c.name}`, c.color, 1.8);
+    this.say(t("КОМБО · {0}", { 0: (c.name) }), c.color, 1.8);
     this.score += 50;
     r.flash(c.color, 0.22);
     ctx.audio.win();
@@ -918,15 +919,15 @@ export class InkRunes implements Scene {
         f.stun = f.type === 'boss' ? 3.5 : 5;
         f.ward = null;
         r?.burst(f.x, f.y, 30, 320, ELEM[elem].color, 0.7);
-        r?.popup(f.x, f.y - f.r - 26, 'ОБЕРЕГ СБИТ', ELEM[elem].color, 16);
+        r?.popup(f.x, f.y - f.r - 26, t('ОБЕРЕГ СБИТ'), ELEM[elem].color, 16);
         this.ctxRef?.audio.explode();
       } else if (f.stun <= 0) mult *= f.type === 'boss' ? 0.35 : 0.15;
     }
     if (f.stun > 0) mult *= 1.5;
     if (!silent && f.msgT <= 0 && r) {
-      if (mult === 0) { r.popup(f.x, f.y - f.r - 14, 'иммунитет', '#9aa6c8', 11); f.msgT = 0.8; }
+      if (mult === 0) { r.popup(f.x, f.y - f.r - 14, t('иммунитет'), '#9aa6c8', 11); f.msgT = 0.8; }
       else if (info.weak === elem) { r.popup(f.x, f.y - f.r - 14, '×2', ELEM[elem].color, 15); f.msgT = 0.5; }
-      else if (f.ward && f.stun <= 0) { r.popup(f.x, f.y - f.r - 14, `нужен ${ELEM[f.ward].name}`, ELEM[f.ward].color, 11); f.msgT = 1; }
+      else if (f.ward && f.stun <= 0) { r.popup(f.x, f.y - f.r - 14, t("нужен {0}", { 0: (ELEM[f.ward].name) }), ELEM[f.ward].color, 11); f.msgT = 1; }
     }
     f.hp -= dmg * mult;
     if (mult > 0) f.hurt = silent ? Math.max(f.hurt, 0.04) : 0.15;
@@ -1055,9 +1056,9 @@ export class InkRunes implements Scene {
     this.overTimer += dt;
     if (this.overTimer > 1.2) {
       this.shell.finish(ctx, {
-        title: 'ЯДРО ПАЛО',
+        title: t('ЯДРО ПАЛО'),
         score: this.score,
-        note: `волна ${this.wave} · повержено ${this.kills}`,
+        note: t("волна {0} · повержено {1}", { 0: (this.wave), 1: (this.kills) }),
       });
     }
   }
@@ -1089,7 +1090,7 @@ export class InkRunes implements Scene {
         if (at <= this.wave && !this.unlocked.includes(c.id)) {
           this.unlocked.push(c.id);
           this.unlockFlash = 4;
-          this.say(`НОВОЕ КОМБО · ${c.name}`, c.color, 2.6);
+          this.say(t("НОВОЕ КОМБО · {0}", { 0: (c.name) }), c.color, 2.6);
           audio.win();
         }
       }
@@ -1681,7 +1682,7 @@ export class InkRunes implements Scene {
       r.glow(px, py, partner.drawing ? 34 : 26, '#c8b6ff', partner.drawing ? 0.85 : 0.6);
       r.ring(px, py, partner.drawing ? 10 : 7, '#d8c8ff', 2);
       r.circle(px, py, 2.5, '#ffffff');
-      r.label('СОЮЗНИК', px, py - 18, 9, '#c8b6ff', 'center', 800);
+      r.label(t('СОЮЗНИК'), px, py - 18, 9, '#c8b6ff', 'center', 800);
       const rune = coop?.partnerRune;
       if (rune) {
         const info = RUNE_INFO[rune];
@@ -2076,14 +2077,14 @@ export class InkRunes implements Scene {
       r.text('◈', 20, 52.5, 11, '#7dd6ff');
     }
     r.label(`${Math.floor(this.score)}`, w - 70, 28, 26, '#ffffff', 'right', 800);
-    r.label(`волна ${Math.max(1, this.wave)}`, w - 70, 50, 12, '#c0b4e6', 'right');
+    r.label(t("волна {0}", { 0: (Math.max(1, this.wave)) }), w - 70, 50, 12, '#c0b4e6', 'right');
 
     // полоса здоровья босса
     const boss = (coop?.role === 2 ? coop.foes : this.foes).find(f => f.type === 'boss');
     if (boss) {
       const bw = Math.min(320, w * 0.38);
-      const need = boss.ward && boss.stun <= 0 ? ` · бей комбо: ${ELEM[boss.ward].name}` : boss.stun > 0 ? ' · оглушён!' : '';
-      r.label(`АРХИДЕМОН${need}`, w / 2, 20, 11, boss.ward && boss.stun <= 0 ? ELEM[boss.ward].color : '#ff9aa5', 'center', 800);
+      const need = boss.ward && boss.stun <= 0 ? t(" · бей комбо: {0}", { 0: (ELEM[boss.ward].name) }) : boss.stun > 0 ? t(' · оглушён!') : '';
+      r.label(t("АРХИДЕМОН{0}", { 0: (need) }), w / 2, 20, 11, boss.ward && boss.stun <= 0 ? ELEM[boss.ward].color : '#ff9aa5', 'center', 800);
       r.bar(w / 2 - bw / 2, 29, bw, 9, boss.hp / boss.maxHp, '#ff4d5e', 'rgba(8,12,26,0.6)');
     }
 
@@ -2161,7 +2162,7 @@ export class InkRunes implements Scene {
         this.glyph(g, c.b, cx0 + 37, cy + 11, 6.2, RUNE_INFO[c.b].color, 1.6, true);
         r.text(c.name, cx0 + 50, cy + 11.5, colW < 136 ? 7.8 : 8.5, armed ? '#EBF2EA' : c.color, 'left', 700);
       } else {
-        r.text(`🔒 комбо · волна ${c.wave}`, cx0 + 10, cy + 11.5, 8.8, '#7a8cb2', 'left', 600);
+        r.text(t("🔒 комбо · волна {0}", { 0: (c.wave) }), cx0 + 10, cy + 11.5, 8.8, '#7a8cb2', 'left', 600);
       }
       cy += rowH;
     }
@@ -2179,9 +2180,9 @@ export class InkRunes implements Scene {
           this.glyph(g, rn, cx0 + 12 + i * 17, cy + 11, 5.8, done ? '#7dffb0' : RUNE_INFO[rn].color, 1.6, true);
         });
         g.globalAlpha = 1;
-        r.text(ready ? 'ИСЦЕЛЕНИЕ' : `лечение ${Math.ceil(this.healCd)} с`, cx0 + 64, cy + 11.5, colW < 136 ? 7.8 : 8.5, ready ? '#7dffb0' : '#7a8cb2', 'left', 700);
+        r.text(ready ? t('ИСЦЕЛЕНИЕ') : t("лечение {0} с", { 0: (Math.ceil(this.healCd)) }), cx0 + 64, cy + 11.5, colW < 136 ? 7.8 : 8.5, ready ? '#7dffb0' : '#7a8cb2', 'left', 700);
       } else {
-        r.text(`🔒 лечение · волна ${HEAL_WAVE}`, cx0 + 10, cy + 11.5, 8.8, '#7a8cb2', 'left', 600);
+        r.text(t("🔒 лечение · волна {0}", { 0: (HEAL_WAVE) }), cx0 + 10, cy + 11.5, 8.8, '#7a8cb2', 'left', 600);
       }
     }
 

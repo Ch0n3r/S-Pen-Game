@@ -1,4 +1,5 @@
 import { Scene, SceneContext, applySettings, persist } from '../core/Engine';
+import { t, getLang, setLang } from '../core/i18n';
 import { duel } from '../core/Duel';
 import { ArcadeMode, GAMES, MODE_LABEL } from '../core/ArcadeCatalog';
 import { drawCabinetPlate } from '../art/CabinetPlate';
@@ -13,13 +14,13 @@ const hit = (b: Box, x: number, y: number, pad = 6) =>
 
 type SliderKey = 'pointerSpeed' | 'smoothing';
 const SLIDERS: { key: SliderKey; label: string; min: number; max: number }[] = [
-  { key: 'pointerSpeed', label: 'Чувствительность', min: 0.4, max: 2.5 },
-  { key: 'smoothing', label: 'Сглаживание', min: 0, max: 1 },
+  { key: 'pointerSpeed', get label() { return t('Чувствительность'); }, min: 0.4, max: 2.5 },
+  { key: 'smoothing', get label() { return t('Сглаживание'); }, min: 0, max: 1 },
 ];
 const TOGGLES: { key: 'music' | 'sound' | 'haptics'; label: string }[] = [
-  { key: 'music', label: 'Музыка' },
-  { key: 'sound', label: 'Звуки' },
-  { key: 'haptics', label: 'Вибрация' },
+  { key: 'music', get label() { return t('Музыка'); } },
+  { key: 'sound', get label() { return t('Звуки'); } },
+  { key: 'haptics', get label() { return t('Вибрация'); } },
 ];
 
 const MODES: readonly ArcadeMode[] = ['air', 'hover', 'ink'];
@@ -57,11 +58,11 @@ export class Title implements Scene {
   private playBox: Box = { x: 0, y: 0, w: 0, h: 0 };
   private coinBox: Box = { x: 0, y: 0, w: 0, h: 0 };
   private icons: { id: string; label: string; box: Box }[] = [
-    { id: 'settings', label: 'настройки', box: { x: 0, y: 0, w: 0, h: 0 } },
-    { id: 'records', label: 'рекорды', box: { x: 0, y: 0, w: 0, h: 0 } },
-    { id: 'donate', label: 'поддержать', box: { x: 0, y: 0, w: 0, h: 0 } },
-    { id: 'sound', label: 'звук', box: { x: 0, y: 0, w: 0, h: 0 } },
-    { id: 'about', label: 'об игре', box: { x: 0, y: 0, w: 0, h: 0 } },
+    { id: 'settings', get label() { return t('настройки'); }, box: { x: 0, y: 0, w: 0, h: 0 } },
+    { id: 'records', get label() { return t('рекорды'); }, box: { x: 0, y: 0, w: 0, h: 0 } },
+    { id: 'donate', get label() { return t('поддержать'); }, box: { x: 0, y: 0, w: 0, h: 0 } },
+    { id: 'sound', get label() { return t('звук'); }, box: { x: 0, y: 0, w: 0, h: 0 } },
+    { id: 'about', get label() { return t('об игре'); }, box: { x: 0, y: 0, w: 0, h: 0 } },
   ];
   private panelBox: Box = { x: 0, y: 0, w: 0, h: 0 };
   private closeBox: Box = { x: 0, y: 0, w: 0, h: 0 };
@@ -126,22 +127,28 @@ export class Title implements Scene {
         for (let i = 0; i < this.rowBoxes.length; i++) {
           if (!hit(this.rowBoxes[i], px, py, 0)) continue;
           if (i < SLIDERS.length) { this.dragSlider = i; this.setSlider(ctx, i, px); }
-          else this.toggle(ctx, TOGGLES[i - SLIDERS.length].key);
+          else if (i < SLIDERS.length + TOGGLES.length) this.toggle(ctx, TOGGLES[i - SLIDERS.length].key);
+          else {
+            ctx.save.lang = getLang() === 'ru' ? 'en' : 'ru';
+            setLang(ctx.save.lang);
+            ctx.audio.tick();
+            persist(ctx.save);
+          }
         }
       } else if (this.panel === 'records') {
         if (ctx.input.hasAchievements && hit(this.actionBox, px, py) && !ctx.input.showAchievements()) {
-          this.say('Достижения Google Play недоступны');
+          this.say(t('Достижения Google Play недоступны'));
         }
       } else if (this.panel === 'about') {
         if (hit(this.actionBox, px, py)) this.toggle(ctx, 'showFps');
         else if (hit(this.reviewBox, px, py)) {
           ctx.input.requestReview();
-          this.say('Открываем RuStore...');
+          this.say(t('Открываем RuStore...'));
         }
       } else if (this.panel === 'donate') {
         if (hit(this.actionBox, px, py)) {
           if (DONATE_URL) ctx.input.openUrl(DONATE_URL);
-          else this.say('Спасибо! Ссылка для поддержки появится позже');
+          else this.say(t('Спасибо! Ссылка для поддержки появится позже'));
           this.panel = null;
         }
       }
@@ -158,7 +165,7 @@ export class Title implements Scene {
         ctx.save.coins = 999999;
         persist(ctx.save);
         ctx.audio.win();
-        this.say('Монеты: безлимит');
+        this.say(t('Монеты: безлимит'));
       }
       return;
     }
@@ -330,7 +337,7 @@ export class Title implements Scene {
     const topY = compact ? 22 : 34;
 
     // Надзаголовок
-    r.text('ОПТИЧЕСКИЙ СТОЛ · 11 ИГР', padX, topY, compact ? 10 : 11, SEA_GLASS, 'left', 700);
+    r.text(t('ОПТИЧЕСКИЙ СТОЛ · 11 ИГР'), padX, topY, compact ? 10 : 11, SEA_GLASS, 'left', 700);
 
     // Асимметричный заголовок S Pen / Arcade
     const titleSize = compact ? 33 : Math.min(46, Math.round(h * 0.115));
@@ -373,7 +380,7 @@ export class Title implements Scene {
     const padX = 20;
     const innerW = w - padX * 2;
 
-    r.text('ОПТИЧЕСКИЙ СТОЛ · 11 ИГР', padX, 26, 10, SEA_GLASS, 'left', 700);
+    r.text(t('ОПТИЧЕСКИЙ СТОЛ · 11 ИГР'), padX, 26, 10, SEA_GLASS, 'left', 700);
     const titleSize = Math.min(36, Math.round(w * 0.095));
     const line1Y = 58;
     const line2Y = line1Y + titleSize * 0.94;
@@ -442,7 +449,7 @@ export class Title implements Scene {
     g.closePath();
     g.fill();
 
-    r.text('ИГРАТЬ', w * 0.05, 1, Math.round(h * 0.36), INK_DEEP, 'center', 800);
+    r.text(t('ИГРАТЬ'), w * 0.05, 1, Math.round(h * 0.36), INK_DEEP, 'center', 800);
     g.restore();
   }
 
@@ -477,10 +484,10 @@ export class Title implements Scene {
     g.lineWidth = 1.4;
     g.stroke();
 
-    const title = which === 'settings' ? 'НАСТРОЙКИ'
-      : which === 'records' ? 'РЕКОРДЫ · 11 ИГР'
-      : which === 'donate' ? 'ПОДДЕРЖАТЬ АВТОРА'
-      : 'ОБ ИГРЕ';
+    const title = which === 'settings' ? t('НАСТРОЙКИ')
+      : which === 'records' ? t('РЕКОРДЫ · 11 ИГР')
+      : which === 'donate' ? t('ПОДДЕРЖАТЬ АВТОРА')
+      : t('ОБ ИГРЕ');
     r.text(title, px + 22, py + 28, 16, PAPER_WHITE, 'left', 800);
 
     this.closeBox = { x: px + pw - 46, y: py + 10, w: 36, h: 36 };
@@ -496,7 +503,8 @@ export class Title implements Scene {
     const bodyH = ph - 52 - 14;
 
     if (which === 'settings') {
-      const rh = Math.min(58, bodyH / (SLIDERS.length + TOGGLES.length));
+      const rowCount = SLIDERS.length + TOGGLES.length + 1;
+      const rh = Math.min(58, bodyH / rowCount);
       this.rowBoxes = [];
       SLIDERS.forEach((sl, i) => {
         const b = { x: px + 14, y: top + i * rh, w: pw - 28, h: rh };
@@ -520,6 +528,20 @@ export class Title implements Scene {
         r.text(label, b.x + 16, cy, 14.5, PAPER_WHITE, 'left', 600);
         drawSwitch(r, b.x + b.w - 16 - 52, cy, ctx.save[key]);
       });
+      {
+        const i = SLIDERS.length + TOGGLES.length;
+        const b = { x: px + 14, y: top + i * rh, w: pw - 28, h: rh };
+        this.rowBoxes.push(b);
+        const cy = b.y + rh / 2;
+        const ru = getLang() === 'ru';
+        r.text(t('Язык'), b.x + 16, cy, 14.5, PAPER_WHITE, 'left', 600);
+        const pillW = 46, pillH = 24;
+        const x0 = b.x + b.w - 16 - pillW * 2 - 4;
+        r.roundRect(x0, cy - pillH / 2, pillW, pillH, pillH / 2, ru ? SEA_GLASS : 'rgba(255,255,255,0.10)');
+        r.roundRect(x0 + pillW + 4, cy - pillH / 2, pillW, pillH, pillH / 2, ru ? 'rgba(255,255,255,0.10)' : SEA_GLASS);
+        r.text('РУС', x0 + pillW / 2, cy, 11.5, ru ? INK_DEEP : MUTED, 'center', 800);
+        r.text('ENG', x0 + pillW + 4 + pillW / 2, cy, 11.5, ru ? MUTED : INK_DEEP, 'center', 800);
+      }
     } else if (which === 'records') {
       const hasAchievements = ctx.input.hasAchievements;
       const btnH = 36;
@@ -587,7 +609,7 @@ export class Title implements Scene {
         this.actionBox = { x: px + (pw - bw) / 2, y: py + ph - btnH - 12, w: bw, h: btnH };
         r.roundRect(this.actionBox.x, this.actionBox.y, bw, btnH, btnH / 2, SEA_GLASS);
         drawIcon(g, 'records', this.actionBox.x + 24, this.actionBox.y + btnH / 2, 8.5, INK_DEEP);
-        r.text('ДОСТИЖЕНИЯ', this.actionBox.x + bw / 2 + 10, this.actionBox.y + btnH / 2 + 1, 13, INK_DEEP, 'center', 800);
+        r.text(t('ДОСТИЖЕНИЯ'), this.actionBox.x + bw / 2 + 10, this.actionBox.y + btnH / 2 + 1, 13, INK_DEEP, 'center', 800);
       } else {
         this.actionBox = { x: -1, y: -1, w: 0, h: 0 };
       }
@@ -595,14 +617,14 @@ export class Title implements Scene {
     } else if (which === 'donate') {
       this.reviewBox = { x: -1, y: -1, w: 0, h: 0 };
       const lines = [
-        'ПОДДЕРЖАТЬ РАЗРАБОТКУ',
+        t('ПОДДЕРЖАТЬ РАЗРАБОТКУ'),
         '',
-        'S Pen Arcade создана независимым разработчиком.',
-        'Если вам нравятся мини-игры со стилусом,',
-        'вы можете поддержать автора через СБП / Ozon Банк.',
+        t('S Pen Arcade создана независимым разработчиком.'),
+        t('Если вам нравятся мини-игры со стилусом,'),
+        t('вы можете поддержать автора через СБП / Ozon Банк.'),
         '',
-        'Каждый донат помогает развивать режимы',
-        'и добавлять новые мини-игры. Спасибо!',
+        t('Каждый донат помогает развивать режимы'),
+        t('и добавлять новые мини-игры. Спасибо!'),
       ];
       lines.forEach((line, i) => {
         r.text(line, px + 22, top + 6 + i * 20, i === 0 ? 13.5 : 12, i === 0 ? APRICOT : PAPER_WHITE, 'left', i === 0 ? 700 : 500);
@@ -611,29 +633,29 @@ export class Title implements Scene {
       this.actionBox = { x: px + (pw - bw) / 2, y: py + ph - bh - 14, w: bw, h: bh };
       r.roundRect(this.actionBox.x, this.actionBox.y, bw, bh, bh / 2, APRICOT);
       drawIcon(g, 'donate', this.actionBox.x + 26, this.actionBox.y + bh / 2, 8.5, INK_DEEP);
-      r.text('ПОДДЕРЖАТЬ', this.actionBox.x + bw / 2 + 10, this.actionBox.y + bh / 2 + 1, 13.5, INK_DEEP, 'center', 800);
+      r.text(t('ПОДДЕРЖАТЬ'), this.actionBox.x + bw / 2 + 10, this.actionBox.y + bh / 2 + 1, 13.5, INK_DEEP, 'center', 800);
     } else {
       const x = px + 22;
       const line = clamp((ph - 120) / 9, 16, 21);
-      r.text(`Версия ${VERSION}`, px + pw - 58, py + 28, 12, MUTED, 'right', 500);
-      r.text('11 мини-игр для S Pen', x, top + 5, 21, SEA_GLASS, 'left', 750);
+      r.text(t("Версия {0}", { 0: (VERSION) }), px + pw - 58, py + 28, 12, MUTED, 'right', 500);
+      r.text(t('11 мини-игр для S Pen'), x, top + 5, 21, SEA_GLASS, 'left', 750);
 
       const bodyY = top + 5 + line * 1.5;
-      r.text('Рисуй руны прямо в воздухе.', x, bodyY, 15, PAPER_WHITE, 'left', 500);
-      r.text('Веди стаю рыб, не касаясь экрана.', x, bodyY + line, 15, PAPER_WHITE, 'left', 500);
-      r.text('Чини фарфор штрихами по стеклу.', x, bodyY + line * 2, 15, PAPER_WHITE, 'left', 500);
+      r.text(t('Рисуй руны прямо в воздухе.'), x, bodyY, 15, PAPER_WHITE, 'left', 500);
+      r.text(t('Веди стаю рыб, не касаясь экрана.'), x, bodyY + line, 15, PAPER_WHITE, 'left', 500);
+      r.text(t('Чини фарфор штрихами по стеклу.'), x, bodyY + line * 2, 15, PAPER_WHITE, 'left', 500);
 
-      r.text('Играй один или позови друга на гонку.', x, bodyY + line * 3.5, 14, PAPER_WHITE, 'left', 500);
-      r.text('Для двоих — два телефона рядом.', x, bodyY + line * 4.5, 14, PAPER_WHITE, 'left', 500);
+      r.text(t('Играй один или позови друга на гонку.'), x, bodyY + line * 3.5, 14, PAPER_WHITE, 'left', 500);
+      r.text(t('Для двоих — два телефона рядом.'), x, bodyY + line * 4.5, 14, PAPER_WHITE, 'left', 500);
 
-      r.text('Музыка семи игр и меню: Kevin MacLeod', x, py + ph - 84, 11.5, MUTED, 'left', 500);
-      r.text('incompetech.com · CC BY 4.0 · Записи сокращены.', x, py + ph - 68, 11.5, MUTED, 'left', 500);
+      r.text(t('Музыка семи игр и меню: Kevin MacLeod'), x, py + ph - 84, 11.5, MUTED, 'left', 500);
+      r.text(t('incompetech.com · CC BY 4.0 · Записи сокращены.'), x, py + ph - 68, 11.5, MUTED, 'left', 500);
 
       const btnW = Math.min(180, (pw - 52) / 2), btnH = 38;
       this.reviewBox = { x: px + 20, y: py + ph - btnH - 14, w: btnW, h: btnH };
       r.roundRect(this.reviewBox.x, this.reviewBox.y, btnW, btnH, 12, 'rgba(160, 242, 219, 0.14)');
       g.strokeStyle = SEA_GLASS; g.lineWidth = 1; g.stroke();
-      r.text('ОЦЕНИТЬ В RUSTORE', this.reviewBox.x + btnW / 2, this.reviewBox.y + btnH / 2 + 1, 11, SEA_GLASS, 'center', 700);
+      r.text(t('ОЦЕНИТЬ В RUSTORE'), this.reviewBox.x + btnW / 2, this.reviewBox.y + btnH / 2 + 1, 11, SEA_GLASS, 'center', 700);
 
       this.actionBox = { x: px + pw - 20 - btnW, y: py + ph - btnH - 14, w: btnW, h: btnH };
       r.roundRect(this.actionBox.x, this.actionBox.y, btnW, btnH, 12, 'rgba(255, 255, 255, 0.06)');

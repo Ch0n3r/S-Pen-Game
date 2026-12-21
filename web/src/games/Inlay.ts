@@ -1,4 +1,5 @@
 import { duel } from '../core/Duel';
+import { t } from '../core/i18n';
 import { owns, Scene, SceneContext } from '../core/Engine';
 import { Shell } from '../core/Shell';
 import { clamp, damp, lerp, makeRng, TAU } from '../core/math';
@@ -181,7 +182,7 @@ export class Inlay implements Scene {
   private remoteTipView = { active: false, stage: -1, id: 0, seam: -1, x: 0, y: 0, pressure: 0 };
 
   // Визуальная обратная связь
-  private hintText = 'Ведите перо от золотой точки по трещине';
+  private hintText = t('Ведите перо от золотой точки по трещине');
   private hintColor = PALETTE.paper;
   private hintTimer = 0;
   private slipFxT = 0;
@@ -259,7 +260,7 @@ export class Inlay implements Scene {
     this.cooling = this.slipFxT = 0;
     this.endContact(2);
     for (const seam of this.plate.seams) seam.chips.length = 0;
-    this.setHint('Сколы укреплены · +20 с', PALETTE.seaGlass, 3);
+    this.setHint(t('Сколы укреплены · +20 с'), PALETTE.seaGlass, 3);
   }
 
   private stopSharing(): void {
@@ -272,8 +273,8 @@ export class Inlay implements Scene {
   }
 
   private defaultHint(): void {
-    const text = this.stage === 1 ? 'От точки вдоль трещины · ромбы: +1,2 с' :
-      'Красные участки: медленнее · ромбы: +1,2 с';
+    const text = this.stage === 1 ? t('От точки вдоль трещины · ромбы: +1,2 с') :
+      t('Красные участки: медленнее · ромбы: +1,2 с');
     this.setHint(text, PALETTE.paper, 0);
   }
 
@@ -392,9 +393,9 @@ export class Inlay implements Scene {
     const player = this.players[this.localPlayer];
     ctx.audio.fail();
     this.shell.finish(ctx, {
-      title: this.totalPlates > 0 ? 'РЕСТАВРАЦИЯ ЗАВЕРШЕНА' : 'ВРЕМЯ ВЫШЛО',
+      title: this.totalPlates > 0 ? t('РЕСТАВРАЦИЯ ЗАВЕРШЕНА') : t('ВРЕМЯ ВЫШЛО'),
       score: Math.floor(player.score),
-      note: `Чаш: ${this.totalPlates} · Швы: ${Math.round(player.length * 10)} см · Заклёпки: ${player.rivets}`,
+      note: t("Чаш: {0} · Швы: {1} см · Заклёпки: {2}", { 0: (this.totalPlates), 1: (Math.round(player.length * 10)), 2: (player.rivets) }),
       win: this.totalPlates >= 3,
     });
     this.broadcastBoard(true);
@@ -459,7 +460,7 @@ export class Inlay implements Scene {
       best = i;
     }
     if (best < 0) {
-      if (player === this.localPlayer) this.setHint('Коснитесь точки свободного шва', PALETTE.apricot, 1.8);
+      if (player === this.localPlayer) this.setHint(t('Коснитесь точки свободного шва'), PALETTE.apricot, 1.8);
       return false;
     }
     this.traces[player] = { id, seam: best, radius, tip, joined: false, offTrack: 0, next: 0, heardAt: now };
@@ -591,8 +592,8 @@ export class Inlay implements Scene {
     this.slipFxY = lay.cy + point.y * lay.r;
     this.slipFxT = 0.45;
     ctx.audio.bounce(0.65);
-    this.setHint(this.stage === 1 ? 'Вернитесь к точке шва' :
-      fast ? 'Скол: замедлитесь на красном · −2,5 с' : 'Скол: вернитесь к точке шва · −2,5 с', PALETTE.coral);
+    this.setHint(this.stage === 1 ? t('Вернитесь к точке шва') :
+      fast ? t('Скол: замедлитесь на красном · −2,5 с') : t('Скол: вернитесь к точке шва · −2,5 с'), PALETTE.coral);
   }
 
   private rivetFeedback(ctx: SceneContext, count: number, point?: { x: number; y: number }): void {
@@ -604,8 +605,8 @@ export class Inlay implements Scene {
     const mult = multiplier(this.players[this.localPlayer].streak);
     ctx.audio.pickup();
     ctx.r.burst(x, y, 7, 72, color, 0.32);
-    ctx.r.popup(x, y - 12, `+${seconds} с`, color, 13);
-    this.setHint(`Заклёпка скреплена · Мастерство ×${mult}`, color, 1.45);
+    ctx.r.popup(x, y - 12, t("+{0} с", { 0: (seconds) }), color, 13);
+    this.setHint(t("Заклёпка скреплена · Мастерство ×{0}", { 0: (mult) }), color, 1.45);
   }
 
   private completeSeam(ctx: SceneContext, player: Player, seam: Seam): void {
@@ -624,7 +625,7 @@ export class Inlay implements Scene {
       ctx.r.popup(lay.cx + end.x * lay.r, lay.cy + end.y * lay.r - 16, `+${Math.round(seamBonus)}`, color, 16);
       ctx.input.vibrate(18);
       ctx.audio.pickup();
-      this.setHint('Шов скреплён · выберите следующий', color, 1.8);
+      this.setHint(t('Шов скреплён · выберите следующий'), color, 1.8);
     }
     this.seamFlashT = 0.45;
     if (!this.plate.seams.every(s => s.sealedS >= s.totalS)) return;
@@ -649,13 +650,13 @@ export class Inlay implements Scene {
   private bowlFeedback(ctx: SceneContext): void {
     const lay = this.layout(ctx.w, ctx.h);
     const seconds = this.shared ? TEAM_SECONDS : BOWL_SECONDS;
-    const title = this.shared ? 'Командный шедевр' : 'Чаша восстановлена';
+    const title = this.shared ? t('Командный шедевр') : t('Чаша восстановлена');
     ctx.audio.cast();
     ctx.input.vibrate(32);
     ctx.r.flash(PALETTE.goldBright, 0.18);
     ctx.r.burst(lay.cx, lay.cy, 36, 260, PALETTE.gold, 0.8);
-    ctx.r.popup(lay.cx, lay.cy - lay.r * 0.25, `${title} +${seconds} с`, PALETTE.goldBright, 17);
-    this.setHint(`${title} · +${seconds} с`, PALETTE.goldBright, 2.1);
+    ctx.r.popup(lay.cx, lay.cy - lay.r * 0.25, t("{0} +{1} с", { 0: (title), 1: (seconds) }), PALETTE.goldBright, 17);
+    this.setHint(t("{0} · +{1} с", { 0: (title), 1: (seconds) }), PALETTE.goldBright, 2.1);
   }
 
   private sendGuestPerks(): void {
@@ -682,7 +683,7 @@ export class Inlay implements Scene {
     if (!ctx || !this.shared || !duel.connected || m.game !== this.name || m.seed !== this.roundSeed || m.seed !== duel.seed) return;
     if (m.t === 'evt' && m.inlay === 'leave') {
       this.stopSharing();
-      this.setHint('Партнёр ушёл · продолжайте реставрацию', PALETTE.paper);
+      this.setHint(t('Партнёр ушёл · продолжайте реставрацию'), PALETTE.paper);
       return;
     }
     if (this.guest) {
@@ -842,7 +843,7 @@ export class Inlay implements Scene {
     } else if (p2.rivets > before.rivets) {
       this.rivetFeedback(ctx, p2.rivets - before.rivets);
     } else if (lostContact && p2.length === before.length && m.open) {
-      this.setHint('Коснитесь точки свободного шва', PALETTE.apricot, 1.8);
+      this.setHint(t('Коснитесь точки свободного шва'), PALETTE.apricot, 1.8);
     }
     if (finishedSeam) this.seamFlashT = 0.45;
     if (finishedBowl) this.bowlFeedback(ctx);
@@ -1085,7 +1086,7 @@ export class Inlay implements Scene {
     const ty = lay.hudRail && !this.shared ? y + height + 6 : y;
     const railW = Math.min(164, lay.cx - lay.r - 24);
     const repaired = this.plate.seams.reduce((count, seam) => count + Number(seam.sealedS >= seam.totalS), 0);
-    const stageText = `Чаша ${this.stage} · ${repaired}/${this.plate.seams.length}`;
+    const stageText = t("Чаша {0} · {1}/{2}", { 0: (this.stage), 1: (repaired), 2: (this.plate.seams.length) });
     r.panel(tx, ty, timerW, height, 11, 0.78);
     const sec = Math.ceil(this.timeLeft);
     const time = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
@@ -1102,8 +1103,8 @@ export class Inlay implements Scene {
         const color = i === 0 ? GOLD : SILVER;
         r.panel(x, py, sideW, height, 11, i === this.localPlayer ? 0.85 : 0.64);
         r.circle(x + 10, py + 14, 3, color);
-        r.text(`${i === this.localPlayer ? 'Вы' : 'Партнёр'} ${Math.floor(p.score)}`, x + 18, py + 14, compact ? 10.5 : 13, color, 'left', 800);
-        r.text(`${Math.round(p.length * 10)} см  ◆${p.rivets}  ×${multiplier(p.streak)}`, x + 8, py + 31, compact ? 10 : 12, PALETTE.paper, 'left', 650);
+        r.text(`${i === this.localPlayer ? t('Вы') : t('Партнёр')} ${Math.floor(p.score)}`, x + 18, py + 14, compact ? 10.5 : 13, color, 'left', 800);
+        r.text(t("{0} см  ◆{1}  ×{2}", { 0: (Math.round(p.length * 10)), 1: (p.rivets), 2: (multiplier(p.streak)) }), x + 8, py + 31, compact ? 10 : 12, PALETTE.paper, 'left', 650);
       }
     } else {
       const p = this.players[this.localPlayer];
@@ -1112,7 +1113,7 @@ export class Inlay implements Scene {
       r.text(`${Math.floor(p.score)}  ×${multiplier(p.streak)}`, 23, y + 15, compact ? 15 : 17, PALETTE.goldBright, 'left', 800);
       r.text(stageText, 23, y + 32, compact ? 10 : 11, PALETTE.paper, 'left', 650);
       r.text(`• ${ctx.save.coins}`, width + 2, y + 15, 11, PALETTE.gold, 'right', 700);
-      if (this.stage > 1) r.text('Остывание', tx + timerW / 2, ty + 28, 9, PALETTE.paper, 'center', 600);
+      if (this.stage > 1) r.text(t('Остывание'), tx + timerW / 2, ty + 28, 9, PALETTE.paper, 'center', 600);
     }
     if (this.stage > 1) {
       const span = timerW - 16;
@@ -1121,7 +1122,7 @@ export class Inlay implements Scene {
     }
 
     const waiting = this.guest && !this.hostOpen && this.plateClearT === 0 && this.shell.phase === 'playing';
-    const hint = waiting ? 'Ждём ведущего' : this.hintText;
+    const hint = waiting ? t('Ждём ведущего') : this.hintText;
     const baseSize = compact ? 11.5 : 13;
     const measured = r.textWidth(hint, baseSize, 600);
     const size = baseSize * Math.min(1, (w - 42) / Math.max(1, measured));

@@ -1,4 +1,5 @@
 import { duel } from '../core/Duel';
+import { t } from '../core/i18n';
 import { Scene, SceneContext, owns } from '../core/Engine';
 import { skinColor } from '../core/Shop';
 import { Shell } from '../core/Shell';
@@ -330,8 +331,8 @@ export class MarbleMaze implements Scene {
       this.overT += dt;
       if (this.overT > 0.9) {
         this.shell.finish(ctx, {
-          title: 'ВРЕМЯ ВЫШЛО', score: this.score,
-          note: `уровень ${this.level} · звёзд ${this.starsTaken}`,
+          title: t('ВРЕМЯ ВЫШЛО'), score: this.score,
+          note: t("уровень {0} · звёзд {1}", { 0: (this.level), 1: (this.starsTaken) }),
         });
       }
       return;
@@ -489,7 +490,7 @@ export class MarbleMaze implements Scene {
     const { cs, ox, oy } = this.layout(ctx);
     ctx.audio.pickup();
     ctx.input.vibrate(14);
-    ctx.r.popup(ox + (btn.c + 0.5) * cs, oy + (btn.r + 0.5) * cs - 16, `ДВЕРЬ ${btn.id} ОТКРЫТА!`, btn.color, 14);
+    ctx.r.popup(ox + (btn.c + 0.5) * cs, oy + (btn.r + 0.5) * cs - 16, t("ДВЕРЬ {0} ОТКРЫТА!", { 0: (btn.id) }), btn.color, 14);
   }
 
   private accelerate(ball: Marble, lx: number, ly: number, brake: boolean, dt: number) {
@@ -610,12 +611,12 @@ export class MarbleMaze implements Scene {
       const hole = this.holes[i];
       const x = ox + hole.x * cs, y = oy + hole.y * cs;
       if (e === 'bridge') {
-        r.popup(x, y - 16, 'мостик', '#c9a36b');
+        r.popup(x, y - 16, t('мостик'), '#c9a36b');
         audio.pickup();
       } else {
         audio.thud();
         if (local) input.vibrate(40);
-        r.popup(x, y - 16, '−3 с', '#ff8080');
+        r.popup(x, y - 16, t('−3 с'), '#ff8080');
       }
     }
   }
