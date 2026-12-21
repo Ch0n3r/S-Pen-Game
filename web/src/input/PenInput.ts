@@ -76,6 +76,10 @@ declare global {
       isAvailable(): boolean;
       hasAchievements(): boolean;
       showAchievements(): boolean;
+      hasLeaderboards?(): boolean;
+      submitScore?(game: string, score: number): void;
+      requestLeaderboard?(game: string, requestId: number): void;
+      showLeaderboard?(game: string): boolean;
       /** Ключи достижений через запятую. */
       unlockAchievements(keys: string): void;
       saveProgress(json: string, requestId: number): void;
@@ -104,6 +108,7 @@ declare global {
       onCloudWrite?(requestId: number, ok: boolean): void;
       /** Событие от RuStore SDK (update_available, review_success, etc.) */
       onRuStore?(event: string): void;
+      onLeaderboard?(requestId: number, json: string): void;
     };
   }
 }
@@ -123,6 +128,8 @@ declare global {
  */
 export class PenInput {
   private static nextAdRequestId = 0;
+  /** Есть ли настроенные таблицы лидеров Play Games в APK. */
+  hasLeaderboards = false;
 
   readonly state: PenState = {
     tiltX: 0, tiltY: 0, magnitude: 0, angle: 0,
@@ -241,6 +248,8 @@ export class PenInput {
   constructor(private canvas: HTMLCanvasElement) {
     try { this.hasAchievements = window.PlayGamesNative?.hasAchievements() === true; }
     catch { this.hasAchievements = false; }
+    try { this.hasLeaderboards = window.PlayGamesNative?.hasLeaderboards?.() === true; }
+    catch { this.hasLeaderboards = false; }
     window.__spen = {
       onEvent: (kind, held) => this.emit(kind, held),
       onNativeReady: (ok) => { this.state.nativeReady = ok; },

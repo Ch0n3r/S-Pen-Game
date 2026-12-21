@@ -604,6 +604,14 @@ const EN: Record<string, string> = {
   '1000 очков в «Инкрусте» и «Регате»': '1000 points in Ink Runes and Regatta',
   'Паспорт мастерской': 'Workshop Passport',
   'Купи постоянные улучшения из трёх мастерских': 'Buy permanent upgrades from three workshops',
+  'ЛИДЕРЫ': 'LEADERBOARDS',
+  'Таблица лидеров недоступна': 'Leaderboards are unavailable',
+  'Впишите ID таблиц лидеров в Play Console': 'Add leaderboard IDs in Play Console',
+  'Загрузка…': 'Loading…',
+  'Не удалось загрузить таблицу лидеров': 'Could not load the leaderboard',
+  'Проверьте вход в Google Play Игры': 'Check your Google Play Games sign-in',
+  'Нет результата': 'No score yet',
+  'ОТКРЫТЬ В GOOGLE PLAY': 'OPEN IN GOOGLE PLAY',
 };
 
 /**

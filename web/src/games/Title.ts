@@ -1,4 +1,5 @@
 import { achievementProgress } from '../core/Achievements';
+import { requestLeaderboard, showNativeLeaderboard, hasLeaderboards, type LeaderboardData } from '../core/Leaderboards';
 import { drawIcon as drawItemIcon } from '../core/Icons';
 import { Scene, SceneContext, applySettings, persist } from '../core/Engine';
 import { t, getLang, setLang } from '../core/i18n';
@@ -8,7 +9,7 @@ import { drawCabinetPlate } from '../art/CabinetPlate';
 import { DONATE_URL, VERSION } from '../core/version';
 import { clamp, damp, TAU } from '../core/math';
 
-type Panel = 'settings' | 'records' | 'achievements' | 'about' | 'donate' | null;
+type Panel = 'settings' | 'records' | 'achievements' | 'leaders' | 'about' | 'donate' | null;
 type G = CanvasRenderingContext2D;
 interface Box { x: number; y: number; w: number; h: number; }
 const hit = (b: Box, x: number, y: number, pad = 6) =>
@@ -71,6 +72,37 @@ export class Title implements Scene {
   private rowBoxes: Box[] = [];
   private actionBox: Box = { x: 0, y: 0, w: 0, h: 0 };
   private reviewBox: Box = { x: 0, y: 0, w: 0, h: 0 };
+  private leaderBox: Box = { x: 0, y: 0, w: 0, h: 0 };
+  private leaderPrevBox: Box = { x: 0, y: 0, w: 0, h: 0 };
+  private leaderNextBox: Box = { x: 0, y: 0, w: 0, h: 0 };
+  private leaderGame = 0;
+  private leaderLoading = false;
+  private leaderData: LeaderboardData | null = null;
+  private leaderSeq = 0;
+
+  private openLeaders(ctx: SceneContext) {
+    this.panel = 'leaders';
+    ctx.audio.tick();
+    this.fetchLeaderboard();
+  }
+
+  private fetchLeaderboard() {
+    const game = GAMES[clamp(this.leaderGame, 0, GAMES.length - 1)]?.id;
+    if (!game) return;
+    const seq = ++this.leaderSeq;
+    this.leaderData = null;
+    if (!hasLeaderboards()) {
+      this.leaderLoading = false;
+      this.leaderData = { ok: false, game, rows: [], own: null, error: 'unavailable' };
+      return;
+    }
+    this.leaderLoading = true;
+    requestLeaderboard(game, (data) => {
+      if (seq !== this.leaderSeq) return;
+      this.leaderLoading = false;
+      this.leaderData = data;
+    });
+  }
 
   private say(text: string) { this.note = text; this.noteT = 2.6; }
 
@@ -139,6 +171,20 @@ export class Title implements Scene {
         }
       } else if (this.panel === 'records') {
         if (hit(this.actionBox, px, py)) { this.panel = 'achievements'; ctx.audio.tick(); }
+        else if (hit(this.leaderBox, px, py)) this.openLeaders(ctx);
+      } else if (this.panel === 'leaders') {
+        if (hit(this.leaderPrevBox, px, py)) {
+          this.leaderGame = (this.leaderGame + GAMES.length - 1) % GAMES.length;
+          ctx.audio.tick();
+          this.fetchLeaderboard();
+        } else if (hit(this.leaderNextBox, px, py)) {
+          this.leaderGame = (this.leaderGame + 1) % GAMES.length;
+          ctx.audio.tick();
+          this.fetchLeaderboard();
+        } else if (hit(this.actionBox, px, py) && hasLeaderboards()) {
+          const game = GAMES[this.leaderGame]?.id;
+          if (game && !showNativeLeaderboard(game)) this.say(t('Таблица лидеров недоступна'));
+        }
       } else if (this.panel === 'achievements') {
         if (ctx.input.hasAchievements && hit(this.actionBox, px, py) && !ctx.input.showAchievements()) {
           this.say(t('Достижения Google Play недоступны'));
@@ -476,8 +522,8 @@ export class Title implements Scene {
     const which = this.panel;
     if (!which) return;
 
-    const pw = Math.min(w - 24, which === 'records' ? 560 : which === 'achievements' ? 560 : 480);
-    const ph = Math.min(h - 16, which === 'records' ? 390 : which === 'achievements' ? 620 : 330);
+    const pw = Math.min(w - 24, which === 'records' || which === 'achievements' || which === 'leaders' ? 560 : 480);
+    const ph = Math.min(h - 16, which === 'records' ? 390 : (which === 'achievements' || which === 'leaders') ? 620 : 330);
     const px = (w - pw) / 2;
     const py = (h - ph) / 2 + (1 - k) * 24;
     this.panelBox = { x: px, y: py, w: pw, h: ph };
@@ -491,6 +537,7 @@ export class Title implements Scene {
     const title = which === 'settings' ? t('НАСТРОЙКИ')
       : which === 'records' ? t('РЕКОРДЫ · 11 ИГР')
       : which === 'achievements' ? t('ДОСТИЖЕНИЯ')
+      : which === 'leaders' ? t('ЛИДЕРЫ')
       : which === 'donate' ? t('ПОДДЕРЖАТЬ АВТОРА')
       : t('ОБ ИГРЕ');
     r.text(title, px + 22, py + 28, 16, PAPER_WHITE, 'left', 800);
@@ -507,7 +554,76 @@ export class Title implements Scene {
     const top = py + 52;
     const bodyH = ph - 52 - 14;
 
-    if (which === 'achievements') {
+    if (which === 'leaders') {
+      const game = GAMES[clamp(this.leaderGame, 0, GAMES.length - 1)];
+      const arrowW = 34, arrowH = 34;
+      const cy = py + 82;
+      this.leaderPrevBox = { x: px + 12, y: cy - arrowH / 2, w: arrowW, h: arrowH };
+      this.leaderNextBox = { x: px + pw - 12 - arrowW, y: cy - arrowH / 2, w: arrowW, h: arrowH };
+      r.roundRect(this.leaderPrevBox.x, this.leaderPrevBox.y, arrowW, arrowH, 10, 'rgba(255,255,255,0.07)');
+      r.roundRect(this.leaderNextBox.x, this.leaderNextBox.y, arrowW, arrowH, 10, 'rgba(255,255,255,0.07)');
+      drawIcon(g, 'prev', this.leaderPrevBox.x + arrowW / 2, cy, 6, SEA_GLASS);
+      drawIcon(g, 'next', this.leaderNextBox.x + arrowW / 2, cy, 6, SEA_GLASS);
+      r.text(game.title, px + pw / 2, cy - 4, 14, PAPER_WHITE, 'center', 800);
+      r.text(t(MODE_LABEL[game.mode]), px + pw / 2, cy + 12, 10, MUTED, 'center', 600);
+      const listTop = py + 108;
+      const hasNative = hasLeaderboards();
+      const btnH = hasNative ? 36 : 0;
+      const listBottom = py + ph - (hasNative ? btnH + 14 : 10);
+      if (this.leaderLoading) {
+        r.text(t('Загрузка…'), px + pw / 2, (listTop + listBottom) / 2, 13, MUTED, 'center', 600);
+      } else if (!this.leaderData || !this.leaderData.ok) {
+        const err = this.leaderData?.error;
+        const msg = err === 'unavailable' ? t('Таблица лидеров недоступна') : t('Не удалось загрузить таблицу лидеров');
+        r.text(msg, px + pw / 2, (listTop + listBottom) / 2 - 8, 12.5, PAPER_WHITE, 'center', 600);
+        const sub = err === 'unavailable' ? t('Впишите ID таблиц лидеров в Play Console') : t('Проверьте вход в Google Play Игры');
+        r.text(sub, px + pw / 2, (listTop + listBottom) / 2 + 12, 10.5, MUTED, 'center', 500);
+      } else {
+        const rows = this.leaderData.rows;
+        const own = this.leaderData.own;
+        const rowH = Math.min(36, Math.max(24, (listBottom - listTop - 66) / Math.max(1, Math.min(10, rows.length))));
+        const headerY = listTop;
+        r.text(t('Место'), px + 30, headerY, 9.5, MUTED, 'left', 700);
+        r.text(t('Игрок'), px + 72, headerY, 9.5, MUTED, 'left', 700);
+        r.text(t('Очки'), px + pw - 24, headerY, 9.5, MUTED, 'right', 700);
+        if (rows.length === 0) {
+          r.text(t('Пока нет результатов'), px + pw / 2, headerY + 40, 12, MUTED, 'center', 600);
+        }
+        rows.slice(0, 10).forEach((row, i) => {
+          const y = headerY + 12 + i * rowH;
+          const cyRow = y + rowH / 2;
+          const highlight = own !== null && (row.rank === own.rank || (row.rank <= 0 && row.name === own.name));
+          r.roundRect(px + 12, y, pw - 24, rowH - 3, Math.min(10, rowH / 2.5), highlight ? 'rgba(160, 242, 219, 0.15)' : 'rgba(255,255,255,0.04)');
+          r.text(row.rank > 0 ? `${row.rank}` : '—', px + 30, cyRow, 11.5, highlight ? SEA_GLASS : PAPER_WHITE, 'left', 800);
+          let name = row.name;
+          const maxName = pw - 24 - 60 - 110;
+          while (name.length > 2 && r.textWidth(name, 11.5, 600) > maxName) name = name.slice(0, -1);
+          if (name !== row.name) name += '…';
+          r.text(name, px + 72, cyRow, 11.5, PAPER_WHITE, 'left', 600);
+          r.text(row.displayScore, px + pw - 24, cyRow, 12, APRICOT, 'right', 800);
+        });
+        const ownY = listBottom - 48;
+        r.roundRect(px + 12, ownY, pw - 24, 42, 12, 'rgba(160, 242, 219, 0.09)');
+        if (own) {
+          r.text(t('Вы'), px + 30, ownY + 21, 11.5, SEA_GLASS, 'left', 800);
+          r.text(own.rank > 0 ? `${own.rank}` : '—', px + 72, ownY + 21, 12, PAPER_WHITE, 'left', 800);
+          r.text(own.displayScore, px + pw - 24, ownY + 21, 12.5, APRICOT, 'right', 800);
+        } else {
+          r.text(t('Вы'), px + 30, ownY + 21, 11.5, SEA_GLASS, 'left', 800);
+          r.text(t('Нет результата'), px + 72, ownY + 21, 11.5, MUTED, 'left', 600);
+        }
+      }
+      if (hasNative) {
+        const bw = Math.min(pw - 44, 290);
+        this.actionBox = { x: px + (pw - bw) / 2, y: py + ph - btnH - 12, w: bw, h: btnH };
+        r.roundRect(this.actionBox.x, this.actionBox.y, bw, btnH, btnH / 2, SEA_GLASS);
+        drawIcon(g, 'records', this.actionBox.x + 24, this.actionBox.y + btnH / 2, 8.5, INK_DEEP);
+        r.text(t('ОТКРЫТЬ В GOOGLE PLAY'), this.actionBox.x + bw / 2 + 10, this.actionBox.y + btnH / 2 + 1, 11, INK_DEEP, 'center', 800);
+      } else {
+        this.actionBox = { x: -1, y: -1, w: 0, h: 0 };
+      }
+      this.reviewBox = { x: -1, y: -1, w: 0, h: 0 };
+    } else if (which === 'achievements') {
       const hasAchievements = ctx.input.hasAchievements;
       const list = achievementProgress(ctx.save);
       const done = list.filter((p) => p.unlocked).length;
@@ -659,14 +775,17 @@ export class Title implements Scene {
         });
       }
 
-      if (true) {
-        const bw = Math.min(pw - 44, 290);
-        this.actionBox = { x: px + (pw - bw) / 2, y: py + ph - btnH - 12, w: bw, h: btnH };
-        r.roundRect(this.actionBox.x, this.actionBox.y, bw, btnH, btnH / 2, SEA_GLASS);
-        drawIcon(g, 'records', this.actionBox.x + 24, this.actionBox.y + btnH / 2, 8.5, INK_DEEP);
-        r.text(t('ДОСТИЖЕНИЯ'), this.actionBox.x + bw / 2 + 10, this.actionBox.y + btnH / 2 + 1, 13, INK_DEEP, 'center', 800);
-      } else {
-        this.actionBox = { x: -1, y: -1, w: 0, h: 0 };
+      {
+        const gap = 8;
+        const bw = (pw - 36 - gap) / 2;
+        const by = py + ph - btnH - 12;
+        this.actionBox = { x: px + 18, y: by, w: bw, h: btnH };
+        r.roundRect(this.actionBox.x, this.actionBox.y, bw, btnH, btnH / 2, 'rgba(160, 242, 219, 0.16)');
+        g.strokeStyle = SEA_GLASS; g.lineWidth = 1; g.stroke();
+        r.text(t('ДОСТИЖЕНИЯ'), this.actionBox.x + bw / 2, by + btnH / 2 + 1, 11.5, SEA_GLASS, 'center', 800);
+        this.leaderBox = { x: px + 18 + bw + gap, y: by, w: bw, h: btnH };
+        r.roundRect(this.leaderBox.x, this.leaderBox.y, bw, btnH, btnH / 2, SEA_GLASS);
+        r.text(t('ЛИДЕРЫ'), this.leaderBox.x + bw / 2, by + btnH / 2 + 1, 11.5, INK_DEEP, 'center', 800);
       }
       this.reviewBox = { x: -1, y: -1, w: 0, h: 0 };
     } else if (which === 'donate') {
@@ -734,6 +853,14 @@ function drawIcon(g: G, id: string, x: number, y: number, s: number, color: stri
   g.fillStyle = color; g.strokeStyle = color;
   g.lineWidth = Math.max(1.6, s * 0.22); g.lineCap = 'round'; g.lineJoin = 'round';
   switch (id) {
+    case 'prev': {
+      g.beginPath(); g.moveTo(s * 0.5, -s * 0.8); g.lineTo(-s * 0.5, 0); g.lineTo(s * 0.5, s * 0.8); g.stroke();
+      break;
+    }
+    case 'next': {
+      g.beginPath(); g.moveTo(-s * 0.5, -s * 0.8); g.lineTo(s * 0.5, 0); g.lineTo(-s * 0.5, s * 0.8); g.stroke();
+      break;
+    }
     case 'settings': {
       for (let i = 0; i < 8; i++) {
         const a = (i / 8) * TAU;

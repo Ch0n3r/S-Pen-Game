@@ -32,6 +32,23 @@ class PlayGamesBridge(
     }
 
     private val enabled = App.playGamesConfigured(activity)
+    private val leaderboardIds: Map<String, String> = if (enabled) {
+        val resources = activity.resources
+        val packageName = activity.packageName
+        buildMap(11) {
+            for (slug in arrayOf(
+                "sky", "race", "hunt", "runes", "maze", "blocks",
+                "lander", "shoal", "echo", "inlay", "regatta",
+            )) {
+                val resource = resources.getIdentifier("leaderboard_$slug", "string", packageName)
+                if (resource == 0) continue
+                val id = resources.getString(resource).trim()
+                if (id.isNotEmpty() && !id.startsWith("REPLACE_")) put(slug, id)
+            }
+        }
+    } else {
+        emptyMap()
+    }
     private val achievementIds: Map<String, String> = if (enabled) {
         val resources = activity.resources
         val packageName = activity.packageName
@@ -57,6 +74,10 @@ class PlayGamesBridge(
     private var showAchievementsAfterAuth = false
     private var achievementsIntentInFlight = false
     private val pendingAchievements = mutableSetOf<String>()
+    private val pendingScores = mutableMapOf<String, Long>()
+    private var pendingLeaderboardGame: String? = null
+    private var pendingLeaderboardRequestId = 0
+    private var leaderboardInFlight = false
     private val startedAchievements = mutableSetOf<String>() // В процессе или уже открыты.
 
     private enum class SnapshotOperation { RESTORE, SAVE }
@@ -123,13 +144,27 @@ class PlayGamesBridge(
         if (!active) return
         if (authenticated) {
             flushAchievements()
+            flushScores()
             flushProgress()
+            val game = pendingLeaderboardGame
+            val requestId = pendingLeaderboardRequestId
+            if (game != null && requestId > 0) {
+                pendingLeaderboardGame = null
+                pendingLeaderboardRequestId = 0
+                loadLeaderboard(game, requestId)
+            }
             if (showAchievementsAfterAuth) {
                 showAchievementsAfterAuth = false
                 openAchievements()
             }
         } else if (interactive) {
             showAchievementsAfterAuth = false
+            if (pendingLeaderboardRequestId > 0) {
+                val requestId = pendingLeaderboardRequestId
+                pendingLeaderboardGame = null
+                pendingLeaderboardRequestId = 0
+                deliverLeaderboard(requestId, JSONObject().put("ok", false).put("error", "auth"))
+            }
         } else if (showAchievementsAfterAuth) {
             // Нажатие могло прийти во время тихой проверки. Вход — только по этому нажатию.
             authenticate(interactive = true)
@@ -193,6 +228,172 @@ class PlayGamesBridge(
                 startedAchievements.remove(id)
                 Log.w(TAG, "unlock achievement failed", e)
             }
+        }
+    }
+
+    @JavascriptInterface
+    fun hasLeaderboards(): Boolean = leaderboardIds.isNotEmpty()
+
+    @JavascriptInterface
+    fun submitScore(game: String, score: Long) {
+        if (score <= 0 || game !in leaderboardIds) return
+        activity.runOnUiThread {
+            if (!active) return@runOnUiThread
+            val prev = pendingScores[game]
+            if (prev == null || score > prev) pendingScores[game] = score
+            flushScores()
+        }
+    }
+
+    private fun flushScores() {
+        if (!signedIn || pendingScores.isEmpty()) return
+        val client = try {
+            PlayGames.getLeaderboardsClient(activity)
+        } catch (e: Exception) {
+            Log.w(TAG, "get leaderboards client failed", e)
+            return
+        }
+        val pending = pendingScores.entries.iterator()
+        while (pending.hasNext()) {
+            val (game, score) = pending.next()
+            val id = leaderboardIds[game] ?: continue
+            try {
+                client.submitScore(id, score)
+                pending.remove()
+            } catch (e: Exception) {
+                Log.w(TAG, "submit score failed", e)
+            }
+        }
+    }
+
+    /** Открыть штатный экран таблицы лидеров Play Игр. */
+    @JavascriptInterface
+    fun showLeaderboard(game: String): Boolean {
+        val id = leaderboardIds[game] ?: return false
+        activity.runOnUiThread {
+            if (!active) return@runOnUiThread
+            try {
+                PlayGames.getLeaderboardsClient(activity).getLeaderboardIntent(id)
+                    .addOnCompleteListener { task ->
+                        if (task.isSuccessful && active) {
+                            guarded("showLeaderboard") {
+                                activity.startActivityForResult(task.result, RC_ACHIEVEMENTS)
+                            }
+                        } else if (!task.isSuccessful) {
+                            Log.w(TAG, "leaderboard intent failed", task.exception)
+                        }
+                    }
+            } catch (e: Exception) {
+                Log.w(TAG, "leaderboard intent failed", e)
+            }
+        }
+        return true
+    }
+
+    /** Запросить топ и своё место; ответ придёт в window.__spen.onLeaderboard(requestId, json). */
+    @JavascriptInterface
+    fun requestLeaderboard(game: String, requestId: Int) {
+        if (requestId <= 0 || game !in leaderboardIds) return
+        activity.runOnUiThread {
+            if (!active) return@runOnUiThread
+            if (signedIn) {
+                loadLeaderboard(game, requestId)
+            } else {
+                pendingLeaderboardGame = game
+                pendingLeaderboardRequestId = requestId
+                authenticate(interactive = true)
+            }
+        }
+    }
+
+    private fun loadLeaderboard(game: String, requestId: Int) {
+        val id = leaderboardIds[game]
+        if (id == null || leaderboardInFlight || !signedIn) {
+            deliverLeaderboard(requestId, JSONObject().put("ok", false).put("error", "busy"))
+            return
+        }
+        leaderboardInFlight = true
+        val client = try {
+            PlayGames.getLeaderboardsClient(activity)
+        } catch (e: Exception) {
+            leaderboardInFlight = false
+            deliverLeaderboard(requestId, JSONObject().put("ok", false).put("error", "client"))
+            return
+        }
+        val rows = org.json.JSONArray()
+        var own: JSONObject? = null
+        var centerDone = false
+        var ownDone = false
+        fun finishIfReady() {
+            if (!centerDone || !ownDone) return
+            leaderboardInFlight = false
+            val payload = JSONObject()
+                .put("ok", true)
+                .put("game", game)
+                .put("rows", rows)
+                .put("own", own ?: JSONObject.NULL)
+            deliverLeaderboard(requestId, payload)
+        }
+        try {
+            // 2 — за всё время, 0 — публичная таблица.
+            client.loadPlayerCenteredScores(id, 2, 0, 10, true).addOnCompleteListener { task ->
+                centerDone = true
+                if (task.isSuccessful) {
+                    val data = task.result
+                    val scores = data?.get()?.scores
+                    if (scores != null) {
+                        try {
+                            for (i in 0 until scores.count()) {
+                                val s = scores.get(i)
+                                rows.put(
+                                    JSONObject()
+                                        .put("rank", s.rank)
+                                        .put("name", s.scoreHolderDisplayName ?: "—")
+                                        .put("score", s.rawScore)
+                                        .put("displayScore", s.displayScore ?: s.rawScore.toString()),
+                                )
+                            }
+                        } catch (e: Exception) {
+                            Log.w(TAG, "read scores failed", e)
+                        } finally {
+                            try { scores.release() } catch (_: Exception) {}
+                        }
+                    }
+                } else {
+                    Log.w(TAG, "load leaderboard failed", task.exception)
+                }
+                finishIfReady()
+            }
+            client.loadCurrentPlayerLeaderboardScore(id, 2, 0).addOnCompleteListener { task ->
+                ownDone = true
+                if (task.isSuccessful) {
+                    val s = task.result?.get()
+                    if (s != null) {
+                        own = JSONObject()
+                            .put("rank", s.rank)
+                            .put("name", s.scoreHolderDisplayName ?: "—")
+                            .put("score", s.rawScore)
+                            .put("displayScore", s.displayScore ?: s.rawScore.toString())
+                            .put("own", true)
+                    }
+                }
+                finishIfReady()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "load leaderboard failed", e)
+            leaderboardInFlight = false
+            deliverLeaderboard(requestId, JSONObject().put("ok", false).put("error", "load"))
+        }
+    }
+
+    private fun deliverLeaderboard(requestId: Int, payload: JSONObject) {
+        if (!active) return
+        guarded("deliver leaderboard") {
+            val literal = JSONObject.quote(payload.toString())
+            webView.evaluateJavascript(
+                "window.__spen && window.__spen.onLeaderboard && window.__spen.onLeaderboard($requestId, $literal);",
+                null,
+            )
         }
     }
 

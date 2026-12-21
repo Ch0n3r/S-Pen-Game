@@ -6,6 +6,7 @@ import { duel } from './Duel';
 import { GAME_PRICES, UNLOCKS_ENABLED } from './version';
 import { GAMES, modeOf } from './ArcadeCatalog';
 import { syncAchievements, setAchievementToastSink } from './Achievements';
+import { submitAllLeaderboardScores } from './Leaderboards';
 
 export interface SceneContext {
   pen: PenState;
@@ -291,6 +292,7 @@ export function persist(save: SaveData) {
   stampWallet(save, progressState(save));
   writeLocal(save);
   syncAchievements(save, true);
+  submitAllLeaderboardScores(save.best);
   pushCloud(save);
 }
 
@@ -327,6 +329,7 @@ export function mergeCloud(save: SaveData, json: string) {
   state.cloud ??= { savedPayload: incoming ? progressJson(incoming) : EMPTY_PROGRESS_JSON };
   writeLocal(save);
   syncAchievements(save, true);
+  submitAllLeaderboardScores(save.best);
   pushCloud(save);
 }
 

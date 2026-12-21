@@ -11,4 +11,26 @@
     <string name="achievement_quiet_current" translatable="false">CgkIpLvooacBEAIQCg</string>
     <string name="achievement_ink_and_wind" translatable="false">CgkIpLvooacBEAIQCw</string>
     <string name="achievement_workshop_passport" translatable="false">CgkIpLvooacBEAIQCQ</string>
+    <!-- Плейсхолдер: впишите ID таблицы лидеров этой игры из Play Console. -->
+    <string name="leaderboard_sky" translatable="false">REPLACE_WITH_LEADERBOARD_ID_SKY</string>
+    <!-- Плейсхолдер: впишите ID таблицы лидеров этой игры из Play Console. -->
+    <string name="leaderboard_race" translatable="false">REPLACE_WITH_LEADERBOARD_ID_RACE</string>
+    <!-- Плейсхолдер: впишите ID таблицы лидеров этой игры из Play Console. -->
+    <string name="leaderboard_hunt" translatable="false">REPLACE_WITH_LEADERBOARD_ID_HUNT</string>
+    <!-- Плейсхолдер: впишите ID таблицы лидеров этой игры из Play Console. -->
+    <string name="leaderboard_runes" translatable="false">REPLACE_WITH_LEADERBOARD_ID_RUNES</string>
+    <!-- Плейсхолдер: впишите ID таблицы лидеров этой игры из Play Console. -->
+    <string name="leaderboard_maze" translatable="false">REPLACE_WITH_LEADERBOARD_ID_MAZE</string>
+    <!-- Плейсхолдер: впишите ID таблицы лидеров этой игры из Play Console. -->
+    <string name="leaderboard_blocks" translatable="false">REPLACE_WITH_LEADERBOARD_ID_BLOCKS</string>
+    <!-- Плейсхолдер: впишите ID таблицы лидеров этой игры из Play Console. -->
+    <string name="leaderboard_lander" translatable="false">REPLACE_WITH_LEADERBOARD_ID_LANDER</string>
+    <!-- Плейсхолдер: впишите ID таблицы лидеров этой игры из Play Console. -->
+    <string name="leaderboard_shoal" translatable="false">REPLACE_WITH_LEADERBOARD_ID_SHOAL</string>
+    <!-- Плейсхолдер: впишите ID таблицы лидеров этой игры из Play Console. -->
+    <string name="leaderboard_echo" translatable="false">REPLACE_WITH_LEADERBOARD_ID_ECHO</string>
+    <!-- Плейсхолдер: впишите ID таблицы лидеров этой игры из Play Console. -->
+    <string name="leaderboard_inlay" translatable="false">REPLACE_WITH_LEADERBOARD_ID_INLAY</string>
+    <!-- Плейсхолдер: впишите ID таблицы лидеров этой игры из Play Console. -->
+    <string name="leaderboard_regatta" translatable="false">REPLACE_WITH_LEADERBOARD_ID_REGATTA</string>
 </resources>
