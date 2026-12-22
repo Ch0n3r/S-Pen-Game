@@ -17,9 +17,9 @@ export interface AnalyticsConfig {
 }
 
 export const ANALYTICS_CONFIG: AnalyticsConfig = {
-  enabled: false,
-  provider: 'noop',
-  ga4MeasurementId: '',
-  ga4ApiSecret: '',
+  enabled: true,
+  provider: 'ga4',
+  ga4MeasurementId: 'G-90M8SX9QEJ',
+  ga4ApiSecret: 'ZGD15dSsRGaToOdrjdtf1A',
   apiKey: '',
 };
