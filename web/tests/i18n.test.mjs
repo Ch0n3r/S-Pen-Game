@@ -26,3 +26,19 @@ it('accepts only supported language codes in saved data', () => {
   assert.equal(i18n.normalizeLang('de'), '');
   assert.equal(i18n.normalizeLang(undefined), '');
 });
+
+it('detects language from the Android locale through SPenNative, then navigator', () => {
+  const prevWindow = globalThis.window;
+  try {
+    globalThis.window = { SPenNative: { deviceLocale: () => 'en' }, navigator: { language: 'ru-RU', languages: ['ru-RU'] } };
+    assert.equal(i18n.detectLang(), 'en');
+    globalThis.window = { SPenNative: { deviceLocale: () => 'ru' }, navigator: { language: 'en-US', languages: ['en-US'] } };
+    assert.equal(i18n.detectLang(), 'ru');
+    globalThis.window = { SPenNative: {}, navigator: { language: 'de-DE', languages: ['de-DE'] } };
+    assert.equal(i18n.detectLang(), 'en');
+    globalThis.window = undefined;
+    assert.equal(i18n.detectLang(), 'ru');
+  } finally {
+    globalThis.window = prevWindow;
+  }
+});

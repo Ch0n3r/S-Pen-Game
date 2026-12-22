@@ -12,6 +12,7 @@ import com.samsung.android.sdk.penremote.SpenRemote
 import com.samsung.android.sdk.penremote.SpenUnit
 import com.samsung.android.sdk.penremote.SpenUnitManager
 import org.json.JSONObject
+import java.util.Locale
 import kotlin.math.abs
 
 /**
@@ -537,6 +538,11 @@ class SPenBridge(
     @JavascriptInterface
     fun vibrateScaled(ms: Int, strength: Double, scale: Double) =
         Haptics.buzz(activity, ms, strength.toFloat(), scale.toFloat())
+
+    /** Язык телефона (ISO 639-1). WebView в APK отдаёт свою локаль, поэтому
+     *  авто-выбор языка интерфейса опирается на системную локаль Android. */
+    @JavascriptInterface
+    fun deviceLocale(): String = Locale.getDefault().language
 
     /** Открыть ссылку во внешнем браузере. Только https — игра не должна
      *  уметь запускать произвольные схемы. */

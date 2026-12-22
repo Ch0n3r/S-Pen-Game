@@ -71,6 +71,8 @@ declare global {
       debugState?(): string;
       /** Открыть https-ссылку во внешнем браузере. */
       openUrl?(url: string): void;
+      /** Язык телефона (ISO 639-1) из Android. */
+      deviceLocale?(): string;
     };
     /** Google Play Игры: достижения и облачное сохранение. Есть только в APK. */
     PlayGamesNative?: {

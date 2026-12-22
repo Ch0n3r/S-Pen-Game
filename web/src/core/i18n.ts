@@ -646,9 +646,19 @@ export function onLangChange(fn: (lang: Lang) => void): () => void {
 export function detectLang(): Lang {
   try {
     if (typeof window === 'undefined') return 'ru';
-    const nav = (window as { navigator?: { languages?: readonly string[]; language?: string } }).navigator;
-    const list = nav?.languages && nav.languages.length ? nav.languages : (nav?.language ? [nav.language] : []);
-    const first = list[0];
+    // В APK язык телефона приходит из Android через мост: локаль WebView
+    // совпадает с системной не всегда, а игрок ждёт свой язык сразу.
+    let first: string | undefined;
+    try {
+      const native = (window as { SPenNative?: { deviceLocale?: () => string } }).SPenNative;
+      const loc = native?.deviceLocale?.();
+      if (typeof loc === 'string' && loc.trim()) first = loc.trim();
+    } catch { /* моста нет — смотрим navigator */ }
+    if (!first) {
+      const nav = (window as { navigator?: { languages?: readonly string[]; language?: string } }).navigator;
+      const list = nav?.languages && nav.languages.length ? nav.languages : (nav?.language ? [nav.language] : []);
+      first = list[0];
+    }
     if (!first) return 'ru';
     const code = first.toLowerCase().split('-')[0];
     return ['ru', 'be', 'uk', 'kk', 'ky', 'uz', 'tg', 'hy', 'az'].includes(code) ? 'ru' : 'en';
