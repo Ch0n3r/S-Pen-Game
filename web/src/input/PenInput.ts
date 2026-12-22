@@ -67,6 +67,7 @@ declare global {
       pollState(): string;
       calibrate(): void;
       vibrate(ms: number, strength?: number): void;
+      vibrateScaled?(ms: number, strength: number, scale: number): void;
       debugState?(): string;
       /** Открыть https-ссылку во внешнем браузере. */
       openUrl?(url: string): void;
@@ -204,6 +205,8 @@ export class PenInput {
    *  и направление прицела — разные вкусы, одной галочкой их не покрыть. */
   invertPointerY = false;
   haptics = true;
+  /** Сила вибрации [0;100], 50 — прежняя сила. */
+  vibrateStrength = 50;
   /**
    * Сглаживание [0;1]. 0 — перо передаётся как есть (резко, но с дрожью),
    * 1 — движение ощутимо «догоняет» руку. Действует на оба канала.
@@ -340,10 +343,14 @@ export class PenInput {
    */
   vibrate(ms: number, strength?: number) {
     if (!this.haptics) return;
-    const level = strength ?? clamp(0.3 + ms / 140, 0.3, 1);
+    const scale = clamp(this.vibrateStrength, 0, 100) / 50;
+    if (scale <= 0) return;
+    const base = strength ?? clamp(0.3 + ms / 140, 0.3, 1);
+    const dur = Math.max(1, Math.round(ms * Math.min(scale, 2)));
     try {
-      if (window.SPenNative) window.SPenNative.vibrate(ms, level);
-      else navigator.vibrate?.(ms);
+      if (window.SPenNative?.vibrateScaled) window.SPenNative.vibrateScaled(ms, base, scale);
+      else if (window.SPenNative) window.SPenNative.vibrate(dur, clamp(base * scale, 0, 1));
+      else navigator.vibrate?.(dur);
     } catch { /* вибрация — не повод ронять кадр */ }
   }
 

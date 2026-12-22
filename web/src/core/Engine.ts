@@ -53,6 +53,8 @@ export interface SaveData {
   sound: boolean;
   music: boolean;
   haptics: boolean;
+  /** Сила вибрации [0;100], 50 — прежняя сила. */
+  vibrateStrength: number;
   /** Какую трассу выдать в следующем заезде. */
   trackIndex: number;
   /** На какой карточке меню остановились. */
@@ -129,6 +131,7 @@ function loadSave(): SaveData {
     ...newProgress(), sensitivity: 1, deadzone: 0.07,
     invertY: false, invertX: false, swapAxes: false,
     pointerSpeed: 1, smoothing: 0.3, invertPointerY: false, sound: true, music: true, haptics: true,
+    vibrateStrength: 50,
     trackIndex: 0, hubIndex: 0, showFps: false, lang: '', achievements: [],
   };
   try {
@@ -148,6 +151,8 @@ function loadSave(): SaveData {
     // Ползунок чувствительности теперь один на оба канала.
     out.sensitivity = out.pointerSpeed;
     if (!Number.isFinite(out.deadzone)) out.deadzone = 0.07;
+    if (!Number.isFinite(out.vibrateStrength)) out.vibrateStrength = 50;
+    out.vibrateStrength = Math.round(Math.min(100, Math.max(0, out.vibrateStrength)));
     out.owned = Array.isArray(out.owned) ? out.owned.filter((id) => typeof id === 'string') : [];
     out.unlocked = Array.isArray(out.unlocked) ? out.unlocked.filter((id) => typeof id === 'string') : [];
     if (!isLoadout(out.equip)) out.equip = {};
@@ -185,6 +190,7 @@ export function applySettings(ctx: Pick<SceneContext, 'save' | 'input' | 'audio'
   input.smoothing = save.smoothing;
   input.invertPointerY = save.invertPointerY;
   input.haptics = save.haptics;
+  input.vibrateStrength = save.vibrateStrength;
   audio.muted = !save.sound;
   audio.setMusicOn(save.music);
 }
