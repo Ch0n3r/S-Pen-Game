@@ -1,3 +1,14 @@
+/**
+ * Провайдер GA4: отправляет события напрямую в Measurement Protocol
+ * (https://www.google-analytics.com/mp/collect?measurement_id=...&api_secret=...).
+ *
+ * Что вписать руками перед релизом (GA4 → Администрирование → Потоки данных):
+ *  - ga4MeasurementId — ID потока «Веб» вида G-XXXXXXXXXX (не «G-XXXXXXX» из
+ *    старого формата и не Measurement ID приложения);
+ *  - ga4ApiSecret — секрет Measurement Protocol: Потоки данных → нужный поток →
+ *    «Секреты Measurement Protocol» → «Создать». Значение показывается один раз.
+ * Пока ключи пустые или enabled=false, провайдер молча ничего не шлёт.
+ */
 import { ANALYTICS_CONFIG, type AnalyticsConfig } from './analytics-config';
 
 export type AnalyticsParams = Record<string, string | number | boolean | null | undefined>;
@@ -55,6 +66,61 @@ export class NativeAnalytics implements AnalyticsProvider {
   }
 }
 
+/**
+ * GA4 через Measurement Protocol. Работает без gtag и без сети при создании:
+ * каждое событие — один fetch POST с JSON. Ошибки сети глотаются.
+ *
+ * Параметры события уходят как есть (GA4 примет строки, числа и булевы;
+ * вложенные объекты и массивы GA4 отбрасывает). client_id — случайный
+ * идентификатор установки, он же нужен GA4, чтобы собрать сессию.
+ */
+export class Ga4Analytics implements AnalyticsProvider {
+  readonly name = 'ga4';
+  private endpoint = '';
+  private clientId = '';
+  private fetchImpl: typeof fetch;
+
+  constructor(options: { fetch?: typeof fetch; clientId?: string } = {}) {
+    this.fetchImpl = options.fetch ?? ((...args) => fetch(...args));
+    this.clientId = options.clientId ?? makeClientId();
+  }
+
+  init(config: AnalyticsConfig) {
+    const id = config.ga4MeasurementId.trim();
+    const secret = config.ga4ApiSecret.trim();
+    this.endpoint = id && secret
+      ? `https://www.google-analytics.com/mp/collect?measurement_id=${encodeURIComponent(id)}&api_secret=${encodeURIComponent(secret)}`
+      : '';
+  }
+
+  track(event: string, params: AnalyticsParams = {}) {
+    if (!this.endpoint) return;
+    const body = {
+      client_id: this.clientId,
+      events: [{
+        name: event,
+        params: { ...params, engagement_time_msec: 1, session_id: this.clientId.slice(-10) },
+      }],
+    };
+    try {
+      void this.fetchImpl(this.endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        keepalive: true,
+      }).catch(() => {});
+    } catch { /* аналитика не должна ломать игру */ }
+  }
+}
+
+function makeClientId(): string {
+  try {
+    const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+    if (c?.randomUUID) return c.randomUUID();
+  } catch { /* ignore */ }
+  return `${Date.now()}.${Math.floor(Math.random() * 1e9)}`;
+}
+
 let current: AnalyticsProvider = new NoopAnalytics();
 let enabled = false;
 let initialized = false;
@@ -76,7 +142,9 @@ export function setAnalyticsProvider(provider: AnalyticsProvider, config: Analyt
 }
 
 export function configureAnalytics(config: AnalyticsConfig = ANALYTICS_CONFIG) {
-  const provider = config.provider === 'native' ? new NativeAnalytics() : new NoopAnalytics();
+  const provider = config.provider === 'native' ? new NativeAnalytics()
+    : config.provider === 'ga4' ? new Ga4Analytics()
+    : new NoopAnalytics();
   setAnalyticsProvider(provider, config);
 }
 
