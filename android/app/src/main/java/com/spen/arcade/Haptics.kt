@@ -38,20 +38,25 @@ object Haptics {
      *           длиннее — обычный импульс с амплитудой.
      * @param strength 0..1; для системных эффектов выбирает лёгкий,
      *                 обычный или тяжёлый щелчок, для длинных — амплитуду.
+     * @param scale множитель силы вибрации 0..2 (1 = текущее поведение,
+     *              0 = выключено); масштабирует и длительность, и амплитуду.
      */
-    fun buzz(context: Context, ms: Int, strength: Float) {
+    fun buzz(context: Context, ms: Int, strength: Float, scale: Float = 1f) {
         val v = vibrator(context) ?: return
         if (!v.hasVibrator()) return
-        val level = strength.coerceIn(0.05f, 1f)
+        val k = scale.coerceIn(0f, 2f)
+        if (k <= 0f) return
+        val effMs = (ms * k).toInt().coerceAtLeast(1)
+        val level = (strength * k).coerceIn(0.05f, 1f)
         val effect = when {
-            ms <= 14 -> VibrationEffect.createPredefined(
+            effMs <= 14 -> VibrationEffect.createPredefined(
                 if (level < 0.45f) VibrationEffect.EFFECT_TICK else VibrationEffect.EFFECT_CLICK
             )
-            ms <= 30 -> VibrationEffect.createPredefined(
+            effMs <= 30 -> VibrationEffect.createPredefined(
                 if (level < 0.6f) VibrationEffect.EFFECT_CLICK else VibrationEffect.EFFECT_HEAVY_CLICK
             )
             else -> VibrationEffect.createOneShot(
-                ms.coerceIn(30, 400).toLong(),
+                effMs.coerceIn(30, 400).toLong(),
                 if (amplitudeControl) (level * 255).toInt().coerceAtLeast(1)
                 else VibrationEffect.DEFAULT_AMPLITUDE
             )

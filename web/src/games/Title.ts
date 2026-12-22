@@ -20,10 +20,11 @@ interface Box { x: number; y: number; w: number; h: number; }
 const hit = (b: Box, x: number, y: number, pad = 6) =>
   x >= b.x - pad && x <= b.x + b.w + pad && y >= b.y - pad && y <= b.y + b.h + pad;
 
-type SliderKey = 'pointerSpeed' | 'smoothing';
+type SliderKey = 'pointerSpeed' | 'smoothing' | 'vibrateStrength';
 const SLIDERS: { key: SliderKey; label: string; min: number; max: number }[] = [
   { key: 'pointerSpeed', get label() { return t('Чувствительность'); }, min: 0.4, max: 2.5 },
   { key: 'smoothing', get label() { return t('Сглаживание'); }, min: 0, max: 1 },
+  { key: 'vibrateStrength', get label() { return t('Сила вибрации'); }, min: 0, max: 100 },
 ];
 const TOGGLES: { key: 'music' | 'sound' | 'haptics'; label: string }[] = [
   { key: 'music', get label() { return t('Музыка'); } },
@@ -123,7 +124,8 @@ export class Title implements Scene {
     if (!b) return;
     const f = clamp((px - (b.x + 16)) / (b.w - 32), 0, 1);
     const sl = SLIDERS[i];
-    ctx.save[sl.key] = Math.round((sl.min + f * (sl.max - sl.min)) * 20) / 20;
+    const raw = sl.min + f * (sl.max - sl.min);
+    ctx.save[sl.key] = sl.key === 'vibrateStrength' ? Math.round(raw) : Math.round(raw * 20) / 20;
     // одна чувствительность на оба канала: наклон и указатель
     if (sl.key === 'pointerSpeed') ctx.save.sensitivity = ctx.save.pointerSpeed;
     applySettings(ctx);
@@ -530,7 +532,7 @@ export class Title implements Scene {
 
     const wide = which === 'records' || which === 'achievements' || which === 'leaders';
     const pw = Math.min(w - 24, wide ? 580 : 490);
-    const ph = Math.min(h - 16, which === 'records' ? 396 : (which === 'achievements' || which === 'leaders') ? 640 : 336);
+    const ph = Math.min(h - 16, (which === 'records' || which === 'settings') ? 396 : (which === 'achievements' || which === 'leaders') ? 640 : 336);
     const px = (w - pw) / 2;
     const py = (h - ph) / 2 + (1 - k) * 24;
     this.panelBox = { x: px, y: py, w: pw, h: ph };
@@ -568,11 +570,11 @@ export class Title implements Scene {
       this.leaderPrevBox = { x: px + 16, y: cy - arrowH / 2, w: arrowW, h: arrowH };
       this.leaderNextBox = { x: px + pw - 16 - arrowW, y: cy - arrowH / 2, w: arrowW, h: arrowH };
       drawButton(r, this.leaderPrevBox.x, this.leaderPrevBox.y, arrowW, arrowH, '', {
-        tone: 'ghost', radius: 12, fontSize: 0,
+        tone: 'ghost', radius: 12, fontSize: 0, plate: false,
         icon: (gg, x, y, col, size) => drawIcon(gg, 'prev', x, y, size * 0.42, col),
       });
       drawButton(r, this.leaderNextBox.x, this.leaderNextBox.y, arrowW, arrowH, '', {
-        tone: 'ghost', radius: 12, fontSize: 0,
+        tone: 'ghost', radius: 12, fontSize: 0, plate: false,
         icon: (gg, x, y, col, size) => drawIcon(gg, 'next', x, y, size * 0.42, col),
       });
       r.text(game.title, px + pw / 2, cy - 7, 15, PAPER_WHITE, 'center', 800);
@@ -752,7 +754,8 @@ export class Title implements Scene {
         const f = clamp((v - sl.min) / (sl.max - sl.min), 0, 1);
         const cy = b.y + rh / 2;
         r.text(sl.label, b.x + 16, cy - 12, 13, PAPER_WHITE, 'left', 600);
-        drawChip(r, b.x + b.w - 16 - 52, cy - 24, 52, 20, `${Math.round(v * 100)}%`, {
+        drawChip(r, b.x + b.w - 16 - 52, cy - 24, 52, 20,
+          sl.key === 'vibrateStrength' ? `${Math.round(v)}%` : `${Math.round(v * 100)}%`, {
           color: SEA_GLASS, fill: 'rgba(160, 242, 219, 0.12)', fontSize: 10.5,
         });
         drawSlider(r, b.x + 16, cy + 12, b.w - 32, f, SEA_GLASS, this.dragSlider === i);
