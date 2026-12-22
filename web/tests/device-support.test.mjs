@@ -21,8 +21,8 @@ it('air games hidden on Samsung models without S Pen gyro', () => {
   }
 });
 
-it('unknown device falls back to showing air games', () => {
-  assert.equal(supportsAirGames(null), true);
-  assert.equal(supportsAirGames('Pixel 8'), true);
+it('unknown device falls back to hiding air games', () => {
+  assert.equal(supportsAirGames(null), false);
+  assert.equal(supportsAirGames('Pixel 8'), false);
   assert.equal(supportsAirGames("SM-UNKNOWN"), false);
 });

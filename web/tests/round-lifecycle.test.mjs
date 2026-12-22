@@ -68,6 +68,9 @@ function devicePair(t, hostCard = 'blocks', guestCard = hostCard) {
     const { duel, Engine, Renderer, AudioBus, PenInput, GAMES, Hub, Title, SkyDrifter, TiltRacer, NeonBlocks } = modules;
     const inbox = [];
     const nativeCalls = [];
+    // Hub показывает air-игры только на известных моделях Samsung, поэтому
+    // тестовому устройству нужен поддерживаемый Build.MODEL в User-Agent.
+    device.win.navigator = { userAgent: 'Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36' };
     device.win.NearbyNative = {
       start: name => nativeCalls.push(['start', name]),
       answer: (id, accept) => nativeCalls.push(['answer', id, accept]),
