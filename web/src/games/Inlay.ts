@@ -182,7 +182,7 @@ export class Inlay implements Scene {
   private remoteTipView = { active: false, stage: -1, id: 0, seam: -1, x: 0, y: 0, pressure: 0 };
 
   // Визуальная обратная связь
-  private hintText = t('Ведите перо от золотой точки по трещине');
+  private hintText = '';
   private hintColor = PALETTE.paper;
   private hintTimer = 0;
   private slipFxT = 0;
@@ -1122,7 +1122,7 @@ export class Inlay implements Scene {
     }
 
     const waiting = this.guest && !this.hostOpen && this.plateClearT === 0 && this.shell.phase === 'playing';
-    const hint = waiting ? t('Ждём ведущего') : this.hintText;
+    const hint = waiting ? t('Ждём ведущего') : (this.hintText || t('Ведите перо от золотой точки по трещине'));
     const baseSize = compact ? 11.5 : 13;
     const measured = r.textWidth(hint, baseSize, 600);
     const size = baseSize * Math.min(1, (w - 42) / Math.max(1, measured));

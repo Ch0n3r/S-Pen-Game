@@ -70,10 +70,10 @@ function duelEffect(m: Record<string, unknown>): m is Record<string, unknown> & 
 }
 
 const DROP_INFO: Record<DropKind, { color: string; label: string; text: string }> = {
-  wide:  { color: '#5ad2ff', label: '↔', text: t('ШИРОКАЯ РАКЕТКА') },
-  multi: { color: '#ffd166', label: '●●', text: t('ТРИ ШАРА') },
-  life:  { color: '#ff7ab8', label: '♥', text: t('+1 ЖИЗНЬ') },
-  slow:  { color: '#7dffb0', label: '∿', text: t('ЗАМЕДЛЕНИЕ') },
+  wide:  { color: '#5ad2ff', label: '↔', get text() { return t('ШИРОКАЯ РАКЕТКА'); } },
+  multi: { color: '#ffd166', label: '●●', get text() { return t('ТРИ ШАРА'); } },
+  life:  { color: '#ff7ab8', label: '♥', get text() { return t('+1 ЖИЗНЬ'); } },
+  slow:  { color: '#7dffb0', label: '∿', get text() { return t('ЗАМЕДЛЕНИЕ'); } },
 };
 const HP_COLORS = ['#5ad2ff', '#ffd166', '#ff7ab8'];
 

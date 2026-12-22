@@ -616,6 +616,7 @@ const EN: Record<string, string> = {
   'Нет результата': 'No score yet',
   'ОТКРЫТЬ В GOOGLE PLAY': 'OPEN IN GOOGLE PLAY',
   'GOOGLE PLAY': 'GOOGLE PLAY',
+  'Canvas2D недоступен': 'Canvas2D is unavailable',
 };
 
 /**

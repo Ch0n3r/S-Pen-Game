@@ -11,11 +11,11 @@ type FoeType = 'imp' | 'knight' | 'bat' | 'golem' | 'frost' | 'shaman' | 'boss';
 /** Стихия урона. У каждого врага своя слабость и своя неуязвимость. */
 type Elem = 'fire' | 'ice' | 'elec' | 'air' | 'steam';
 const ELEM: Record<Elem, { name: string; color: string; symbol: string }> = {
-  fire:  { name: t('огонь'),  color: '#ff8a4a', symbol: '▲' },
-  ice:   { name: t('лёд'),    color: '#8fe0ff', symbol: '✱' },
-  elec:  { name: t('молния'), color: '#d8c8ff', symbol: 'ϟ' },
-  air:   { name: t('вихрь'),  color: '#b388ff', symbol: '◎' },
-  steam: { name: t('пар'),    color: '#f2f6ff', symbol: '≋' },
+  fire:  { get name() { return t('огонь'); },  color: '#ff8a4a', symbol: '▲' },
+  ice:   { get name() { return t('лёд'); },    color: '#8fe0ff', symbol: '✱' },
+  elec:  { get name() { return t('молния'); }, color: '#d8c8ff', symbol: 'ϟ' },
+  air:   { get name() { return t('вихрь'); },  color: '#b388ff', symbol: '◎' },
+  steam: { get name() { return t('пар'); },    color: '#f2f6ff', symbol: '≋' },
 };
 /** Данные отрисовки: гостю не нужны скорость, маршрут или таймеры ИИ. */
 interface FoeView extends Pt {
@@ -46,11 +46,11 @@ type Rune = 'fire' | 'ice' | 'shield' | 'chain' | 'vortex';
 const RUNES: Rune[] = ['fire', 'ice', 'chain', 'vortex', 'shield'];
 
 const RUNE_INFO: Record<Rune, { name: string; color: string; cost: number; cd: number }> = {
-  fire:   { name: t('ОГОНЬ'),   color: '#ff8a4a', cost: 20, cd: 0.4 },
-  ice:    { name: t('ЛЁД'),     color: '#8fe0ff', cost: 18, cd: 0.8 },
-  chain:  { name: t('МОЛНИЯ'),  color: '#c8b6ff', cost: 24, cd: 1.0 },
-  vortex: { name: t('ВОРОНКА'), color: '#b388ff', cost: 34, cd: 5.0 },
-  shield: { name: t('ЩИТ'),     color: '#7dd6ff', cost: 26, cd: 3.0 },
+  fire:   { get name() { return t('ОГОНЬ'); },   color: '#ff8a4a', cost: 20, cd: 0.4 },
+  ice:    { get name() { return t('ЛЁД'); },     color: '#8fe0ff', cost: 18, cd: 0.8 },
+  chain:  { get name() { return t('МОЛНИЯ'); },  color: '#c8b6ff', cost: 24, cd: 1.0 },
+  vortex: { get name() { return t('ВОРОНКА'); }, color: '#b388ff', cost: 34, cd: 5.0 },
+  shield: { get name() { return t('ЩИТ'); },     color: '#7dd6ff', cost: 26, cd: 3.0 },
 };
 
 /**
@@ -60,22 +60,22 @@ const RUNE_INFO: Record<Rune, { name: string; color: string; cost: number; cd: n
 type ComboId = 'steam' | 'ring' | 'shatter' | 'storm' | 'wall' | 'tornado';
 interface Combo { id: ComboId; a: Rune; b: Rune; name: string; color: string; wave: number; }
 const COMBOS: Combo[] = [
-  { id: 'steam',   a: 'fire',   b: 'ice',    name: t('ПАРОВОЙ ВЗРЫВ'),   color: '#e8f4ff', wave: 2 },
-  { id: 'ring',    a: 'fire',   b: 'shield', name: t('ОГНЕННОЕ КОЛЬЦО'), color: '#ffb347', wave: 3 },
-  { id: 'shatter', a: 'ice',    b: 'chain',  name: t('ЛЕДЯНОЙ РАЗРЯД'),  color: '#bfeaff', wave: 4 },
-  { id: 'storm',   a: 'fire',   b: 'chain',  name: t('ОГНЕННАЯ ГРОЗА'),  color: '#ffd166', wave: 6 },
-  { id: 'wall',    a: 'ice',    b: 'shield', name: t('ЛЕДЯНАЯ СТЕНА'),   color: '#9fdcff', wave: 7 },
-  { id: 'tornado', a: 'fire',   b: 'vortex', name: t('ОГНЕННЫЙ СМЕРЧ'),  color: '#ff7a3c', wave: 8 },
+  { id: 'steam',   a: 'fire',   b: 'ice',    get name() { return t('ПАРОВОЙ ВЗРЫВ'); },   color: '#e8f4ff', wave: 2 },
+  { id: 'ring',    a: 'fire',   b: 'shield', get name() { return t('ОГНЕННОЕ КОЛЬЦО'); }, color: '#ffb347', wave: 3 },
+  { id: 'shatter', a: 'ice',    b: 'chain',  get name() { return t('ЛЕДЯНОЙ РАЗРЯД'); },  color: '#bfeaff', wave: 4 },
+  { id: 'storm',   a: 'fire',   b: 'chain',  get name() { return t('ОГНЕННАЯ ГРОЗА'); },  color: '#ffd166', wave: 6 },
+  { id: 'wall',    a: 'ice',    b: 'shield', get name() { return t('ЛЕДЯНАЯ СТЕНА'); },   color: '#9fdcff', wave: 7 },
+  { id: 'tornado', a: 'fire',   b: 'vortex', get name() { return t('ОГНЕННЫЙ СМЕРЧ'); },  color: '#ff7a3c', wave: 8 },
 ];
 const COMBO_WINDOW = 5;
 
 /** Локация: сменяется каждые пять волн, после босса. */
 const HALLS = [
-  { name: t('ПОДЗЕМЕЛЬЕ'),    sky: ['#0a0718', '#171034', '#2a1640'], arch: '#0d0920', col: ['#1d1538', '#161030'], cap: ['#2a2050', '#201844'],
+  { get name() { return t('ПОДЗЕМЕЛЬЕ'); },    sky: ['#0a0718', '#171034', '#2a1640'], arch: '#0d0920', col: ['#1d1538', '#161030'], cap: ['#2a2050', '#201844'],
     floor: ['#1a1236', '#1e153c', '#221842', '#261b48', '#2b1f50'], wall: '#3a2e62', wallTop: '#5a4a8c', torch: '#ff9a3c' },
-  { name: t('ЛЕДЯНОЙ ГРОТ'),  sky: ['#04101c', '#0c2a40', '#1a4a66'], arch: '#06141f', col: ['#16384e', '#102c40'], cap: ['#22506c', '#1a4058'],
+  { get name() { return t('ЛЕДЯНОЙ ГРОТ'); },  sky: ['#04101c', '#0c2a40', '#1a4a66'], arch: '#06141f', col: ['#16384e', '#102c40'], cap: ['#22506c', '#1a4058'],
     floor: ['#0e2a3c', '#123246', '#163a50', '#1a425a', '#1e4a64'], wall: '#2c6484', wallTop: '#7cc4e4', torch: '#8fe0ff' },
-  { name: t('ОГНЕННЫЙ ХРАМ'), sky: ['#160604', '#3a100a', '#6a2410'], arch: '#120403', col: ['#3a140e', '#2c0e0a'], cap: ['#541e14', '#421810'],
+  { get name() { return t('ОГНЕННЫЙ ХРАМ'); }, sky: ['#160604', '#3a100a', '#6a2410'], arch: '#120403', col: ['#3a140e', '#2c0e0a'], cap: ['#541e14', '#421810'],
     floor: ['#2a0e0a', '#32120c', '#3a160e', '#421a10', '#4a1e12'], wall: '#6a2a1a', wallTop: '#c8603a', torch: '#ffd166' },
 ] as const;
 
@@ -134,9 +134,9 @@ interface CoopRound {
 
 const FUSION_WINDOW = 4;
 const FUSIONS = {
-  steam: { name: t('⚡ КООП: ПАРОВОЙ СВЕРХВЗРЫВ!'), color: '#e8f4ff' },
-  storm: { name: t('⚡ КООП: ГРОЗОВОЙ ВИХРЬ!'), color: '#d8c8ff' },
-  resonance: { name: t('⚡ КООП: РЕЗОНАНС СТИХИЙ!'), color: '#ffd166' },
+  steam: { get name() { return t('⚡ КООП: ПАРОВОЙ СВЕРХВЗРЫВ!'); }, color: '#e8f4ff' },
+  storm: { get name() { return t('⚡ КООП: ГРОЗОВОЙ ВИХРЬ!'); }, color: '#d8c8ff' },
+  resonance: { get name() { return t('⚡ КООП: РЕЗОНАНС СТИХИЙ!'); }, color: '#ffd166' },
 } as const;
 type Fusion = keyof typeof FUSIONS;
 
@@ -1056,7 +1056,7 @@ export class InkRunes implements Scene {
     this.overTimer += dt;
     if (this.overTimer > 1.2) {
       this.shell.finish(ctx, {
-        title: t('ЯДРО ПАЛО'),
+        get title() { return t('ЯДРО ПАЛО'); },
         score: this.score,
         note: t("волна {0} · повержено {1}", { 0: (this.wave), 1: (this.kills) }),
       });

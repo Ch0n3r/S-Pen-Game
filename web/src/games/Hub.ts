@@ -73,7 +73,7 @@ export class Hub implements Scene {
     title: def.title,
     color: def.color,
     mode: def.mode,
-    prompt: def.prompt,
+    get prompt() { return def.prompt; },
     art: ART[def.id] ?? artSky,
   }));
 

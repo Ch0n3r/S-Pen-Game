@@ -63,7 +63,7 @@ export class Shell {
 
   private mode: ArcadeMode;
   private info: GameHelp;
-  private promptText: string;
+  private get promptText(): string { return GAMES.find(g => g.id === this.sceneName)?.prompt ?? ''; }
 
   constructor(
     private sceneName: string,
@@ -78,7 +78,6 @@ export class Shell {
       color: cat?.color ?? SEA_GLASS,
       rows: [],
     };
-    this.promptText = cat?.prompt ?? '';
   }
 
   /** Вызывается из enter() сцены. */

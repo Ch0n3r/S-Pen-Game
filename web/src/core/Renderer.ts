@@ -2,6 +2,7 @@ import { clamp, damp, TAU } from './math';
 import { drawIcon, type IconId } from './Icons';
 import { PALETTE, FONT_STACK } from './Theme';
 import { drawAchievementMedal } from '../art/AchievementMedals';
+import { t } from './i18n';
 
 interface Popup {
   x: number; y: number; vy: number;
@@ -66,7 +67,7 @@ export class Renderer {
 
   constructor(private canvas: HTMLCanvasElement) {
     const c = canvas.getContext('2d', { alpha: false });
-    if (!c) throw new Error('Canvas2D недоступен');
+    if (!c) throw new Error(t('Canvas2D недоступен'));
     this.ctx = c;
     for (let i = 0; i < Renderer.MAX_PARTICLES; i++) {
       this.pool.push({ x: 0, y: 0, vx: 0, vy: 0, life: 0, maxLife: 1, size: 2,

@@ -22,9 +22,9 @@ const netAim = (v: number, span: number) => clamp(packed(v, span) / 1000, 0, 1);
 const isBirdKind = (v: unknown): v is Bird['kind'] => finite(v) && Number.isInteger(v) && v >= 0 && v <= 5;
 
 const BOSS_ATTACKS = [
-  { first: 5.5, interval: 7, windup: 2.1, hits: 3, color: '#ffd166', name: t('Вожак'), hint: t('Сорви сигнал к пикированию') },
-  { first: 5, interval: 7, windup: 2.1, hits: 3, color: '#c6b5ff', name: t('Крикун'), hint: t('Сорви крик: патроны и +5 с') },
-  { first: 6, interval: 7, windup: 1.25, hits: 1, color: '#ff9873', name: t('Бомбардир'), hint: t('Сбей бомбу или прерви бросок') },
+  { first: 5.5, interval: 7, windup: 2.1, hits: 3, color: '#ffd166', get name() { return t('Вожак'); }, get hint() { return t('Сорви сигнал к пикированию'); } },
+  { first: 5, interval: 7, windup: 2.1, hits: 3, color: '#c6b5ff', get name() { return t('Крикун'); }, get hint() { return t('Сорви крик: патроны и +5 с'); } },
+  { first: 6, interval: 7, windup: 1.25, hits: 1, color: '#ff9873', get name() { return t('Бомбардир'); }, get hint() { return t('Сбей бомбу или прерви бросок'); } },
 ] as const;
 const CUES = ['charge', 'rally', 'broken', 'refill', 'scream', 'drop', 'airburst', 'jam', 'raid', 'splash'] as const;
 type WorldCue = typeof CUES[number];
@@ -111,45 +111,45 @@ interface Upgrade {
 
 /** Редкость улучшения: от голубого «обычного» до золотого «легендарного». */
 const TIERS = [
-  { name: t('ОБЫЧНОЕ'),     color: '#7fd4ff', weight: 50 },
-  { name: t('НЕОБЫЧНОЕ'),   color: '#4a7dff', weight: 28 },
-  { name: t('РЕДКОЕ'),      color: '#b388ff', weight: 14 },
-  { name: t('ЭПИЧЕСКОЕ'),   color: '#ff5a5a', weight: 6 },
-  { name: t('ЛЕГЕНДАРНОЕ'), color: '#ffd166', weight: 2 },
+  { get name() { return t('ОБЫЧНОЕ'); },     color: '#7fd4ff', weight: 50 },
+  { get name() { return t('НЕОБЫЧНОЕ'); },   color: '#4a7dff', weight: 28 },
+  { get name() { return t('РЕДКОЕ'); },      color: '#b388ff', weight: 14 },
+  { get name() { return t('ЭПИЧЕСКОЕ'); },   color: '#ff5a5a', weight: 6 },
+  { get name() { return t('ЛЕГЕНДАРНОЕ'); }, color: '#ffd166', weight: 2 },
 ] as const;
 
 const UPGRADES: Upgrade[] = [
   // обычные
-  { id: 'pellets', title: t('Картечь +2'), symbol: 'pellets', tier: 0, max: 4, apply: (m) => { m.pellets += 2; } },
-  { id: 'mag', title: t('Магазин +2'), symbol: 'mag', tier: 0, max: 3, apply: (m) => { m.mag += 2; } },
-  { id: 'reload', title: t('Быстрая зарядка'), symbol: 'reload', tier: 0, max: 3, apply: (m) => { m.reload *= 0.78; } },
-  { id: 'choke', title: t('Кучность'), symbol: 'choke', tier: 0, max: 2, apply: (m) => { m.spread *= 0.7; m.bloomMax *= 0.6; m.aimRange *= 1.3; } },
-  { id: 'range', title: t('Дальнобойность'), symbol: 'pierce', tier: 1, max: 2, apply: (m) => { m.farDmg = Math.min(1, m.farDmg + (1 - m.farDmg) * 0.5); } },
-  { id: 'time', title: t('+10 секунд'), symbol: 'time', tier: 0, max: 99, apply: (_m, g) => { g.addTime(10); } },
+  { id: 'pellets', get title() { return t('Картечь +2'); }, symbol: 'pellets', tier: 0, max: 4, apply: (m) => { m.pellets += 2; } },
+  { id: 'mag', get title() { return t('Магазин +2'); }, symbol: 'mag', tier: 0, max: 3, apply: (m) => { m.mag += 2; } },
+  { id: 'reload', get title() { return t('Быстрая зарядка'); }, symbol: 'reload', tier: 0, max: 3, apply: (m) => { m.reload *= 0.78; } },
+  { id: 'choke', get title() { return t('Кучность'); }, symbol: 'choke', tier: 0, max: 2, apply: (m) => { m.spread *= 0.7; m.bloomMax *= 0.6; m.aimRange *= 1.3; } },
+  { id: 'range', get title() { return t('Дальнобойность'); }, symbol: 'pierce', tier: 1, max: 2, apply: (m) => { m.farDmg = Math.min(1, m.farDmg + (1 - m.farDmg) * 0.5); } },
+  { id: 'time', get title() { return t('+10 секунд'); }, symbol: 'time', tier: 0, max: 99, apply: (_m, g) => { g.addTime(10); } },
   // необычные
-  { id: 'rate', title: t('Скорострельность'), symbol: 'rate', tier: 1, max: 3, apply: (m) => { m.rate *= 0.8; } },
-  { id: 'bigshot', title: t('Крупная дробь'), symbol: 'bigshot', tier: 1, max: 2, apply: (m) => { m.hitPad += 4; } },
-  { id: 'greed', title: t('Трофеи: +1 монета'), symbol: 'coin', tier: 1, max: 2, apply: (m) => { m.coinBonus += 1; } },
+  { id: 'rate', get title() { return t('Скорострельность'); }, symbol: 'rate', tier: 1, max: 3, apply: (m) => { m.rate *= 0.8; } },
+  { id: 'bigshot', get title() { return t('Крупная дробь'); }, symbol: 'bigshot', tier: 1, max: 2, apply: (m) => { m.hitPad += 4; } },
+  { id: 'greed', get title() { return t('Трофеи: +1 монета'); }, symbol: 'coin', tier: 1, max: 2, apply: (m) => { m.coinBonus += 1; } },
   // редкие
-  { id: 'pierce', title: t('Пробивная: +1 птица'), symbol: 'pierce', tier: 2, max: 3, apply: (m) => { m.pierce += 1; } },
-  { id: 'slow', title: t('Сонные птицы'), symbol: 'slow', tier: 2, max: 2, apply: (m) => { m.slow *= 0.8; } },
-  { id: 'crit', title: t('Меткий глаз: крит 25%'), symbol: 'crit', tier: 2, max: 2, apply: (m) => { m.crit += 0.25; } },
+  { id: 'pierce', get title() { return t('Пробивная: +1 птица'); }, symbol: 'pierce', tier: 2, max: 3, apply: (m) => { m.pierce += 1; } },
+  { id: 'slow', get title() { return t('Сонные птицы'); }, symbol: 'slow', tier: 2, max: 2, apply: (m) => { m.slow *= 0.8; } },
+  { id: 'crit', get title() { return t('Меткий глаз: крит 25%'); }, symbol: 'crit', tier: 2, max: 2, apply: (m) => { m.crit += 0.25; } },
   // эпические
-  { id: 'explosive', title: t('Разрывная дробь'), symbol: 'explosive', tier: 3, max: 1, apply: (m) => { m.explosive = true; } },
-  { id: 'auto', title: t('Автомат'), symbol: 'auto', tier: 3, max: 1, apply: (m) => { m.auto = true; m.mag += 4; m.rate = Math.min(m.rate, 0.16); } },
-  { id: 'dmg', title: t('Тяжёлый заряд: урон +50%'), symbol: 'dmg', tier: 3, max: 2, apply: (m) => { m.dmg *= 1.5; } },
+  { id: 'explosive', get title() { return t('Разрывная дробь'); }, symbol: 'explosive', tier: 3, max: 1, apply: (m) => { m.explosive = true; } },
+  { id: 'auto', get title() { return t('Автомат'); }, symbol: 'auto', tier: 3, max: 1, apply: (m) => { m.auto = true; m.mag += 4; m.rate = Math.min(m.rate, 0.16); } },
+  { id: 'dmg', get title() { return t('Тяжёлый заряд: урон +50%'); }, symbol: 'dmg', tier: 3, max: 2, apply: (m) => { m.dmg *= 1.5; } },
   // легендарные
-  { id: 'double', title: t('Очки ×2'), symbol: 'double', tier: 4, max: 1, apply: (m) => { m.scoreMul *= 2; } },
-  { id: 'wind', title: t('Второе дыхание: +30 с'), symbol: 'wind', tier: 4, max: 1, apply: (m) => { m.secondWind = true; } },
+  { id: 'double', get title() { return t('Очки ×2'); }, symbol: 'double', tier: 4, max: 1, apply: (m) => { m.scoreMul *= 2; } },
+  { id: 'wind', get title() { return t('Второе дыхание: +30 с'); }, symbol: 'wind', tier: 4, max: 1, apply: (m) => { m.secondWind = true; } },
 ];
 
 const KINDS = [
   { body: '#2b3550', wing: '#1b2238', belly: '#56658f', pts: 100, name: '' },
-  { body: '#7a3fa0', wing: '#4d2470', belly: '#b07fd0', pts: 180, name: t('стриж') },
-  { body: '#8a5a2b', wing: '#5c3a18', belly: '#d9a35c', pts: 260, name: t('гусь') },
-  { body: '#ffcf3a', wing: '#e09a12', belly: '#fff2b0', pts: 500, name: t('золотая') },
-  { body: '#5a1420', wing: '#2e0a12', belly: '#b03a48', pts: 1500, name: t('босс') },
-  { body: '#3a4a5e', wing: '#202a36', belly: '#7f94ab', pts: 450, name: t('броненосец') },
+  { body: '#7a3fa0', wing: '#4d2470', belly: '#b07fd0', pts: 180, get name() { return t('стриж'); } },
+  { body: '#8a5a2b', wing: '#5c3a18', belly: '#d9a35c', pts: 260, get name() { return t('гусь'); } },
+  { body: '#ffcf3a', wing: '#e09a12', belly: '#fff2b0', pts: 500, get name() { return t('золотая'); } },
+  { body: '#5a1420', wing: '#2e0a12', belly: '#b03a48', pts: 1500, get name() { return t('босс'); } },
+  { body: '#3a4a5e', wing: '#202a36', belly: '#7f94ab', pts: 450, get name() { return t('броненосец'); } },
 ] as const;
 
 /**
@@ -891,7 +891,7 @@ export class BirdHunt implements Scene {
     else if (this.over) {
       this.overTimer += dt;
       if (this.overTimer > 1) this.shell.finish(ctx, {
-        title: t('ОХОТА ОКОНЧЕНА'), score: this.score,
+        get title() { return t('ОХОТА ОКОНЧЕНА'); }, score: this.score,
         note: t("сбито {0} · упущено {1} · зерна унесли {2}", { 0: (this.kills), 1: (this.misses), 2: (this.grain) }),
       });
     } else {

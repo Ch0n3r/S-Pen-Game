@@ -34,17 +34,17 @@ interface World {
   dust: string;
 }
 const WORLDS: World[] = [
-  { name: t('ЛУНА'), sky: ['#04050d', '#0b1026', '#1b1d3a'], far: ['#141731', '#1c2040'], soil: ['#565d7c', '#1e2238'],
+  { get name() { return t('ЛУНА'); }, sky: ['#04050d', '#0b1026', '#1b1d3a'], far: ['#141731', '#1c2040'], soil: ['#565d7c', '#1e2238'],
     rim: '#aab3d6', planet: ['#9fd0ff', '#3b6fd0', '#152a66'], gravity: 62, wind: 0, fog: 0, dust: '#9aa2c0' },
-  { name: t('ЕВРОПА'), sky: ['#020812', '#0a2238', '#1c4a66'], far: ['#12304a', '#1a3e5c'], soil: ['#b8d8e8', '#3a6078'],
+  { get name() { return t('ЕВРОПА'); }, sky: ['#020812', '#0a2238', '#1c4a66'], far: ['#12304a', '#1a3e5c'], soil: ['#b8d8e8', '#3a6078'],
     rim: '#f2fbff', planet: ['#f0d8b0', '#c08a50', '#5a3418'], gravity: 54, wind: 0, fog: 2, dust: '#d8eef8' },
-  { name: t('МАРС'), sky: ['#1a0806', '#5a2412', '#c06a3a'], far: ['#3a1810', '#4a2014'], soil: ['#9a5232', '#3a1a10'],
+  { get name() { return t('МАРС'); }, sky: ['#1a0806', '#5a2412', '#c06a3a'], far: ['#3a1810', '#4a2014'], soil: ['#9a5232', '#3a1a10'],
     rim: '#f0a878', planet: null, gravity: 76, wind: 46, fog: 0, dust: '#d08a5a' },
-  { name: t('ТИТАН'), sky: ['#171003', '#4a3812', '#9a7a30'], far: ['#33280e', '#40330f'], soil: ['#75632e', '#2a2410'],
+  { get name() { return t('ТИТАН'); }, sky: ['#171003', '#4a3812', '#9a7a30'], far: ['#33280e', '#40330f'], soil: ['#75632e', '#2a2410'],
     rim: '#e6c878', planet: ['#f0dca0', '#c9a250', '#6a5020'], gravity: 68, wind: 70, fog: 3, dust: '#c9a85a' },
-  { name: t('ИО'), sky: ['#0a0a04', '#2a2408', '#5a4a10'], far: ['#28220a', '#34300c'], soil: ['#a89a30', '#3a3410'],
+  { get name() { return t('ИО'); }, sky: ['#0a0a04', '#2a2408', '#5a4a10'], far: ['#28220a', '#34300c'], soil: ['#a89a30', '#3a3410'],
     rim: '#f0e060', planet: ['#f0c890', '#b0703a', '#4a2810'], gravity: 72, wind: 95, fog: 1, dust: '#d8c850' },
-  { name: t('ВЕНЕРА'), sky: ['#2a1404', '#8a4a10', '#e0a040'], far: ['#5a300c', '#6e3c10'], soil: ['#b0702a', '#40200a'],
+  { get name() { return t('ВЕНЕРА'); }, sky: ['#2a1404', '#8a4a10', '#e0a040'], far: ['#5a300c', '#6e3c10'], soil: ['#b0702a', '#40200a'],
     rim: '#ffd890', planet: null, gravity: 90, wind: 80, fog: 4, dust: '#f0c070' },
 ];
 
@@ -65,12 +65,12 @@ interface Ship {
   hull: string;
 }
 const SHIPS: Ship[] = [
-  { name: t('СКАУТ'),    scale: 1.0,  tall: 1.0, turn: 1.25, lag: 0.10, thrust: 200, burn: 8.5,  rcs: 1.6, hull: '#e6ecff' },
-  { name: t('КУРЬЕР'),   scale: 1.15, tall: 1.5, turn: 1.05, lag: 0.14, thrust: 194, burn: 9.0,  rcs: 1.9, hull: '#d8f0ff' },
-  { name: t('ГРУЗОВИК'), scale: 1.3,  tall: 2.0, turn: 0.9,  lag: 0.18, thrust: 188, burn: 9.5,  rcs: 2.2, hull: '#f0dcc8' },
-  { name: t('ТЯГАЧ'),    scale: 1.45, tall: 2.6, turn: 0.75, lag: 0.23, thrust: 182, burn: 10.0, rcs: 2.5, hull: '#f0e2c4' },
-  { name: t('ТИТАН-М'),  scale: 1.6,  tall: 3.2, turn: 0.62, lag: 0.28, thrust: 176, burn: 10.5, rcs: 2.8, hull: '#e8e0a0' },
-  { name: t('КОЛОСС'),   scale: 1.75, tall: 3.9, turn: 0.52, lag: 0.34, thrust: 170, burn: 11.0, rcs: 3.1, hull: '#ffd8a0' },
+  { get name() { return t('СКАУТ'); },    scale: 1.0,  tall: 1.0, turn: 1.25, lag: 0.10, thrust: 200, burn: 8.5,  rcs: 1.6, hull: '#e6ecff' },
+  { get name() { return t('КУРЬЕР'); },   scale: 1.15, tall: 1.5, turn: 1.05, lag: 0.14, thrust: 194, burn: 9.0,  rcs: 1.9, hull: '#d8f0ff' },
+  { get name() { return t('ГРУЗОВИК'); }, scale: 1.3,  tall: 2.0, turn: 0.9,  lag: 0.18, thrust: 188, burn: 9.5,  rcs: 2.2, hull: '#f0dcc8' },
+  { get name() { return t('ТЯГАЧ'); },    scale: 1.45, tall: 2.6, turn: 0.75, lag: 0.23, thrust: 182, burn: 10.0, rcs: 2.5, hull: '#f0e2c4' },
+  { get name() { return t('ТИТАН-М'); },  scale: 1.6,  tall: 3.2, turn: 0.62, lag: 0.28, thrust: 176, burn: 10.5, rcs: 2.8, hull: '#e8e0a0' },
+  { get name() { return t('КОЛОСС'); },   scale: 1.75, tall: 3.9, turn: 0.52, lag: 0.34, thrust: 170, burn: 11.0, rcs: 3.1, hull: '#ffd8a0' },
 ];
 
 interface FlightMotion {
@@ -576,7 +576,7 @@ export class MoonCourier implements Scene {
       if (guest) this.sendThrustEdge(false);
       this.overT += dt;
       if (this.overT > 1.1) {
-        this.shell.finish(ctx, { title: t('МОДУЛИ КОНЧИЛИСЬ'), score: this.score, note: t("доставок: {0} · {1}", { 0: (this.deliveries), 1: (this.world.name) }) });
+        this.shell.finish(ctx, { get title() { return t('МОДУЛИ КОНЧИЛИСЬ'); }, score: this.score, note: t("доставок: {0} · {1}", { 0: (this.deliveries), 1: (this.world.name) }) });
       }
     } else if (guest) {
       this.updateGuest(ctx, dt);

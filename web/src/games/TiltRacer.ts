@@ -187,11 +187,11 @@ export class TiltRacer implements Scene {
   private static readonly GATE_STEP = 45;
 
   private static readonly TRACKS: TrackPreset[] = [
-    { name: tr('КОЛЬЦО'),    seed: 101, radius: 1400, aspect: 0.78, wobble: 520, width: 150, cones: 0.3 },
-    { name: tr('СЕРПАНТИН'), seed: 202, radius: 1250, aspect: 0.92, wobble: 820, width: 130, cones: 0.4 },
-    { name: tr('ОВАЛ'),      seed: 303, radius: 1600, aspect: 0.55, wobble: 240, width: 175, cones: 0.25 },
-    { name: tr('УЗЛЫ'),      seed: 404, radius: 1320, aspect: 0.85, wobble: 980, width: 125, cones: 0.45 },
-    { name: tr('ДЛИННАЯ'),   seed: 505, radius: 1750, aspect: 0.7,  wobble: 430, width: 160, cones: 0.35 },
+    { get name() { return tr('КОЛЬЦО'); },    seed: 101, radius: 1400, aspect: 0.78, wobble: 520, width: 150, cones: 0.3 },
+    { get name() { return tr('СЕРПАНТИН'); }, seed: 202, radius: 1250, aspect: 0.92, wobble: 820, width: 130, cones: 0.4 },
+    { get name() { return tr('ОВАЛ'); },      seed: 303, radius: 1600, aspect: 0.55, wobble: 240, width: 175, cones: 0.25 },
+    { get name() { return tr('УЗЛЫ'); },      seed: 404, radius: 1320, aspect: 0.85, wobble: 980, width: 125, cones: 0.45 },
+    { get name() { return tr('ДЛИННАЯ'); },   seed: 505, radius: 1750, aspect: 0.7,  wobble: 430, width: 160, cones: 0.35 },
   ];
 
   private preset: TrackPreset = TiltRacer.TRACKS[0];
@@ -790,7 +790,7 @@ export class TiltRacer implements Scene {
       this.time += dt;
       if (this.time > 1.2) {
         this.shell.finish(ctx, {
-          title: tr('ВРЕМЯ ВЫШЛО'), score: this.score,
+          get title() { return tr('ВРЕМЯ ВЫШЛО'); }, score: this.score,
           note: tr("{0} · круг {1}", { 0: (this.preset.name), 1: (this.lap) }),
         });
       }

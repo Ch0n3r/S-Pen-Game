@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru">
+<html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
@@ -17,15 +17,24 @@
   <pre id="boot" style="position:fixed;left:12px;right:12px;bottom:12px;margin:0;font:12px/1.4 monospace;color:#ff9a9a;white-space:pre-wrap;pointer-events:none"></pre>
   <script>
     (function () {
+      // Сообщения о сбое запуска — на языке телефона (до загрузки основного словаря).
+      var loc = (navigator.language || (navigator.languages && navigator.languages[0]) || 'ru').toLowerCase();
+      var ru = /^(ru|be|uk|kk|ky|uz|tg|hy|az)(-|$)/.test(loc);
+      var MSG = ru ? {
+        err: 'ошибка: ', boot: 'игра не запустилась — перезапусти приложение'
+      } : {
+        err: 'error: ', boot: 'the game did not start — restart the app'
+      };
+      document.documentElement.lang = ru ? 'ru' : 'en';
       var box = document.getElementById('boot');
       function show(m) { if (box && box.textContent.length < 600) box.textContent += m + '\n'; }
-      window.addEventListener('error', function (e) { show('ошибка: ' + (e.message || e.type)); });
-      window.addEventListener('unhandledrejection', function (e) { show('ошибка: ' + (e.reason && e.reason.message || e.reason)); });
+      window.addEventListener('error', function (e) { show(MSG.err + (e.message || e.type)); });
+      window.addEventListener('unhandledrejection', function (e) { show(MSG.err + (e.reason && e.reason.message || e.reason)); });
       // Кадры не пошли за 4 секунды — перезагружаем страницу один раз.
       setTimeout(function () {
         if (window.__frames) return;
         if (!sessionStorage.getItem('reloaded')) { sessionStorage.setItem('reloaded', '1'); location.reload(); }
-        else show('игра не запустилась — перезапусти приложение');
+        else show(MSG.boot);
       }, 4000);
     })();
   </script>

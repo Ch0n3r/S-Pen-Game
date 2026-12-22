@@ -20,13 +20,13 @@ interface FossilMeta {
 }
 
 const FOSSILS: readonly FossilMeta[] = [
-  { kind: 'ammonite',  name: t('АММОНИТ'),      short: t('Аммонит') },
-  { kind: 'trilobite', name: t('ТРИЛОБИТ'),     short: t('Трилобит') },
-  { kind: 'belemnite', name: t('БЕЛЕМНИТ'),     short: t('Белемнит') },
-  { kind: 'crinoid',   name: t('МОРСКАЯ ЛИЛИЯ'), short: t('Лилия') },
-  { kind: 'tooth',     name: t('ЗУБ АКУЛЫ'),    short: t('Зуб') },
-  { kind: 'fish',      name: t('СКЕЛЕТ РЫБЫ'),  short: t('Скелет') },
-  { kind: 'coral',     name: t('ВЕЕРНЫЙ КОРАЛЛ'), short: t('Коралл') },
+  { kind: 'ammonite',  get name() { return t('АММОНИТ'); },      get short() { return t('Аммонит'); } },
+  { kind: 'trilobite', get name() { return t('ТРИЛОБИТ'); },     get short() { return t('Трилобит'); } },
+  { kind: 'belemnite', get name() { return t('БЕЛЕМНИТ'); },     get short() { return t('Белемнит'); } },
+  { kind: 'crinoid',   get name() { return t('МОРСКАЯ ЛИЛИЯ'); }, get short() { return t('Лилия'); } },
+  { kind: 'tooth',     get name() { return t('ЗУБ АКУЛЫ'); },    get short() { return t('Зуб'); } },
+  { kind: 'fish',      get name() { return t('СКЕЛЕТ РЫБЫ'); },  get short() { return t('Скелет'); } },
+  { kind: 'coral',     get name() { return t('ВЕЕРНЫЙ КОРАЛЛ'); }, get short() { return t('Коралл'); } },
 ];
 
 const FOSSIL_BY_KIND: Record<FossilKind, FossilMeta> = {
@@ -1089,7 +1089,7 @@ export class Echo implements Scene {
     this.over = true;
     for (const p of this.pilots) dropLens(p);
     this.shell.finish(ctx, {
-      title: t('ЭКСПЕДИЦИЯ ЗАВЕРШЕНА'),
+      get title() { return t('ЭКСПЕДИЦИЯ ЗАВЕРШЕНА'); },
       score: this.self.score,
       note: t("сектор {0} · образцов {1}", { 0: (this.board), 1: (this.self.finds) }),
       win: this.linked ? this.self.score > this.peer.score : this.self.finds >= 4,

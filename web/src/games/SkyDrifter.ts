@@ -14,10 +14,10 @@ interface Spinner { x: number; y: number; len: number; rot: number; spin: number
 /** Локация: набор цветов. Сменяются каждые ZONE_LEN пикселей пути. */
 interface Zone { name: string; sky: [string, string, string]; far: [string, string]; rock: [string, string]; rim: string; stone: string; sun: string; mote: string; }
 const ZONES: Zone[] = [
-  { name: t('НОЧНОЙ КАНЬОН'), sky: ['#060818', '#0d1533', '#1a2a5c'], far: ['#0d1536', '#131d47'], rock: ['#1a2a5e', '#0c1434'], rim: '#6f8fe0', stone: '#46578f', sun: '#8fa8ff', mote: '#ffffff' },
-  { name: t('ЛАВОВЫЕ ПЕЩЕРЫ'), sky: ['#140406', '#3a0d0a', '#7a2a10'], far: ['#240a0a', '#3a1210'], rock: ['#3a1512', '#150606'], rim: '#ff8a3c', stone: '#6a3a30', sun: '#ff7a3c', mote: '#ffb347' },
-  { name: t('ЛЕДНИК'), sky: ['#0a2038', '#2a5f86', '#a8d8ea'], far: ['#1d4666', '#2f6a8e'], rock: ['#3f7fa6', '#173450'], rim: '#e6fbff', stone: '#8fc4dc', sun: '#ffffff', mote: '#ffffff' },
-  { name: t('РАССВЕТ'), sky: ['#2a1c4a', '#7a3f70', '#e08a52'], far: ['#4a2c5e', '#5e3464'], rock: ['#3b2748', '#1c1226'], rim: '#ffb07a', stone: '#6a4a5e', sun: '#ffb070', mote: '#ffe2b0' },
+  { get name() { return t('НОЧНОЙ КАНЬОН'); }, sky: ['#060818', '#0d1533', '#1a2a5c'], far: ['#0d1536', '#131d47'], rock: ['#1a2a5e', '#0c1434'], rim: '#6f8fe0', stone: '#46578f', sun: '#8fa8ff', mote: '#ffffff' },
+  { get name() { return t('ЛАВОВЫЕ ПЕЩЕРЫ'); }, sky: ['#140406', '#3a0d0a', '#7a2a10'], far: ['#240a0a', '#3a1210'], rock: ['#3a1512', '#150606'], rim: '#ff8a3c', stone: '#6a3a30', sun: '#ff7a3c', mote: '#ffb347' },
+  { get name() { return t('ЛЕДНИК'); }, sky: ['#0a2038', '#2a5f86', '#a8d8ea'], far: ['#1d4666', '#2f6a8e'], rock: ['#3f7fa6', '#173450'], rim: '#e6fbff', stone: '#8fc4dc', sun: '#ffffff', mote: '#ffffff' },
+  { get name() { return t('РАССВЕТ'); }, sky: ['#2a1c4a', '#7a3f70', '#e08a52'], far: ['#4a2c5e', '#5e3464'], rock: ['#3b2748', '#1c1226'], rim: '#ffb07a', stone: '#6a4a5e', sun: '#ffb070', mote: '#ffe2b0' },
 ];
 interface Orb { x: number; y: number; taken: boolean; }
 type Pickup = Ring | Orb;
