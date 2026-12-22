@@ -509,6 +509,7 @@ export class Shell {
       glow: true,
       glowY: 24,
       inner: false,
+      outline: false,
     });
 
     // Верхняя строка карточки: название игры и плашка режима

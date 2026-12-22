@@ -72,6 +72,7 @@ export interface PlateOpts {
   accent?: string;
   accentAlpha?: number;
   inner?: boolean;
+  outline?: boolean;
   glow?: boolean;
   glowY?: number;
   strokeWidth?: number;
@@ -92,12 +93,14 @@ export function drawPlate(
   rrPath(g, x, y, w, h, radius);
   g.fillStyle = opts.fill ?? PALETTE.plate;
   g.fill();
-  g.save();
-  g.strokeStyle = accent;
-  g.globalAlpha = opts.accentAlpha ?? 0.45;
-  g.lineWidth = opts.strokeWidth ?? 1.4;
-  g.stroke();
-  g.restore();
+  if (opts.outline !== false) {
+    g.save();
+    g.strokeStyle = accent;
+    g.globalAlpha = opts.accentAlpha ?? 0.45;
+    g.lineWidth = opts.strokeWidth ?? 1.4;
+    g.stroke();
+    g.restore();
+  }
   if (opts.inner !== false) {
     rrPath(g, x + 5, y + 5, w - 10, h - 10, Math.max(4, radius - 4));
     g.strokeStyle = 'rgba(235, 242, 234, 0.10)';
@@ -116,6 +119,7 @@ export interface ButtonOpts {
   glow?: boolean;
   radius?: number;
   disabled?: boolean;
+  plate?: boolean;
 }
 
 /** Единая кнопка: primary / secondary / ghost / danger. */
@@ -174,7 +178,7 @@ export function drawButton(
     g.lineWidth = 1.4;
     g.stroke();
     g.globalAlpha /= 0.7;
-  } else {
+  } else if (opts.plate !== false) {
     rrPath(g, x, y, w, h, radius);
     g.fillStyle = 'rgba(235, 242, 234, 0.05)';
     g.fill();
