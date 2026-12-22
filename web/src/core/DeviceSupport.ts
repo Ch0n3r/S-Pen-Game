@@ -16,9 +16,9 @@
  *     (SM-F936, SM-F946, SM-F956, SM-F966)
  *
  * Планшетные S Pen и S21 Ultra S Pen не входят в список: у них нет
- * гироскопа для air motion. Если модель неизвестна (браузер, не Samsung,
- * моста нет) — air-игры показываем; неизвестная модель Samsung (SM-…)
- * считается неподдерживаемой.
+ * гироскопа для air motion. Неизвестная модель (браузер, не Samsung, моста
+ * нет) считается неподдерживаемой: список поддерживаемых устройств закрытый,
+ * поэтому air-игры показываются только на известных моделях Samsung.
  */
 const AIR_MODELS: RegExp[] = [
   /^SM-N950/, /^SM-N960/,
@@ -42,10 +42,11 @@ export function deviceModel(): string | null {
   return null;
 }
 
-/** true — air-игры показываем. Неизвестная модель или не Samsung → true. */
+/** true — air-игры показываем. Только известные модели Samsung из списка;
+ *  неизвестная модель (в том числе браузер) считается неподдерживаемой. */
 export function supportsAirGames(model: string | null = deviceModel()): boolean {
-  if (!model) return true;
+  if (!model) return false;
   const m = model.trim().toUpperCase();
-  if (!m.startsWith('SM-')) return true;
+  if (!m.startsWith('SM-')) return false;
   return AIR_MODELS.some(re => re.test(m));
 }
