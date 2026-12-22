@@ -172,6 +172,7 @@ const EN: Record<string, string> = {
   'Музыка': 'Music',
   'Звуки': 'Sounds',
   'Вибрация': 'Haptics',
+  'Сила вибрации': 'Vibration strength',
   'Язык': 'Language',
   'настройки': 'settings',
   'рекорды': 'records',
