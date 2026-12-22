@@ -5,6 +5,7 @@ import { t, getLang, setLang } from '../core/i18n';
 import { AnalyticsEvent, track } from '../core/Analytics';
 import { duel } from '../core/Duel';
 import { ArcadeMode, GAMES, MODE_LABEL } from '../core/ArcadeCatalog';
+import { supportsAirGames } from '../core/DeviceSupport';
 import { drawCabinetPlate } from '../art/CabinetPlate';
 import { drawAchievementMedal } from '../art/AchievementMedals';
 import {
@@ -32,7 +33,9 @@ const TOGGLES: { key: 'music' | 'sound' | 'haptics'; label: string }[] = [
   { key: 'haptics', get label() { return t('Вибрация'); } },
 ];
 
-const MODES: readonly ArcadeMode[] = ['air', 'hover', 'ink'];
+const ALL_MODES: readonly ArcadeMode[] = ['air', 'hover', 'ink'];
+const visibleGames = () => GAMES.filter(gm => gm.mode !== 'air' || supportsAirGames());
+const visibleModes = (): ArcadeMode[] => ALL_MODES.filter(m => visibleGames().some(g => g.mode === m));
 
 const INK_BG = PALETTE.ink;
 const INK_DEEP = PALETTE.inkDeep;
@@ -799,25 +802,28 @@ export class Title implements Scene {
 
       if (twoCols) {
         const cw = (pw - 44) / 2;
-        // Левая колонка: «В воздухе» (7 игр)
-        const airGames = GAMES.filter(gm => gm.mode === 'air');
+        // Левая колонка: «В воздухе» (только если модель с S Pen + гироскопом)
+        const airGames = visibleGames().filter(gm => gm.mode === 'air');
         const airX = px + 18;
-        modeHeader(MODE_LABEL.air.toUpperCase(), airX + 4, top + 8);
-        const airRowH = Math.min(28, (listH - 22) / Math.max(1, airGames.length));
-        airGames.forEach((gm, idx) => {
-          const y = top + 22 + idx * airRowH + airRowH / 2;
-          const best = ctx.save.best[gm.id] ?? 0;
-          r.circle(airX + 6, y, 4, gm.color);
-          r.text(gm.title, airX + 16, y, 11.5, PAPER_WHITE, 'left', 600);
-          r.text(best > 0 ? `${best}` : '—', airX + cw - 6, y, 12.5, best > 0 ? APRICOT : PALETTE.mutedDim, 'right', 800);
-        });
+        if (airGames.length) {
+          modeHeader(MODE_LABEL.air.toUpperCase(), airX + 4, top + 8);
+          const airRowH = Math.min(28, (listH - 22) / Math.max(1, airGames.length));
+          airGames.forEach((gm, idx) => {
+            const y = top + 22 + idx * airRowH + airRowH / 2;
+            const best = ctx.save.best[gm.id] ?? 0;
+            r.circle(airX + 6, y, 4, gm.color);
+            r.text(gm.title, airX + 16, y, 11.5, PAPER_WHITE, 'left', 600);
+            r.text(best > 0 ? `${best}` : '—', airX + cw - 6, y, 12.5, best > 0 ? APRICOT : PALETTE.mutedDim, 'right', 800);
+          });
+        }
 
         // Правая колонка: «Над экраном» и «На стекле»
         const rightX = px + 26 + cw;
         let ry = top;
         const rightModes: ArcadeMode[] = ['hover', 'ink'];
         rightModes.forEach((m) => {
-          const list = GAMES.filter(gm => gm.mode === m);
+          const list = visibleGames().filter(gm => gm.mode === m);
+          if (!list.length) return;
           modeHeader(MODE_LABEL[m].toUpperCase(), rightX + 4, ry + 8);
           ry += 22;
           const rowH = Math.min(28, (listH - 58) / 4);
@@ -834,11 +840,13 @@ export class Title implements Scene {
       } else {
         // Одна колонка для узких/портретных экранов
         let ry = top;
-        const totalRows = GAMES.length;
-        const headerSpan = MODES.length * 22;
+        const games = visibleGames();
+        const modes = visibleModes();
+        const totalRows = games.length;
+        const headerSpan = modes.length * 22;
         const rowH = Math.min(28, (listH - headerSpan) / Math.max(1, totalRows));
-        MODES.forEach((m) => {
-          const list = GAMES.filter(gm => gm.mode === m);
+        modes.forEach((m) => {
+          const list = games.filter(gm => gm.mode === m);
           modeHeader(MODE_LABEL[m].toUpperCase(), px + 20, ry + 9);
           ry += 22;
           list.forEach((gm) => {

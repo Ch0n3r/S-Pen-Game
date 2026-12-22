@@ -73,6 +73,8 @@ declare global {
       openUrl?(url: string): void;
       /** Язык телефона (ISO 639-1) из Android. */
       deviceLocale?(): string;
+      /** Модель устройства (Build.MODEL), например SM-S918B. */
+      deviceModel?(): string;
     };
     /** Google Play Игры: достижения и облачное сохранение. Есть только в APK. */
     PlayGamesNative?: {

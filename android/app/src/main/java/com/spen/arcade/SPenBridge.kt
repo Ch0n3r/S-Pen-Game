@@ -544,6 +544,11 @@ class SPenBridge(
     @JavascriptInterface
     fun deviceLocale(): String = Locale.getDefault().language
 
+    /** Модель устройства (Build.MODEL), чтобы веб скрыл air-игры без S Pen
+     *  с гироскопом. Список поддерживаемых моделей — в web/src/core/DeviceSupport.ts. */
+    @JavascriptInterface
+    fun deviceModel(): String = android.os.Build.MODEL ?: ""
+
     /** Открыть ссылку во внешнем браузере. Только https — игра не должна
      *  уметь запускать произвольные схемы. */
     @JavascriptInterface

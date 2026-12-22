@@ -1,4 +1,5 @@
 import { ArcadeMode, GAMES, MODE_LABEL } from '../core/ArcadeCatalog';
+import { supportsAirGames } from '../core/DeviceSupport';
 import { AnalyticsEvent, track } from '../core/Analytics';
 import { t } from '../core/i18n';
 import { drawGun } from '../core/GunArt';
@@ -37,6 +38,7 @@ interface ModeTab extends Box {
 }
 
 const MODES: readonly ArcadeMode[] = ['air', 'hover', 'ink'];
+const visibleGames = () => GAMES.filter(g => g.mode !== 'air' || supportsAirGames());
 
 const INK_BG = PALETTE.ink;
 const PETROL = PALETTE.petrol;
@@ -68,7 +70,7 @@ function hit(b: Box, px: number, py: number, pad = 0): boolean {
 export class Hub implements Scene {
   name = 'hub';
 
-  private cards: Card[] = GAMES.map(def => ({
+  private cards: Card[] = visibleGames().map(def => ({
     id: def.id,
     title: def.title,
     color: def.color,
@@ -77,7 +79,7 @@ export class Hub implements Scene {
     art: ART[def.id] ?? artSky,
   }));
 
-  private order: number[] = GAMES.map((_, i) => i);
+  private order: number[] = visibleGames().map((_, i) => i);
   private index = 0;
   private scroll = 0;
   private offset = 0;
@@ -365,6 +367,7 @@ export class Hub implements Scene {
   }
 
   private modeTabs(ctx: SceneContext): ModeTab[] {
+    const modes = MODES.filter(m => this.cards.some(c => c.mode === m));
     const narrow = ctx.w < 520;
     const r = ctx.r;
     const fs = narrow ? 11 : 11.5;
@@ -372,8 +375,8 @@ export class Hub implements Scene {
     const gap = 6;
     const h = 26;
     const y = narrow ? 50 : (ctx.h < 360 ? 13 : 15);
-    const widths = MODES.map(m => Math.ceil(r.textWidth(MODE_LABEL[m], fs, 700) + padX));
-    const total = widths.reduce((a, b) => a + b, 0) + gap * (MODES.length - 1);
+    const widths = modes.map(m => Math.ceil(r.textWidth(MODE_LABEL[m], fs, 700) + padX));
+    const total = widths.reduce((a, b) => a + b, 0) + gap * (modes.length - 1);
     let x = (ctx.w - total) / 2;
     if (!narrow) {
       const minX = 142;
@@ -382,8 +385,8 @@ export class Hub implements Scene {
       if (x + total > maxRight) x = Math.max(minX, maxRight - total);
     }
     const tabs: ModeTab[] = [];
-    for (let i = 0; i < MODES.length; i++) {
-      const mode = MODES[i];
+    for (let i = 0; i < modes.length; i++) {
+      const mode = modes[i];
       tabs.push({
         mode,
         label: MODE_LABEL[mode],
