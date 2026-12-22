@@ -381,12 +381,8 @@ export class Shell {
       this.syncPauseBox(w);
       const b = this.pauseBox;
       r.glow(b.x + b.w / 2, b.y + b.h / 2, 34, SEA_GLASS, 0.10);
-      r.roundRect(b.x, b.y, b.w, b.h, 13, 'rgba(13, 33, 48, 0.82)');
-      g.strokeStyle = 'rgba(160, 242, 219, 0.36)';
-      g.lineWidth = 1.25;
-      g.stroke();
-      // Маленькая акцентная точка режима в углу кнопки
-      r.circle(b.x + 7, b.y + 7, 2, this.info.color);
+      // Кнопка паузы — только значок, без плашки-подложки.
+      r.circle(b.x + b.w - 7, b.y + 7, 2, this.info.color);
       r.roundRect(b.x + 15, b.y + 13, 4.5, 18, 2, PAPER);
       r.roundRect(b.x + 24.5, b.y + 13, 4.5, 18, 2, PAPER);
 
@@ -470,7 +466,6 @@ export class Shell {
           accent: this.info.color,
           accentAlpha: 0.55,
           strokeWidth: 1.5,
-          ticks: false,
         });
 
         // Заголовок билета: игра слева, режим справа
@@ -514,7 +509,6 @@ export class Shell {
       glow: true,
       glowY: 24,
       inner: false,
-      ticks: false,
     });
 
     // Верхняя строка карточки: название игры и плашка режима

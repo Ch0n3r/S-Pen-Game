@@ -303,10 +303,6 @@ export class Title implements Scene {
     const coinX = w - cwid - (portrait ? 16 : 20);
     const coinY = portrait ? 14 : 12;
     this.coinBox = { x: coinX, y: coinY, w: cwid, h: 26 };
-    r.roundRect(coinX, coinY, cwid, 26, 13, 'rgba(11, 29, 43, 0.86)');
-    g.strokeStyle = 'rgba(160, 242, 219, 0.28)';
-    g.lineWidth = 1;
-    g.stroke();
     r.circle(coinX + 13, coinY + 13, 5.5, APRICOT);
     r.text(coins, coinX + cwid - 11, coinY + 13.5, 13, APRICOT, 'right', 700);
 
@@ -517,10 +513,9 @@ export class Title implements Scene {
   private drawActionIcon(ctx: SceneContext, g: G, ic: { id: string; label: string; box: Box }, cx: number, cy: number, size: number) {
     const { r } = ctx;
     ic.box = { x: cx - size / 2, y: cy - size / 2, w: size, h: size + 18 };
-    r.circle(cx, cy, size / 2, 'rgba(11, 29, 43, 0.85)');
-    r.ring(cx, cy, size / 2, 'rgba(160, 242, 219, 0.3)', 1.2);
+    // Только значок, без круглой подложки-плашки.
     const muted = ic.id === 'sound' && !(ctx.save.sound || ctx.save.music);
-    drawIcon(g, muted ? 'mute' : ic.id, cx, cy, size * 0.26, PAPER_WHITE);
+    drawIcon(g, muted ? 'mute' : ic.id, cx, cy, size * 0.3, PAPER_WHITE);
     r.text(ic.label, cx, cy + size / 2 + 11, 10, MUTED, 'center', 600);
   }
 

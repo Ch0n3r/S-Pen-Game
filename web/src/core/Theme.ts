@@ -66,32 +66,12 @@ export function rrPath(g: CanvasRenderingContext2D, x: number, y: number, w: num
   g.closePath();
 }
 
-/** Угловые приводные метки оптического стола. */
-export function drawRegistrationTicks(
-  g: CanvasRenderingContext2D,
-  x: number, y: number, w: number, h: number,
-  len = 8, alpha = 0.36,
-) {
-  g.save();
-  g.strokeStyle = PALETTE.vellum;
-  g.globalAlpha = alpha;
-  g.lineWidth = 1.25;
-  g.beginPath();
-  g.moveTo(x + 4, y + 4 + len); g.lineTo(x + 4, y + 4); g.lineTo(x + 4 + len, y + 4);
-  g.moveTo(x + w - 4 - len, y + 4); g.lineTo(x + w - 4, y + 4); g.lineTo(x + w - 4, y + 4 + len);
-  g.moveTo(x + 4, y + h - 4 - len); g.lineTo(x + 4, y + h - 4); g.lineTo(x + 4 + len, y + h - 4);
-  g.moveTo(x + w - 4 - len, y + h - 4); g.lineTo(x + w - 4, y + h - 4); g.lineTo(x + w - 4, y + h - 4 - len);
-  g.stroke();
-  g.restore();
-}
-
 export interface PlateOpts {
   radius?: number;
   fill?: string;
   accent?: string;
   accentAlpha?: number;
   inner?: boolean;
-  ticks?: boolean;
   glow?: boolean;
   glowY?: number;
   strokeWidth?: number;
@@ -124,7 +104,6 @@ export function drawPlate(
     g.lineWidth = 1;
     g.stroke();
   }
-  if (opts.ticks !== false) drawRegistrationTicks(g, x, y, w, h, 8, 0.36);
 }
 
 export type ButtonTone = 'primary' | 'secondary' | 'ghost' | 'danger';
@@ -256,8 +235,7 @@ export function drawChip(
 /** Круглая кнопка закрытия с крестиком. */
 export function drawCloseButton(r: Renderer, cx: number, cy: number, rad = 15) {
   const g = r.ctx;
-  r.circle(cx, cy, rad, 'rgba(255, 255, 255, 0.08)');
-  r.ring(cx, cy, rad, 'rgba(235, 242, 234, 0.22)', 1);
+  // Крестик без подложки-кружка: кнопка читается как значок.
   g.save();
   g.strokeStyle = PALETTE.vellum;
   g.lineWidth = 2.1;
