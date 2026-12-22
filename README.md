@@ -204,3 +204,44 @@ cd web && npm install && npm run dev
 | RuStore | `com.spenarcade` | `./gradlew :app:assembleRustoreRelease` | `app/build/outputs/apk/rustore/release/app-rustore-release.apk` |
 
 Обе сборки используют общее пространство имён Kotlin `com.spen.arcade`. Сборка веб-части, GitHub Actions, подпись и настройка SDK описаны в [инструкции для Android](android/SETUP.md).
+
+## Сборка и релиз
+
+Версия хранится в трёх местах и должна совпадать: `web/package.json` (`version`),
+`web/src/core/version.ts` (`VERSION` — её же показывают экран «О программе» и
+событие `app_start`) и `android/app/build.gradle.kts` (`versionName`, а
+`versionCode` — всегда на единицу выше предыдущей загрузки в магазин).
+Сейчас это `0.13.0` / `versionCode 16`.
+
+Локальная сборка:
+
+```bash
+cd web && npm ci && npx tsc --noEmit && npm test && npm run build
+cd ../android && ./gradlew :app:bundlePlayRelease        # Google Play, AAB
+#               ./gradlew :app:assembleRustoreRelease     # RuStore, APK
+```
+
+Gradle перед сборкой сам копирует `web/dist` в `android/app/src/main/assets/game`
+и падает с понятным сообщением, если `web/dist/index.html` ещё не собран.
+
+GitHub Actions (`.github/workflows/apk.yml`) на каждый push в `main` (и вручную
+через `workflow_dispatch`) собирает обе подписи и публикует `spen-arcade-play.aab`
+и `spen-arcade-rustore.apk` в prerelease-релиз `ci-latest`. Нужны секреты
+репозитория `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`.
+Тесты в CI сейчас не запускаются — их прогоняет только локальная команда выше.
+
+### Что вписать руками перед релизом
+
+| Файл | Что вписать | Сейчас в репозитории |
+|---|---|---|
+| `android/app/src/main/res/values/games-ids.xml` | `game_services_project_id` и ID достижений/лидербордов Play Games | 11 ID лидербордов и 9 достижений уже вписаны; сверьте с Play Console после правок каталога |
+| `android/app/src/main/res/values/ads-ids.xml` | `admob_app_id`, `admob_rewarded_unit` — свои ID AdMob; `mytarget_slot_id` — свой слот VK Рекламы | myTarget — `2110377`; AdMob — официальные тестовые ID Google (пока они тестовые, AdMob не запрашивается) |
+| `web/src/core/analytics-config.ts` | `enabled: true`, `provider: 'ga4'`, `ga4MeasurementId: 'G-XXXXXXXXXX'`, `ga4ApiSecret: '...'` | `enabled: false`, `provider: 'noop'`, ключи пустые — события никуда не уходят |
+| `web/src/core/version.ts` | `DONATE_URL` | ссылка на страницу поддержки автора |
+| `store/` | скриншоты для Play Console, feature graphic 1024×500, ссылка на политику конфиденциальности | только `icon-512.png` и `icon.svg` |
+| корень репозитория | `LICENSE` | файла нет — лицензию выбирает владелец |
+
+GA4-ключи берутся в Администрирование → Потоки данных: Measurement ID потока
+вида `G-XXXXXXXXXX` и «Секреты Measurement Protocol» → «Создать» (секрет
+показывается один раз). Пока ключи пустые, `Ga4Analytics` молчит; при
+`enabled: false` события отбрасываются ещё в `track()`.
