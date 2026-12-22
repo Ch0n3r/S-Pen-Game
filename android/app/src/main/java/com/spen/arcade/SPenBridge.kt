@@ -531,7 +531,12 @@ class SPenBridge(
     }
     /** ms — длительность, strength 0..1 — плотность; короткие идут системными эффектами. */
     @JavascriptInterface
-    fun vibrate(ms: Int, strength: Double) = Haptics.buzz(activity, ms, strength.toFloat())
+    fun vibrate(ms: Int, strength: Double) = Haptics.buzz(activity, ms, strength.toFloat(), 1f)
+
+    /** То же, но с множителем силы: scale 1.0 = текущая сила, 0 = без вибрации. */
+    @JavascriptInterface
+    fun vibrateScaled(ms: Int, strength: Double, scale: Double) =
+        Haptics.buzz(activity, ms, strength.toFloat(), scale.toFloat())
 
     /** Открыть ссылку во внешнем браузере. Только https — игра не должна
      *  уметь запускать произвольные схемы. */
