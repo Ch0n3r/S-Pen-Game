@@ -3,7 +3,7 @@ import { t, setLang, detectLang, normalizeLang, type Lang } from './i18n';
 import { Renderer } from './Renderer';
 import { AudioBus } from './AudioBus';
 import { duel } from './Duel';
-import { GAME_PRICES, UNLOCKS_ENABLED } from './version';
+import { GAME_PRICES, UNLOCKS_ENABLED, VERSION } from './version';
 import { GAMES, modeOf } from './ArcadeCatalog';
 import { syncAchievements, setAchievementToastSink } from './Achievements';
 import { submitAllLeaderboardScores } from './Leaderboards';
@@ -367,7 +367,7 @@ export class Engine {
     audio: AudioBus
   ) {
     configureAnalytics();
-    track(AnalyticsEvent.APP_START, { version: '0.12.0' });
+    track(AnalyticsEvent.APP_START, { version: VERSION });
     const save = loadSave();
     setLang(save.lang || detectLang());
     progressState(save);
