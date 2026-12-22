@@ -18,17 +18,22 @@ import com.google.android.ump.ConsentRequestParameters
 import com.google.android.ump.FormError
 import com.google.android.ump.UserMessagingPlatform
 import java.util.Locale
-import com.my.target.ads.Reward
-import com.my.target.ads.RewardedAd as MyTargetRewardedAd
-import com.my.target.common.MyTargetManager
-import com.my.target.common.models.IAdLoadingError
+import com.yandex.mobile.ads.common.AdError as YandexAdError
+import com.yandex.mobile.ads.common.AdRequest as YandexAdRequest
+import com.yandex.mobile.ads.common.AdRequestError as YandexAdRequestError
+import com.yandex.mobile.ads.common.ImpressionData as YandexImpressionData
+import com.yandex.mobile.ads.rewarded.Reward as YandexReward
+import com.yandex.mobile.ads.rewarded.RewardedAd as YandexRewardedAd
+import com.yandex.mobile.ads.rewarded.RewardedAdEventListener as YandexRewardedAdEventListener
+import com.yandex.mobile.ads.rewarded.RewardedAdLoadListener as YandexRewardedAdLoadListener
+import com.yandex.mobile.ads.rewarded.RewardedAdLoader as YandexRewardedAdLoader
 
 /**
  * Реклама за награду (возрождение после проигрыша). Виден из JS как window.AdsNative.
  *
  * Поддерживает две рекламные сети:
- * 1. Google AdMob — для Google Play.
- * 2. myTarget (VK Ad Network) — для RuStore и пользователей в РФ.
+ * 1. Google AdMob — для Google Play (non-RF).
+ * 2. Яндекс Реклама — для RuStore и пользователей в РФ.
  *
  * Главное правило: игрок не должен страдать из-за рекламы. Ролик не загрузился,
  * нет интернета или ошибка сети — награда выдаётся просто так.
@@ -43,10 +48,10 @@ class AdsBridge(
         private const val TEST_ADMOB_REWARDED_UNIT = "ca-app-pub-3940256099942544/5224354917"
     }
 
-    private enum class Network { ADMOB, MY_TARGET }
+    private enum class Network { ADMOB, YANDEX }
     private enum class Region { RF, GLOBAL }
 
-    /** Гео-переключатель рекламных сетей: РФ → VK Ads (myTarget), остальные → AdMob. */
+    /** Гео-переключатель рекламных сетей: РФ → Яндекс Реклама, остальные → AdMob. */
     private val region: Region by lazy { resolveRegion() }
 
     private fun resolveRegion(): Region {
@@ -63,24 +68,25 @@ class AdsBridge(
         return if (country.equals("RU", ignoreCase = true)) Region.RF else Region.GLOBAL
     }
 
-    private val allowMyTarget: Boolean get() = region == Region.RF && myTargetSlotId > 0
+    private val allowYandex: Boolean get() = region == Region.RF && yandexUnitId.isNotEmpty()
     private val allowAdMob: Boolean get() = region == Region.GLOBAL && admobEnabled
     private class AdReply(val requestId: Int, val rewarded: Boolean)
 
     // SDK and lifecycle state is confined to the main thread.
     private val handler = Handler(Looper.getMainLooper())
     private val retryAdMob = Runnable { loadAdMob() }
-    private val retryMyTarget = Runnable { loadMyTarget() }
+    private val retryYandex = Runnable { loadYandex() }
     private var mobileAdsInitialized = false
     private var consentRequested = false
     private var consentResolved = false
     private var admobAd: AdMobRewardedAd? = null
-    private var myTargetAd: MyTargetRewardedAd? = null
+    private var yandexLoader: YandexRewardedAdLoader? = null
+    private var yandexAd: YandexRewardedAd? = null
     private var admobLoading = false
-    private var myTargetLoading = false
-    private var myTargetShowing = false
-    private var myTargetDisplayed = false
-    private var myTargetEarned = false
+    private var yandexLoading = false
+    private var yandexShowing = false
+    private var yandexDisplayed = false
+    private var yandexEarned = false
     @Volatile private var resumed = true
     @Volatile private var destroyed = false
     private val pendingReplies = ArrayDeque<AdReply>()
@@ -90,11 +96,11 @@ class AdsBridge(
     private var showGen = 0
     private var triedFallback = false
 
-    private val myTargetSlotId: Int by lazy {
+    private val yandexUnitId: String by lazy {
         try {
-            activity.resources.getInteger(R.integer.mytarget_slot_id)
-        } catch (e: Throwable) {
-            0
+            activity.getString(R.string.yandex_rewarded_ad_unit).trim()
+        } catch (_: Throwable) {
+            ""
         }
     }
 
@@ -110,8 +116,8 @@ class AdsBridge(
         get() = admobUnitId.isNotEmpty() && admobUnitId != TEST_ADMOB_REWARDED_UNIT
 
     fun start() {
-        Log.i(TAG, "ads region=${region.name.lowercase()} admob=${allowAdMob} mytarget=${allowMyTarget}")
-        if (allowMyTarget) loadMyTarget()
+        Log.i(TAG, "ads region=${region.name.lowercase()} admob=${allowAdMob} yandex=${allowYandex}")
+        if (allowYandex) loadYandex()
         if (allowAdMob) ensureConsentThenLoadAdMob()
     }
 
@@ -174,7 +180,13 @@ class AdsBridge(
         } catch (e: Throwable) {
             Log.w(TAG, "detach AdMob callback: ${e.message}")
         }
-        releaseMyTarget()
+        releaseYandex()
+        try {
+            yandexLoader?.cancelLoading()
+        } catch (e: Throwable) {
+            Log.w(TAG, "cancel Yandex loading: ${e.message}")
+        }
+        yandexLoader = null
     }
 
     private val resumeWork = Runnable {
@@ -243,60 +255,37 @@ class AdsBridge(
         }
     }
 
-    private fun loadMyTarget() {
-        if (destroyed || !allowMyTarget || myTargetLoading || myTargetAd != null) return
-        handler.removeCallbacks(retryMyTarget)
-        myTargetLoading = true
-        var current: MyTargetRewardedAd? = null
+    private fun loadYandex() {
+        if (destroyed || !allowYandex || yandexLoading || yandexAd != null) return
+        handler.removeCallbacks(retryYandex)
+        yandexLoading = true
         try {
-            if (!MyTargetManager.isSdkInitialized()) {
-                MyTargetManager.initSdk(activity.applicationContext)
-            }
-            val ad = MyTargetRewardedAd(myTargetSlotId, activity)
-            current = ad
-            myTargetAd = ad
-            ad.listener = object : MyTargetRewardedAd.RewardedAdListener {
-                override fun onLoad(rewardedAd: MyTargetRewardedAd) {
+            val loader = yandexLoader ?: YandexRewardedAdLoader(activity).also { yandexLoader = it }
+            val request = YandexAdRequest.Builder(yandexUnitId).build()
+            loader.loadAd(request, object : YandexRewardedAdLoadListener {
+                override fun onAdLoaded(rewarded: YandexRewardedAd) {
                     activity.runOnUiThread {
-                        if (!destroyed && myTargetAd === rewardedAd && myTargetLoading) {
-                            myTargetLoading = false
-                            Log.i(TAG, "myTarget loaded (slot=$myTargetSlotId)")
+                        if (!destroyed && yandexLoading) {
+                            yandexAd = rewarded
+                            yandexLoading = false
+                            Log.i(TAG, "Yandex loaded (unit=$yandexUnitId)")
                         }
                     }
                 }
 
-                override fun onNoAd(reason: IAdLoadingError, rewardedAd: MyTargetRewardedAd) {
-                    Log.i(TAG, "myTarget noAd (${reason.code}): ${reason.message}")
-                    activity.runOnUiThread { finishMyTarget(rewardedAd, "VK: ${reason.message} (${reason.code})") }
-                }
-
-                override fun onClick(rewardedAd: MyTargetRewardedAd) {}
-
-                override fun onDisplay(rewardedAd: MyTargetRewardedAd) {
+                override fun onAdFailedToLoad(error: YandexAdRequestError) {
+                    Log.i(TAG, "Yandex error (${error.code}): ${error.description}")
                     activity.runOnUiThread {
-                        if (myTargetAd === rewardedAd && myTargetShowing) myTargetDisplayed = true
+                        if (destroyed) return@runOnUiThread
+                        yandexLoading = false
+                        scheduleRetry(retryYandex)
                     }
                 }
-
-                override fun onFailedToShow(rewardedAd: MyTargetRewardedAd) {
-                    Log.w(TAG, "myTarget failedToShow (slot=$myTargetSlotId)")
-                    activity.runOnUiThread { finishMyTarget(rewardedAd, "ошибка показа VK") }
-                }
-
-                override fun onDismiss(rewardedAd: MyTargetRewardedAd) {
-                    activity.runOnUiThread { finishMyTarget(rewardedAd) }
-                }
-
-                override fun onReward(reward: Reward, rewardedAd: MyTargetRewardedAd) {
-                    activity.runOnUiThread {
-                        if (myTargetAd === rewardedAd && myTargetShowing) myTargetEarned = true
-                    }
-                }
-            }
-            ad.load()
+            })
         } catch (e: Throwable) {
-            Log.w(TAG, "loadMyTarget: ${e.message}")
-            finishMyTarget(current, "ошибка myTarget: ${e.message}")
+            yandexLoading = false
+            Log.w(TAG, "loadYandex: ${e.message}")
+            scheduleRetry(retryYandex)
         }
     }
 
@@ -306,34 +295,33 @@ class AdsBridge(
         handler.postDelayed(task, RETRY_DELAY_MS)
     }
 
-    private fun releaseMyTarget() {
-        val rewardedAd = myTargetAd
-        myTargetAd = null
-        myTargetLoading = false
-        myTargetShowing = false
-        myTargetDisplayed = false
-        myTargetEarned = false
+    private fun releaseYandex() {
+        val rewardedAd = yandexAd
+        yandexAd = null
+        yandexLoading = false
+        yandexShowing = false
+        yandexDisplayed = false
+        yandexEarned = false
         if (rewardedAd != null) {
             try {
-                rewardedAd.listener = null
-                rewardedAd.destroy()
+                rewardedAd.setAdEventListener(null)
             } catch (e: Throwable) {
-                Log.w(TAG, "destroy myTarget: ${e.message}")
+                Log.w(TAG, "detach Yandex listener: ${e.message}")
             }
         }
     }
 
-    private fun finishMyTarget(ad: MyTargetRewardedAd?, error: String? = null) {
-        if (destroyed || myTargetAd !== ad) return
-        val wasShowing = myTargetShowing
-        val earned = myTargetEarned
-        val presented = myTargetDisplayed || earned
+    private fun finishYandex(ad: YandexRewardedAd?, error: String? = null) {
+        if (destroyed || yandexAd !== ad) return
+        val wasShowing = yandexShowing
+        val earned = yandexEarned
+        val presented = yandexDisplayed || earned
         val dismissed = wasShowing && error == null
-        releaseMyTarget()
+        releaseYandex()
         if (dismissed) {
-            loadMyTarget()
+            loadYandex()
         } else {
-            scheduleRetry(retryMyTarget)
+            scheduleRetry(retryYandex)
         }
         if (wasShowing) {
             if (dismissed || presented) reply(earned) else fallbackTo(Network.ADMOB)
@@ -355,7 +343,7 @@ class AdsBridge(
             activeRequestId = requestId
             triedFallback = false
             ++showGen
-            if (allowMyTarget && !isReady(Network.MY_TARGET)) loadMyTarget()
+            if (allowYandex && !isReady(Network.YANDEX)) loadYandex()
             if (allowAdMob && !isReady(Network.ADMOB)) loadAdMob()
             waitAndShow(8)
         }
@@ -363,15 +351,15 @@ class AdsBridge(
 
     private fun isReady(network: Network): Boolean = when (network) {
         Network.ADMOB -> allowAdMob && admobAd != null
-        Network.MY_TARGET -> allowMyTarget && myTargetAd != null && !myTargetLoading && !myTargetShowing
+        Network.YANDEX -> allowYandex && yandexAd != null && !yandexLoading && !yandexShowing
     }
 
     private fun waitAndShow(triesLeft: Int, generation: Int = showGen) {
         if (destroyed || !showInFlight || generation != showGen) return
         when {
-            allowMyTarget && isReady(Network.MY_TARGET) -> showWhenResumed(Network.MY_TARGET)
+            allowYandex && isReady(Network.YANDEX) -> showWhenResumed(Network.YANDEX)
             allowAdMob && isReady(Network.ADMOB) -> showWhenResumed(Network.ADMOB)
-            triesLeft <= 0 || (!admobLoading && !myTargetLoading) -> reply(true)
+            triesLeft <= 0 || (!admobLoading && !yandexLoading) -> reply(true)
             else -> handler.postDelayed({ waitAndShow(triesLeft - 1, generation) }, 500L)
         }
     }
@@ -384,12 +372,12 @@ class AdsBridge(
     private fun present(network: Network) {
         when (network) {
             Network.ADMOB -> presentAdMob()
-            Network.MY_TARGET -> presentMyTarget()
+            Network.YANDEX -> presentYandex()
         }
     }
 
     private fun fallbackTo(other: Network) {
-        if (!triedFallback && isReady(other) && (other != Network.ADMOB || allowAdMob) && (other != Network.MY_TARGET || allowMyTarget)) {
+        if (!triedFallback && isReady(other) && (other != Network.ADMOB || allowAdMob) && (other != Network.YANDEX || allowYandex)) {
             triedFallback = true
             showWhenResumed(other)
         } else {
@@ -398,7 +386,7 @@ class AdsBridge(
     }
 
     private fun presentAdMob() {
-        val current = admobAd ?: run { fallbackTo(Network.MY_TARGET); return }
+        val current = admobAd ?: run { fallbackTo(Network.YANDEX); return }
         var admobDisplayed = false
         var earned = false
 
@@ -410,7 +398,7 @@ class AdsBridge(
                 reply(earned)
             } else {
                 scheduleRetry(retryAdMob)
-                if (admobDisplayed || earned) reply(earned) else fallbackTo(Network.MY_TARGET)
+                if (admobDisplayed || earned) reply(earned) else fallbackTo(Network.YANDEX)
             }
         }
 
@@ -441,17 +429,43 @@ class AdsBridge(
         }
     }
 
-    private fun presentMyTarget() {
-        val current = myTargetAd?.takeIf { isReady(Network.MY_TARGET) }
+    private fun presentYandex() {
+        val current = yandexAd?.takeIf { isReady(Network.YANDEX) }
             ?: run { fallbackTo(Network.ADMOB); return }
-        myTargetShowing = true
-        myTargetDisplayed = false
-        myTargetEarned = false
+        yandexShowing = true
+        yandexDisplayed = false
+        yandexEarned = false
         try {
+            current.setAdEventListener(object : YandexRewardedAdEventListener {
+                override fun onAdShown() {
+                    activity.runOnUiThread {
+                        if (yandexAd === current && yandexShowing) yandexDisplayed = true
+                    }
+                }
+
+                override fun onAdFailedToShow(adError: YandexAdError) {
+                    Log.w(TAG, "Yandex failedToShow (unit=$yandexUnitId): ${adError.description}")
+                    activity.runOnUiThread { finishYandex(current, "ошибка показа Yandex: ${adError.description}") }
+                }
+
+                override fun onAdDismissed() {
+                    activity.runOnUiThread { finishYandex(current) }
+                }
+
+                override fun onAdClicked() {}
+
+                override fun onAdImpression(impressionData: YandexImpressionData?) {}
+
+                override fun onRewarded(reward: YandexReward) {
+                    activity.runOnUiThread {
+                        if (yandexAd === current && yandexShowing) yandexEarned = true
+                    }
+                }
+            })
             current.show(activity)
         } catch (e: Throwable) {
-            Log.w(TAG, "show myTarget: ${e.message}")
-            finishMyTarget(current, "ошибка показа myTarget: ${e.message}")
+            Log.w(TAG, "show Yandex: ${e.message}")
+            finishYandex(current, "ошибка показа Yandex: ${e.message}")
         }
     }
 

@@ -3,19 +3,18 @@ package com.spen.arcade
 import android.app.Application
 import android.util.Log
 import com.google.android.gms.games.PlayGamesSdk
-import com.my.target.common.MyTargetManager
+import com.yandex.mobile.ads.common.YandexAds
 
 /**
- * Play Games SDK и myTarget SDK требуют инициализации в Application.onCreate.
+ * Play Games SDK и Yandex Mobile Ads SDK инициализируются заранее, в Application.onCreate.
  */
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
         try {
-            MyTargetManager.initSdk(this)
-            MyTargetManager.setDebugMode(BuildConfig.DEBUG)
+            YandexAds.initialize(this) {}
         } catch (e: Throwable) {
-            Log.w("App", "myTarget init: ${e.message}")
+            Log.w("App", "Yandex Ads init: ${e.message}")
         }
         if (playGamesConfigured(this)) {
             try {
