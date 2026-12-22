@@ -6,6 +6,7 @@ import { drawGesture } from '../core/Gestures';
 import { skinColor } from '../core/Shop';
 import { Shell } from '../core/Shell';
 import { angleDiff, clamp, damp, fbm, lerp, makeNoise1D, makeRng, smoothstep, TAU } from '../core/math';
+import { PALETTE } from '../core/Theme';
 
 interface TrackPoint { x: number; y: number; nx: number; ny: number; width: number; }
 interface RiverKnot { x: number; y: number; w: number; }
@@ -950,7 +951,7 @@ export class TiltRacer implements Scene {
           } else if (landing >= f.len || landing < -f.len - 2) {
             this.air = null;
             this.score += 300; ctx.save.coins += 2;
-            r.popup(this.x, this.y - 30, tr('ПРЫЖОК +300'), '#ffd166', 19);
+            r.popup(this.x, this.y - 30, tr('ПРЫЖОК +300'), PALETTE.gold, 19);
             r.addShake(9); audio.thud(); ctx.input.vibrate(30);
             r.burst(this.x, this.y, 14, 160, '#b9bcc6', 0.5);
           }
@@ -983,7 +984,7 @@ export class TiltRacer implements Scene {
       this.driftHold -= dt;
       if (this.driftHold <= 0) {
         if (this.driftBank >= 30) {
-          r.popup(this.x, this.y - 30, tr("ДРИФТ +{0}", { 0: (Math.round(this.driftBank)) }), '#ffd166', this.driftBank > 400 ? 22 : 17);
+          r.popup(this.x, this.y - 30, tr("ДРИФТ +{0}", { 0: (Math.round(this.driftBank)) }), PALETTE.gold, this.driftBank > 400 ? 22 : 17);
           if (this.driftBank > 400) { audio.win(); ctx.save.coins += 1; }
         }
         this.driftBank = 0;
@@ -1103,7 +1104,7 @@ export class TiltRacer implements Scene {
           ctx.input.vibrate(45);
           r.addShake(9);
           r.burst((this.x + rivalX) / 2, (this.y + rivalY) / 2, 22, 280, '#ffea70', 0.6);
-          r.popup(this.x, this.y - 30, tr('ТАРАН! +200'), '#ffd166', 20);
+          r.popup(this.x, this.y - 30, tr('ТАРАН! +200'), PALETTE.gold, 20);
         } else {
           const dot = this.vx * nx + this.vy * ny;
           if (dot < 0) {
@@ -1494,7 +1495,7 @@ export class TiltRacer implements Scene {
   /** Шлейф рисуется в локальных координатах машины соперника. */
   private drawSlipstream(g: CanvasRenderingContext2D, speed: number) {
     g.save();
-    g.strokeStyle = '#a0f2db';
+    g.strokeStyle = PALETTE.seaGlass;
     g.lineCap = 'round';
     g.lineWidth = 1.5 + this.draft;
     const age = this.t * (85 + speed * 0.3);
@@ -1871,7 +1872,7 @@ export class TiltRacer implements Scene {
       g.lineCap = 'butt';
 
       // Поребрик (красно-белые блоки) + чёткая белая линия границы трассы
-      g.strokeStyle = '#EBF2EA';
+      g.strokeStyle = PALETTE.vellum;
       g.lineWidth = 11;
       for (const side of [1, -1]) {
         g.beginPath();
@@ -1947,7 +1948,7 @@ export class TiltRacer implements Scene {
           const u0 = -t0.width + (c / cells) * t0.width * 2;
           const u1 = u0 + (t0.width * 2) / cells;
           const v0 = (row - 1) * 9, v1 = v0 + 9;
-          g.fillStyle = (row + c) % 2 === 0 ? '#EBF2EA' : '#101820';
+          g.fillStyle = (row + c) % 2 === 0 ? PALETTE.vellum : '#101820';
           g.beginPath();
           g.moveTo(t0.x + t0.nx * u0 + tx * v0, t0.y + t0.ny * u0 + ty * v0);
           g.lineTo(t0.x + t0.nx * u1 + tx * v0, t0.y + t0.ny * u1 + ty * v0);
@@ -2010,7 +2011,7 @@ export class TiltRacer implements Scene {
       if (Math.abs(cone.x - r.camX) > R || Math.abs(cone.y - r.camY) > R) continue;
       r.circle(cone.x + 2, cone.y + 3, 10, 'rgba(0,0,0,0.34)');
       r.circle(cone.x, cone.y, 10, '#ff7a2a');
-      r.circle(cone.x, cone.y, 6.5, '#EBF2EA');
+      r.circle(cone.x, cone.y, 6.5, PALETTE.vellum);
       r.circle(cone.x, cone.y, 3.5, '#ff7a2a');
     }
 
@@ -2147,8 +2148,8 @@ export class TiltRacer implements Scene {
         g.fillStyle = '#1e2633';
         g.fillRect(-3, -pw, 6, pw * 2);
         for (let light = -2; light <= 2; light++) {
-          r.circle(0, light * 16, 2.8, '#A0F2DB');
-          r.glow(0, light * 16, 9, '#A0F2DB', 0.45);
+          r.circle(0, light * 16, 2.8, PALETTE.seaGlass);
+          r.glow(0, light * 16, 9, PALETTE.seaGlass, 0.45);
         }
         g.restore();
       }
@@ -2614,7 +2615,7 @@ export class TiltRacer implements Scene {
       badgeY += 15;
     }
     if (this.inDuel && this.draft > 0.15 && !this.fall && this.rivalFinish === null) {
-      r.label(tr("СЛИПСТРИМ +{0}%", { 0: (Math.round(this.draft * 12)) }), 18, badgeY, 11, '#a0f2db', 'left', 800);
+      r.label(tr("СЛИПСТРИМ +{0}%", { 0: (Math.round(this.draft * 12)) }), 18, badgeY, 11, PALETTE.seaGlass, 'left', 800);
     }
 
     // время — по центру сверху, главное число заезда
@@ -2641,7 +2642,7 @@ export class TiltRacer implements Scene {
     } else if (!this.fall && fwd < -4) r.label('R', w / 2, cy, 22, '#ff9f6b', 'center', 800);
     else if (this.driftBank > 4) {
       const heat = clamp(this.driftBank / 500, 0, 1);
-      r.juice(tr('ДРИФТ'), w / 2, cy - 4, 20, heat > 0.6 ? '#ff9f43' : '#ffd166', heat);
+      r.juice(tr('ДРИФТ'), w / 2, cy - 4, 20, heat > 0.6 ? '#ff9f43' : PALETTE.gold, heat);
       r.juice(`+${Math.round(this.driftBank)}`, w / 2, cy + 24 + heat * 6, 17, '#ffffff', heat);
     }
     if (this.shell.phase === 'playing' && !this.fall && this.time < 5 && this.pedal < 0.1) {

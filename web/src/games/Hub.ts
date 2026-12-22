@@ -515,7 +515,7 @@ export class Hub implements Scene {
     if (duel.connected) {
       r.text(t("соперник: {0}", { 0: (duel.peerName) }), w / 2, h / 2 - 22, 17, PAPER_WHITE, 'center', 800);
       r.text(t('запусти любую игру — она откроется у обоих'), w / 2, h / 2 + 4, 12, '#9ec3d4', 'center', 500);
-      button(g.px + 20, g.pw - 40, t('ОТКЛЮЧИТЬСЯ'), '#ff8a8a', false);
+      button(g.px + 20, g.pw - 40, t('ОТКЛЮЧИТЬСЯ'), PALETTE.coral, false);
       return;
     }
     if (!duel.peers.length) {
@@ -956,7 +956,7 @@ export class Hub implements Scene {
 
       g.globalAlpha = k;
       if (sel) r.glow(x + cw / 2, y + chh / 2, cw * 0.9, it.color, 0.2 + this.flash * 0.6);
-      r.roundRect(x, y, cw, chh, 14, sel ? '#16384E' : '#10283A');
+      r.roundRect(x, y, cw, chh, 14, sel ? '#16384E' : PALETTE.ink);
       g.globalAlpha = k * (sel ? 1 : 0.35);
       g.lineWidth = sel ? 2.5 : 1.5;
       r.roundRect(x, y, cw, chh, 14, it.color, true);
@@ -1542,7 +1542,7 @@ function artEcho(g: G, w: number, h: number, t: number, color: string) {
 function artInlay(g: G, w: number, h: number, t: number, color: string) {
   const R = Math.min(w * 0.34, h * 0.4);
   // Фарфоровый диск
-  g.fillStyle = '#EBF2EA';
+  g.fillStyle = PALETTE.vellum;
   g.beginPath();
   g.arc(0, 0, R, 0, TAU);
   g.fill();

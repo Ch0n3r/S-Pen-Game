@@ -5,6 +5,7 @@ import { Shell } from '../core/Shell';
 import { buildRuneRecognizer, buildRuneTemplates, Pt } from '../core/GestureRecognizer';
 import { PointerCursor } from '../input/PointerCursor';
 import { clamp, compact, damp, lerp, makeRng, TAU } from '../core/math';
+import { PALETTE } from '../core/Theme';
 
 type FoeType = 'imp' | 'knight' | 'bat' | 'golem' | 'frost' | 'shaman' | 'boss';
 
@@ -63,7 +64,7 @@ const COMBOS: Combo[] = [
   { id: 'steam',   a: 'fire',   b: 'ice',    get name() { return t('ПАРОВОЙ ВЗРЫВ'); },   color: '#e8f4ff', wave: 2 },
   { id: 'ring',    a: 'fire',   b: 'shield', get name() { return t('ОГНЕННОЕ КОЛЬЦО'); }, color: '#ffb347', wave: 3 },
   { id: 'shatter', a: 'ice',    b: 'chain',  get name() { return t('ЛЕДЯНОЙ РАЗРЯД'); },  color: '#bfeaff', wave: 4 },
-  { id: 'storm',   a: 'fire',   b: 'chain',  get name() { return t('ОГНЕННАЯ ГРОЗА'); },  color: '#ffd166', wave: 6 },
+  { id: 'storm',   a: 'fire',   b: 'chain',  get name() { return t('ОГНЕННАЯ ГРОЗА'); },  color: PALETTE.gold, wave: 6 },
   { id: 'wall',    a: 'ice',    b: 'shield', get name() { return t('ЛЕДЯНАЯ СТЕНА'); },   color: '#9fdcff', wave: 7 },
   { id: 'tornado', a: 'fire',   b: 'vortex', get name() { return t('ОГНЕННЫЙ СМЕРЧ'); },  color: '#ff7a3c', wave: 8 },
 ];
@@ -76,7 +77,7 @@ const HALLS = [
   { get name() { return t('ЛЕДЯНОЙ ГРОТ'); },  sky: ['#04101c', '#0c2a40', '#1a4a66'], arch: '#06141f', col: ['#16384e', '#102c40'], cap: ['#22506c', '#1a4058'],
     floor: ['#0e2a3c', '#123246', '#163a50', '#1a425a', '#1e4a64'], wall: '#2c6484', wallTop: '#7cc4e4', torch: '#8fe0ff' },
   { get name() { return t('ОГНЕННЫЙ ХРАМ'); }, sky: ['#160604', '#3a100a', '#6a2410'], arch: '#120403', col: ['#3a140e', '#2c0e0a'], cap: ['#541e14', '#421810'],
-    floor: ['#2a0e0a', '#32120c', '#3a160e', '#421a10', '#4a1e12'], wall: '#6a2a1a', wallTop: '#c8603a', torch: '#ffd166' },
+    floor: ['#2a0e0a', '#32120c', '#3a160e', '#421a10', '#4a1e12'], wall: '#6a2a1a', wallTop: '#c8603a', torch: PALETTE.gold },
 ] as const;
 
 /** Тройное комбо лечения: щит, лёд и воронка подряд в любом порядке. */
@@ -136,7 +137,7 @@ const FUSION_WINDOW = 4;
 const FUSIONS = {
   steam: { get name() { return t('⚡ КООП: ПАРОВОЙ СВЕРХВЗРЫВ!'); }, color: '#e8f4ff' },
   storm: { get name() { return t('⚡ КООП: ГРОЗОВОЙ ВИХРЬ!'); }, color: '#d8c8ff' },
-  resonance: { get name() { return t('⚡ КООП: РЕЗОНАНС СТИХИЙ!'); }, color: '#ffd166' },
+  resonance: { get name() { return t('⚡ КООП: РЕЗОНАНС СТИХИЙ!'); }, color: PALETTE.gold },
 } as const;
 type Fusion = keyof typeof FUSIONS;
 
@@ -394,7 +395,7 @@ export class InkRunes implements Scene {
         break;
       }
       case 'chain': {
-        if (!this.lightning(ctx, x, y, 6, 40, info.color)) this.say(t('молнии не в кого бить'), '#ffd166');
+        if (!this.lightning(ctx, x, y, 6, 40, info.color)) this.say(t('молнии не в кого бить'), PALETTE.gold);
         break;
       }
       case 'vortex': {
@@ -461,7 +462,7 @@ export class InkRunes implements Scene {
       this.say(t("{0}: мало маны", { 0: (name) }), '#6b9cff');
       ctx.audio.fail();
     } else {
-      this.say(why === 'cd' ? t("{0}: ещё заряжается", { 0: (name) }) : t('Ведущий не готов'), '#ffd166');
+      this.say(why === 'cd' ? t("{0}: ещё заряжается", { 0: (name) }) : t('Ведущий не готов'), PALETTE.gold);
       ctx.audio.tick();
     }
   }
@@ -504,7 +505,7 @@ export class InkRunes implements Scene {
     } else r.burst(x, y, 20, 240, color, 0.5);
     this.coopFusionT = 2;
     this.coopFusionName = name;
-    r.popup(ctx.w / 2, ctx.h * 0.4, name, '#ffd166', 22);
+    r.popup(ctx.w / 2, ctx.h * 0.4, name, PALETTE.gold, 22);
   }
 
   private awardCoins(ctx: SceneContext, coins: number) {
@@ -612,7 +613,7 @@ export class InkRunes implements Scene {
     if (this.shell.phase === 'playing') {
       if (ov && !this.over) {
         const c = this.core(ctx);
-        ctx.r.burst(c.x, c.y, 60, 420, '#ffd166', 1);
+        ctx.r.burst(c.x, c.y, 60, 420, PALETTE.gold, 1);
         ctx.audio.fail();
       } else if (hp < this.hp || sh < this.shield) {
         ctx.r.addShake(hp < this.hp ? 12 : 5);
@@ -862,7 +863,7 @@ export class InkRunes implements Scene {
           if (this.affects(f, 'fire')) f.burn = 3;
           const b = this.addFx('bolt', f.x, 0, 0, c.color, 0.35);
           b.pts = [f.x + (this.rng() - 0.5) * 80, -20, f.x, f.y];
-          r.burst(f.x, f.y, 10, 200, '#ffd166', 0.4);
+          r.burst(f.x, f.y, 10, 200, PALETTE.gold, 0.4);
         }
         r.addShake(14);
         ctx.audio.explode();
@@ -1227,11 +1228,11 @@ export class InkRunes implements Scene {
         this.kills++;
         const gain = FOE[f.type].pts;
         this.score += gain;
-        r.popup(f.x, f.y - f.r - 6, `+${gain}`, boss ? '#ffd166' : '#ffb86b', boss ? 22 : 15);
+        r.popup(f.x, f.y - f.r - 6, `+${gain}`, boss ? PALETTE.gold : '#ffb86b', boss ? 22 : 15);
         this.awardCoins(ctx, boss ? 8 : 1);
         r.burst(f.x, f.y, boss ? 70 : 18, boss ? 460 : 260, '#ffb86b', boss ? 1.1 : 0.6);
         if (boss) {
-          r.addShake(22); r.flash('#ffd166', 0.3); audio.explode();
+          r.addShake(22); r.flash(PALETTE.gold, 0.3); audio.explode();
           this.books[0].mana = 100;
           if (this.coop) this.books[1].mana = 100;
         } else audio.hit();
@@ -1259,7 +1260,7 @@ export class InkRunes implements Scene {
     ctx.input.vibrate(60);
     if (this.hp <= 0 && !this.over) {
       this.hp = 0; this.over = true; audio.fail();
-      r.burst(core.x, core.y, 60, 420, '#ffd166', 1);
+      r.burst(core.x, core.y, 60, 420, PALETTE.gold, 1);
     }
   }
 
@@ -1563,7 +1564,7 @@ export class InkRunes implements Scene {
     // ---- ядро на постаменте ---------------------------------------------------
     const urgency = 1 - this.hp / this.maxHp;
     const pulse = 1 + Math.sin(this.t * (2 + urgency * 6)) * (0.04 + urgency * 0.1);
-    const coreColor = urgency > 0.6 ? '#ff8a5c' : '#ffd166';
+    const coreColor = urgency > 0.6 ? '#ff8a5c' : PALETTE.gold;
     g.fillStyle = '#3a2c5c';
     g.beginPath(); g.moveTo(core.x - 30, core.y + 34); g.lineTo(core.x + 30, core.y + 34); g.lineTo(core.x + 20, core.y + 14); g.lineTo(core.x - 20, core.y + 14); g.fill();
     g.fillStyle = '#4b3a72';
@@ -1692,10 +1693,10 @@ export class InkRunes implements Scene {
 
     // курсор пера — оптический наконечник S Pen
     const cx = this.cursor.x, cy = this.cursor.y;
-    r.glow(cx, cy, this.drawing ? 28 : 16, this.drawing ? '#A0F2DB' : '#8fd6ff', this.drawing ? 0.75 : 0.35);
-    r.ring(cx, cy, this.drawing ? 9 : 6.5, this.drawing ? '#A0F2DB' : 'rgba(235,242,234,0.85)', 1.8);
-    if (this.drawing) r.ring(cx, cy, 4.5, '#EBF2EA', 1.2);
-    r.circle(cx, cy, 1.8, '#EBF2EA');
+    r.glow(cx, cy, this.drawing ? 28 : 16, this.drawing ? PALETTE.seaGlass : '#8fd6ff', this.drawing ? 0.75 : 0.35);
+    r.ring(cx, cy, this.drawing ? 9 : 6.5, this.drawing ? PALETTE.seaGlass : 'rgba(235,242,234,0.85)', 1.8);
+    if (this.drawing) r.ring(cx, cy, 4.5, PALETTE.vellum, 1.2);
+    r.circle(cx, cy, 1.8, PALETTE.vellum);
 
     r.drawPopups();
     r.restore();
@@ -1724,7 +1725,7 @@ export class InkRunes implements Scene {
     // 3. Яркая сердцевина пера для мгновенной читаемости поверх врагов и фона
     g.globalCompositeOperation = 'source-over';
     g.globalAlpha = 0.85 * alpha;
-    g.strokeStyle = '#EBF2EA';
+    g.strokeStyle = PALETTE.vellum;
     g.lineWidth = 1.6;
     g.stroke();
 
@@ -1734,7 +1735,7 @@ export class InkRunes implements Scene {
     g.beginPath(); g.arc(pts[0].x, pts[0].y, 3.2, 0, TAU); g.fill();
     if (active) {
       const last = pts[pts.length - 1];
-      g.fillStyle = '#EBF2EA';
+      g.fillStyle = PALETTE.vellum;
       g.beginPath(); g.arc(last.x, last.y, 2.6, 0, TAU); g.fill();
     }
     g.globalAlpha = 1;
@@ -1974,7 +1975,7 @@ export class InkRunes implements Scene {
           g.fill();
         }
         // глаза и пасть горят
-        const eye = frozen ? '#9fdcff' : '#ffd166';
+        const eye = frozen ? '#9fdcff' : PALETTE.gold;
         r.glow(0, -R * 0.8, R * 0.7, eye, 0.5);
         g.fillStyle = eye;
         g.beginPath(); g.moveTo(-R * 0.36, -R * 0.95); g.lineTo(-R * 0.08, -R * 0.82); g.lineTo(-R * 0.34, -R * 0.76); g.fill();
@@ -2009,7 +2010,7 @@ export class InkRunes implements Scene {
     }
     if (f.stun > 0) {
       // оглушён: звёздочки по кругу над головой
-      g.fillStyle = '#ffd166';
+      g.fillStyle = PALETTE.gold;
       for (let k = 0; k < 3; k++) {
         const a = this.t * 6 + k * (TAU / 3);
         g.beginPath(); g.arc(Math.cos(a) * R * 0.7, -R * 1.5 + Math.sin(a) * R * 0.2, 2.5, 0, TAU); g.fill();
@@ -2119,7 +2120,7 @@ export class InkRunes implements Scene {
         const dl = Math.hypot(dx, dy) || 1;
         const ux = dx / dl, uy = dy / dl;
         const ax = sx + ux * 6.5, ay = sy + uy * 6.5;
-        g.strokeStyle = '#EBF2EA';
+        g.strokeStyle = PALETTE.vellum;
         g.lineWidth = 1.4;
         g.beginPath();
         g.moveTo(ax - ux * 3 - uy * 2.3, ay - uy * 3 + ux * 2.3);
@@ -2127,10 +2128,10 @@ export class InkRunes implements Scene {
         g.lineTo(ax - ux * 3 + uy * 2.3, ay - uy * 3 - ux * 2.3);
         g.stroke();
       }
-      r.circle(sx, sy, 2.8, '#EBF2EA');
+      r.circle(sx, sy, 2.8, PALETTE.vellum);
       r.circle(sx, sy, 1.4, info.color);
 
-      r.text(info.name, gx, y0 + cell - 9, Math.min(9.5, cell * 0.17), ready ? '#EBF2EA' : info.color, 'center', 700);
+      r.text(info.name, gx, y0 + cell - 9, Math.min(9.5, cell * 0.17), ready ? PALETTE.vellum : info.color, 'center', 700);
       g.globalAlpha = 1;
 
       if (cd > 0) {
@@ -2160,7 +2161,7 @@ export class InkRunes implements Scene {
         this.glyph(g, c.a, cx0 + 13, cy + 11, 6.2, RUNE_INFO[c.a].color, 1.6, true);
         r.text('+', cx0 + 25, cy + 11, 9.5, '#8fa3cc', 'center', 700);
         this.glyph(g, c.b, cx0 + 37, cy + 11, 6.2, RUNE_INFO[c.b].color, 1.6, true);
-        r.text(c.name, cx0 + 50, cy + 11.5, colW < 136 ? 7.8 : 8.5, armed ? '#EBF2EA' : c.color, 'left', 700);
+        r.text(c.name, cx0 + 50, cy + 11.5, colW < 136 ? 7.8 : 8.5, armed ? PALETTE.vellum : c.color, 'left', 700);
       } else {
         r.text(t("🔒 комбо · волна {0}", { 0: (c.wave) }), cx0 + 10, cy + 11.5, 8.8, '#7a8cb2', 'left', 600);
       }
@@ -2198,7 +2199,7 @@ export class InkRunes implements Scene {
     }
 
     if (coop && this.coopFusionT > 0 && this.coopFusionName) {
-      r.label(this.coopFusionName, w / 2, boss ? 130 : 110, 16, '#ffd166', 'center', 800);
+      r.label(this.coopFusionName, w / 2, boss ? 130 : 110, 16, PALETTE.gold, 'center', 800);
     }
 
     if (this.message) {

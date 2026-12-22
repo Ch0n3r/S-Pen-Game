@@ -7,6 +7,7 @@ import { drawIcon, IconId } from '../core/Icons';
 import { Shell } from '../core/Shell';
 import { PointerCursor } from '../input/PointerCursor';
 import { clamp, compact, damp, lerp, makeRng, SpatialHash, TAU } from '../core/math';
+import { PALETTE } from '../core/Theme';
 
 type Player = 'p1' | 'p2';
 type Role = 'solo' | 'host' | 'guest';
@@ -22,7 +23,7 @@ const netAim = (v: number, span: number) => clamp(packed(v, span) / 1000, 0, 1);
 const isBirdKind = (v: unknown): v is Bird['kind'] => finite(v) && Number.isInteger(v) && v >= 0 && v <= 5;
 
 const BOSS_ATTACKS = [
-  { first: 5.5, interval: 7, windup: 2.1, hits: 3, color: '#ffd166', get name() { return t('Вожак'); }, get hint() { return t('Сорви сигнал к пикированию'); } },
+  { first: 5.5, interval: 7, windup: 2.1, hits: 3, color: PALETTE.gold, get name() { return t('Вожак'); }, get hint() { return t('Сорви сигнал к пикированию'); } },
   { first: 5, interval: 7, windup: 2.1, hits: 3, color: '#c6b5ff', get name() { return t('Крикун'); }, get hint() { return t('Сорви крик: патроны и +5 с'); } },
   { first: 6, interval: 7, windup: 1.25, hits: 1, color: '#ff9873', get name() { return t('Бомбардир'); }, get hint() { return t('Сбей бомбу или прерви бросок'); } },
 ] as const;
@@ -30,7 +31,7 @@ const CUES = ['charge', 'rally', 'broken', 'refill', 'scream', 'drop', 'airburst
 type WorldCue = typeof CUES[number];
 const isCue = (v: unknown): v is WorldCue => CUES.some(cue => cue === v);
 const BLOOD = ['#8f0d16', '#b8121f', '#d9202b'];
-const PEER_INK = '#a0f2db';
+const PEER_INK = PALETTE.seaGlass;
 const FALL_GRAVITY = 900;
 const SHOCK_LENGTH = 0.65;
 const GUN_DROP = 26;
@@ -115,7 +116,7 @@ const TIERS = [
   { get name() { return t('НЕОБЫЧНОЕ'); },   color: '#4a7dff', weight: 28 },
   { get name() { return t('РЕДКОЕ'); },      color: '#b388ff', weight: 14 },
   { get name() { return t('ЭПИЧЕСКОЕ'); },   color: '#ff5a5a', weight: 6 },
-  { get name() { return t('ЛЕГЕНДАРНОЕ'); }, color: '#ffd166', weight: 2 },
+  { get name() { return t('ЛЕГЕНДАРНОЕ'); }, color: PALETTE.gold, weight: 2 },
 ] as const;
 
 const UPGRADES: Upgrade[] = [
@@ -671,7 +672,7 @@ export class BirdHunt implements Scene {
 
     // 1. Атмосферное небо рассветных плавней: глубокий прусский верх -> чистая бирюза -> тёплый горизонт
     const sky = g.createLinearGradient(0, 0, 0, horizonY + 12);
-    sky.addColorStop(0, '#10283A');
+    sky.addColorStop(0, PALETTE.ink);
     sky.addColorStop(0.28, '#1E465A');
     sky.addColorStop(0.56, '#3E7282');
     sky.addColorStop(0.8, '#9AB6AA');
@@ -987,8 +988,8 @@ export class BirdHunt implements Scene {
       if (this.mods.secondWind && !this.usedWind) {
         this.usedWind = true;
         this.timeLeft = 30;
-        ctx.r.flash('#ffd166', 0.35);
-        ctx.r.popup(this.arenaW / 2, this.arenaH * 0.3, t('ВТОРОЕ ДЫХАНИЕ'), '#ffd166', 22);
+        ctx.r.flash(PALETTE.gold, 0.35);
+        ctx.r.popup(this.arenaW / 2, this.arenaH * 0.3, t('ВТОРОЕ ДЫХАНИЕ'), PALETTE.gold, 22);
         ctx.audio.win();
       } else { this.timeLeft = 0; this.over = true; ctx.audio.fail(); return; }
     }
@@ -1318,8 +1319,8 @@ export class BirdHunt implements Scene {
     if (p === this.localPlayer) { this.hitMark = 0.18; if (kill) ctx.input.vibrate(30, kind === 4 ? 1 : 0.8); }
     audio.hit();
     if (flags & VOLLEY) {
-      r.burst(x, y, 20, 260, '#ffd166', 0.55);
-      r.popup(x, y + radius + 22, t('Кооп-залп ×2 · +500'), '#ffd166', 16);
+      r.burst(x, y, 20, 260, PALETTE.gold, 0.55);
+      r.popup(x, y + radius + 22, t('Кооп-залп ×2 · +500'), PALETTE.gold, 16);
     }
     if (flags & COUNTER) {
       const col = BOSS_ATTACKS[this.bossKind].color;
@@ -1332,7 +1333,7 @@ export class BirdHunt implements Scene {
     } else r.burst(x, y, 5, 110, KINDS[kind].belly, 0.5, 160);
     if (!kill) return;
 
-    r.popup(x, y - radius - 10, `+${gain}`, this.streak >= 3 ? '#ffd166' : '#ffffff', kind === 2 ? 18 : 15);
+    r.popup(x, y - radius - 10, `+${gain}`, this.streak >= 3 ? PALETTE.gold : '#ffffff', kind === 2 ? 18 : 15);
     if (raid) r.popup(x, y - radius - 29, raid === 2 ? t('Зерно спасено +3 с') : t('Налёт сорван'), '#7dffb0', 13);
     r.burst(x, y, 14, 200, '#fff0d0', 0.4, 300);
     if (flags & EXPLOSIVE) {
@@ -1344,7 +1345,7 @@ export class BirdHunt implements Scene {
       r.addShake(18); r.flash('#ff6b6b', 0.3); r.burst(x, y, 40, 420, '#ff8a6b', 0.9, 200);
       audio.explode();
     } else if (kind === 3) {
-      r.flash('#ffd166', 0.25); r.burst(x, y, 30, 300, '#ffd166', 0.9, 200);
+      r.flash(PALETTE.gold, 0.25); r.burst(x, y, 30, 300, PALETTE.gold, 0.9, 200);
       audio.win();
     }
   }
@@ -1360,8 +1361,8 @@ export class BirdHunt implements Scene {
       case 'charge': audio.beep(false); break;
       case 'drop': audio.tick(); break;
       case 'rally':
-        r.popup(x, y - 65, t('Стая пикирует!'), '#ffd166', 17);
-        r.burst(x, y, 20, 240, '#ffd166', 0.4); audio.thud();
+        r.popup(x, y - 65, t('Стая пикирует!'), PALETTE.gold, 17);
+        r.burst(x, y, 20, 240, PALETTE.gold, 0.4); audio.thud();
         break;
       case 'broken':
         r.popup(x, y - 65, t('Атака сорвана'), '#7dffb0', 16);
@@ -1370,7 +1371,7 @@ export class BirdHunt implements Scene {
       case 'refill':
         this.refill();
         r.popup(x, y - 65, t('Крик сорван · боезапас и +5 с'), '#7dffb0', 16);
-        r.burst(x, y, 26, 240, '#ffd166', 0.6, 240); audio.pickup();
+        r.burst(x, y, 26, 240, PALETTE.gold, 0.6, 240); audio.pickup();
         break;
       case 'scream':
         this.ammo = 0; this.reloading = 0; this.emptyTimer = 0;
@@ -1381,7 +1382,7 @@ export class BirdHunt implements Scene {
         break;
       case 'airburst':
         r.popup(x, y - 22, t('Перехват +120'), '#7dffb0', 16);
-        r.flash('#ffd166', 0.09);
+        r.flash(PALETTE.gold, 0.09);
         r.burst(x, y, 24, 260, '#ffb154', 0.45, 300);
         r.burst(x, y, 12, 200, '#8a6a3a', 0.55, 440);
         r.addShake(6); audio.explode();
@@ -1734,7 +1735,7 @@ export class BirdHunt implements Scene {
     const ax = this.ax * w / worldW, ay = (this.ay + this.kick) * h / worldH;
     const reloading = this.reloading > 0;
     const spread = 13 + this.recoil * 16;
-    const col = reloading ? '#ff8f8f' : this.hitMark > 0 ? '#ffd166' : '#EBF2EA';
+    const col = reloading ? '#ff8f8f' : this.hitMark > 0 ? PALETTE.gold : PALETTE.vellum;
 
     // тёмная подложка под всем прицелом для чёткости на телефоне
     g.lineCap = 'round';
@@ -1774,7 +1775,7 @@ export class BirdHunt implements Scene {
         g.lineTo(ax + Math.cos(a) * 14, ay + Math.sin(a) * 14);
       }
       g.stroke();
-      g.strokeStyle = '#ffd166';
+      g.strokeStyle = PALETTE.gold;
       g.lineWidth = 2.6;
       g.stroke();
     }
@@ -1834,14 +1835,14 @@ export class BirdHunt implements Scene {
       r.panel(12, 96, 150, 30, 9, 0.5);
       g.fillStyle = '#7dffb0';
       g.beginPath(); g.moveTo(24, 104); g.lineTo(30, 112); g.lineTo(26.5, 112); g.lineTo(26.5, 118); g.lineTo(21.5, 118); g.lineTo(21.5, 112); g.lineTo(18, 112); g.fill();
-      r.bar(38, 102, 116, 7, f, ready ? '#ffd166' : '#7dffb0', 'rgba(255,255,255,0.12)');
-      r.text(ready ? t('улучшение после волны') : t("ещё {0}", { 0: (Math.max(0, Math.ceil(this.nextUpgradeAt - this.score))) }), 38, 118, 9.5, ready ? '#ffd166' : '#a9bde8', 'left', 600);
+      r.bar(38, 102, 116, 7, f, ready ? PALETTE.gold : '#7dffb0', 'rgba(255,255,255,0.12)');
+      r.text(ready ? t('улучшение после волны') : t("ещё {0}", { 0: (Math.max(0, Math.ceil(this.nextUpgradeAt - this.score))) }), 38, 118, 9.5, ready ? PALETTE.gold : '#a9bde8', 'left', 600);
     }
-    if (this.streak > 1) r.juice(t("серия ×{0}", { 0: (this.streak) }), w / 2, this.boss ? 92 : 66, 14, '#ffd166', clamp(this.streak / 10, 0, 1));
+    if (this.streak > 1) r.juice(t("серия ×{0}", { 0: (this.streak) }), w / 2, this.boss ? 92 : 66, 14, PALETTE.gold, clamp(this.streak / 10, 0, 1));
 
     const low = this.timeLeft < 10;
     const tw = 150;
-    r.bar(w / 2 - tw / 2, 16, tw, 7, this.timeLeft / 90, low ? '#ff6b6b' : '#ffd166', 'rgba(8,12,26,0.55)');
+    r.bar(w / 2 - tw / 2, 16, tw, 7, this.timeLeft / 90, low ? '#ff6b6b' : PALETTE.gold, 'rgba(8,12,26,0.55)');
     r.label(`${this.timeLeft.toFixed(1)}`, w / 2, 40, low ? 24 : 20, low ? '#ff6b6b' : '#ffffff', 'center', 800);
 
     if (this.waveBanner > 0) {
@@ -1943,7 +1944,7 @@ export class BirdHunt implements Scene {
     const ch = this.choosing!;
     const k = clamp(ch.t * 4, 0, 1);
     r.roundRect(0, 0, w, h, 0, `rgba(5,7,16,${0.72 * k})`);
-    r.label(ch.rare ? t('★ НАГРАДА ★') : t('УЛУЧШЕНИЕ'), w / 2, h * 0.15, 18, ch.rare ? '#ffd166' : '#ffffff', 'center', 800);
+    r.label(ch.rare ? t('★ НАГРАДА ★') : t('УЛУЧШЕНИЕ'), w / 2, h * 0.15, 18, ch.rare ? PALETTE.gold : '#ffffff', 'center', 800);
     const n = ch.options.length;
     const cw = Math.min(190, (w - 40) / 3 - 14), chh = Math.min(h * 0.56, 200);
     const hov = this.hovered();
@@ -1988,7 +1989,7 @@ export class BirdHunt implements Scene {
     const wing = b.falling ? 0.35 : Math.sin(flap);
     const hurt = b.hurt > 0;
 
-    if (b.kind === 3 && b.alive) ctx.r.glow(x, y, 44, '#ffd166', 0.65);
+    if (b.kind === 3 && b.alive) ctx.r.glow(x, y, 44, PALETTE.gold, 0.65);
     if (b.alive && b.raid === 1) {
       // налётчик: красная метка и пунктир до точки, куда он пикирует
       ctx.r.glow(x, y, 40, '#ff5a5a', 0.5 + Math.sin(this.t * 14) * 0.3);
@@ -2066,7 +2067,7 @@ export class BirdHunt implements Scene {
       g.closePath(); g.fill();
       g.beginPath(); g.arc(21, -9, 6.2, 0, TAU); g.fill();
       // белая щёчка гуся
-      g.fillStyle = '#ebf2ea';
+      g.fillStyle = PALETTE.vellum;
       g.beginPath(); g.ellipse(20.5, -7.8, 3.2, 2, -0.2, 0, TAU); g.fill();
       g.fillStyle = '#f2a23a';
       g.beginPath(); g.moveTo(26, -10.5); g.lineTo(33.5, -8); g.lineTo(26, -6); g.fill();
@@ -2126,7 +2127,7 @@ export class BirdHunt implements Scene {
         g.beginPath(); g.moveTo(19.5, -7); g.lineTo(28, -4); g.lineTo(19.5, -2); g.fill();
       }
       // глаз
-      g.fillStyle = b.kind === 4 ? '#ffd166' : '#ffffff';
+      g.fillStyle = b.kind === 4 ? PALETTE.gold : '#ffffff';
       g.beginPath(); g.arc(15.5, -6.5, 2.4, 0, TAU); g.fill();
       g.fillStyle = '#10131c';
       g.beginPath(); g.arc(16.2, -6.5, 1.2, 0, TAU); g.fill();
@@ -2140,7 +2141,7 @@ export class BirdHunt implements Scene {
         g.strokeStyle = '#28151c'; g.lineCap = 'round'; g.lineWidth = 1.4;
         g.beginPath(); g.moveTo(12.2, -9.15); g.quadraticCurveTo(14.8, -9.45, 18.35, -7.25); g.stroke();
         const charging = b.alive && this.windupT > 0;
-        const crest = charging ? BOSS_ATTACKS[this.bossKind].color : '#ffd166';
+        const crest = charging ? BOSS_ATTACKS[this.bossKind].color : PALETTE.gold;
         if (charging) ctx.r.glow(14.3, -15, 20, crest, 0.65 + Math.sin(this.t * 17) * 0.22);
         g.fillStyle = crest; g.lineWidth = 0.9;
         g.beginPath();
@@ -2190,7 +2191,7 @@ export class BirdHunt implements Scene {
       const by = y - b.r - 9;
       g.fillStyle = 'rgba(10, 20, 32, 0.65)';
       g.fillRect(bx - 1, by - 1, bw + 2, 4);
-      g.fillStyle = b.kind === 3 ? '#ffd166' : '#a0f2db';
+      g.fillStyle = b.kind === 3 ? PALETTE.gold : PALETTE.seaGlass;
       g.fillRect(bx, by, bw * clamp(b.hp / b.maxHp, 0, 1), 2);
     }
   }

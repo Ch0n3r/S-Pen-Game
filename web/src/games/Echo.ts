@@ -3,6 +3,7 @@ import { t } from '../core/i18n';
 import { duel } from '../core/Duel';
 import { Shell } from '../core/Shell';
 import { clamp, damp, makeRng, TAU } from '../core/math';
+import { PALETTE } from '../core/Theme';
 
 type FossilKind =
   | 'ammonite'
@@ -60,10 +61,10 @@ const NET_INTERVAL = 45;
 const PEER_LENS_HALF = 0.022;
 const LENS_TIMEOUT = 235;
 const BLUE = '#9ED8FF';
-const MINT = '#A0F2DB';
+const MINT = PALETTE.seaGlass;
 const VIOLET = '#C9B6FF';
 const AMBER = '#FFD58A';
-const COPPER = '#FFAE73';
+const COPPER = PALETTE.copper;
 const SOLID: number[] = [];
 const FOSSIL_DASH = [4, 5];
 const PLUME_DASH = [2, 9];
@@ -673,7 +674,7 @@ export class Echo implements Scene {
     // Глубокий прусский фон морской карты
     const bg = g.createLinearGradient(0, 0, 0, ch);
     bg.addColorStop(0, '#0C1F2E');
-    bg.addColorStop(0.55, '#10283A');
+    bg.addColorStop(0.55, PALETTE.ink);
     bg.addColorStop(1, '#0E2434');
     g.fillStyle = bg;
     g.fillRect(0, 0, cw, ch);
@@ -1441,7 +1442,7 @@ export class Echo implements Scene {
       }
 
       const color = amber ? AMBER : claimed ? s.owner === this.seat ? MINT : VIOLET
-        : match ? '#EBF2EA' : s.role === 'decoy' ? COPPER : '#6FA6C5';
+        : match ? PALETTE.vellum : s.role === 'decoy' ? COPPER : '#6FA6C5';
       g.globalAlpha = claimed ? 0.72 + s.flash * 0.28 : s.reveal;
       g.rotate(s.rot);
       drawFossilGlyph(g, s.kind, 0, 0, s.r * 0.93, color, 'rgba(158,216,255,0.12)', match ? 1.85 : 1.55);
@@ -1556,20 +1557,20 @@ export class Echo implements Scene {
     const width = right - 10;
     const timerX = 10 + width * 0.63;
     const barW = clamp(width * 0.17, 32, 80);
-    const timerColor = !this.hasHovered ? BLUE : this.timeLeft <= 10 ? COPPER : '#EBF2EA';
+    const timerColor = !this.hasHovered ? BLUE : this.timeLeft <= 10 ? COPPER : PALETTE.vellum;
     r.ui();
     r.panel(10, top, width, 51, 12, 0.76);
     if (target) {
       const meta = FOSSIL_BY_KIND[target.kind];
       drawFossilGlyph(r.ctx, target.kind, narrow ? 30 : 37, top + 26, narrow ? 13 : 18, BLUE, 'rgba(158,216,255,0.15)');
       r.text(t('Образец'), narrow ? 49 : 64, top + 14, 10, BLUE, 'left', 700);
-      r.text(narrow ? meta.short : meta.name, narrow ? 49 : 64, top + 34, narrow ? 11.5 : 13, '#EBF2EA', 'left', 800);
+      r.text(narrow ? meta.short : meta.name, narrow ? 49 : 64, top + 34, narrow ? 11.5 : 13, PALETTE.vellum, 'left', 800);
     } else {
       r.text(t('Сектор изучен'), 22, top + 26, 12, MINT, 'left', 800);
     }
     r.label(t("{0} с", { 0: (Math.ceil(this.timeLeft)) }), timerX, top + 16, 17, timerColor, 'center', 800);
     r.bar(timerX - barW / 2, top + 33, barW, 5, this.timeLeft / this.maxTime, timerColor, 'rgba(235,242,234,0.14)');
-    r.label(String(this.self.score), right - 10, top + 15, 16, '#EBF2EA', 'right', 800);
+    r.label(String(this.self.score), right - 10, top + 15, 16, PALETTE.vellum, 'right', 800);
     const progress = `${this.targetIdx}/${targetCountFor(this.board)}`;
     r.text(narrow ? t("С{0} · {1}", { 0: (this.board), 1: (progress) }) : t("Сектор {0} · {1}", { 0: (this.board), 1: (progress) }),
       right - 10, top + 35, 10, MINT, 'right', 700);
@@ -1622,7 +1623,7 @@ export class Echo implements Scene {
       const hintY = Math.min(h - 48, this.view.y + CHART_H * this.view.scale + 8);
       r.panel((w - pw) / 2, hintY, pw, 38, 10, 0.78);
       r.text(title, w / 2, hintY + (detail ? 14 : 19), narrow ? 11.5 : 12.5, color, 'center', 700);
-      if (detail) r.text(detail, w / 2, hintY + 28, 10, amber ? AMBER : '#EBF2EA', 'center', 600);
+      if (detail) r.text(detail, w / 2, hintY + 28, 10, amber ? AMBER : PALETTE.vellum, 'center', 600);
     }
     r.restore();
   }

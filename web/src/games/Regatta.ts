@@ -4,6 +4,7 @@ import { duel } from '../core/Duel';
 import { Shell } from '../core/Shell';
 import { skinColor } from '../core/Shop';
 import { angleLerp, clamp, damp, makeRng, mixHex, segmentHitsCircle, smoothstep, TAU } from '../core/math';
+import { PALETTE } from '../core/Theme';
 
 interface Buoy {
   x: number;
@@ -138,11 +139,11 @@ const INPUT_OPEN = 1;
 const RACE_STARTED = 2;
 const RACE_OVER = 4;
 
-const COL_INK = '#10283A';
+const COL_INK = PALETTE.ink;
 const COL_PETROL = '#245568';
-const COL_SEAGLASS = '#A0F2DB';
-const COL_PAPER = '#EBF2EA';
-const COL_APRICOT = '#FFAE73';
+const COL_SEAGLASS = PALETTE.seaGlass;
+const COL_PAPER = PALETTE.vellum;
+const COL_APRICOT = PALETTE.copper;
 const COL_ACCENT = '#FF9C82';
 const COL_RIVAL = '#8FD6FF';
 const COL_REEF = '#FF817B';
@@ -1784,7 +1785,7 @@ export class Regatta implements Scene {
     pressure: number,
     alpha: number,
     preview: boolean,
-    color = COL_SEAGLASS,
+    color: string = COL_SEAGLASS,
   ) {
     const dx = x1 - x0;
     const dy = y1 - y0;

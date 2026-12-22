@@ -4,6 +4,7 @@ import { Scene, SceneContext, owns } from '../core/Engine';
 import { skinColor } from '../core/Shop';
 import { Shell } from '../core/Shell';
 import { clamp, damp, makeRng, TAU } from '../core/math';
+import { PALETTE } from '../core/Theme';
 
 const N = 1, E = 2, S = 4, W = 8;
 const DX = [0, 1, 0, -1], DY = [-1, 0, 1, 0];
@@ -271,7 +272,7 @@ export class MarbleMaze implements Scene {
     this.laserGates = [];
     if (paired) {
       const a: CoopButton = { id: 'A', c: btnAc, r: 0, pressed: false, color: '#5ad2ff' };
-      const b: CoopButton = { id: 'B', c: btnBc, r: rows - 1, pressed: false, color: '#ffd166' };
+      const b: CoopButton = { id: 'B', c: btnBc, r: rows - 1, pressed: false, color: PALETTE.gold };
       this.buttons.push(a, b);
       this.addLaserGate(a, btnAc + 1, rows - 0.5);
       this.addLaserGate(b, btnBc - 1, 0.5);
@@ -596,8 +597,8 @@ export class MarbleMaze implements Scene {
       const x = ox + (s.c + 0.5) * cs, y = oy + (s.r + 0.5) * cs;
       ctx.save.coins++;
       audio.pickup();
-      r.popup(x, y - 14, '+100', '#ffd166');
-      r.burst(x, y, 14, 160, '#ffd166', 0.5);
+      r.popup(x, y - 14, '+100', PALETTE.gold);
+      r.burst(x, y, 14, 160, PALETTE.gold, 0.5);
       if (local) input.vibrate(12);
     } else if (e === 'win') {
       const x = ox + (this.cols - 0.5) * cs, y = oy + (this.rows - 0.5) * cs;
@@ -999,7 +1000,7 @@ export class MarbleMaze implements Scene {
     // Finish socket (precision sea-glass aperture)
     const ex = ox + (this.cols - 0.5) * cs, ey = oy + (this.rows - 0.5) * cs;
     const pulse = 1 + Math.sin(this.t * 4) * 0.08;
-    r.glow(ex, ey, cs * 0.85 * pulse, '#A0F2DB', 0.45);
+    r.glow(ex, ey, cs * 0.85 * pulse, PALETTE.seaGlass, 0.45);
     r.circle(ex, ey, cs * 0.32, '#0a221d');
     r.ring(ex, ey, cs * 0.32, 'rgba(160,242,219,0.35)', 2);
     r.ring(ex, ey, cs * 0.28 * pulse, '#7dffb0', 2.5);
@@ -1029,8 +1030,8 @@ export class MarbleMaze implements Scene {
     for (const s of this.stars) {
       if (s.taken) continue;
       const sx = ox + (s.c + 0.5) * cs, sy = oy + (s.r + 0.5) * cs + Math.sin(this.t * 3 + s.c) * 2;
-      r.glow(sx, sy, cs * 0.48, '#ffd166', 0.42);
-      g.fillStyle = '#ffd166';
+      r.glow(sx, sy, cs * 0.48, PALETTE.gold, 0.42);
+      g.fillStyle = PALETTE.gold;
       g.beginPath();
       for (let k = 0; k < 10; k++) {
         const a = (k / 10) * TAU - Math.PI / 2 + this.t * 0.8;
@@ -1090,7 +1091,7 @@ export class MarbleMaze implements Scene {
     for (let i = 0; i + 1 < tr.length; i += 2) {
       const k = i / tr.length;
       g.globalAlpha = k * 0.22;
-      r.circle(ox + tr[i] * cs, oy + tr[i + 1] * cs, cs * MarbleMaze.BALL * (0.35 + k * 0.45), '#FFAE73');
+      r.circle(ox + tr[i] * cs, oy + tr[i + 1] * cs, cs * MarbleMaze.BALL * (0.35 + k * 0.45), PALETTE.copper);
     }
     g.globalAlpha = 1;
 
@@ -1150,9 +1151,9 @@ export class MarbleMaze implements Scene {
       const p2x = ox + ip2x * cs, p2y = oy + ip2y * cs;
       const shade = this.getMarbleShade();
       r.circle(p2x + 3 + pen.tiltX * 5, p2y + 5 + pen.tiltY * 5, p2br, 'rgba(0,0,0,0.44)');
-      r.circle(p2x, p2y, p2br, '#ffd166');
+      r.circle(p2x, p2y, p2br, PALETTE.gold);
       g.drawImage(shade, p2x - p2br, p2y - p2br, p2br * 2, p2br * 2);
-      r.glow(p2x, p2y, p2br * 1.4, '#ffd166', 0.35);
+      r.glow(p2x, p2y, p2br * 1.4, PALETTE.gold, 0.35);
     }
 
     r.drawPopups();
@@ -1160,15 +1161,15 @@ export class MarbleMaze implements Scene {
 
     // ---- HUD ---------------------------------------------------------------
     r.ui();
-    r.label(`${Math.floor(this.score)}`, 18, 28, 26, '#EBF2EA', 'left', 800);
-    r.label(`${this.level}`, 18 + r.textWidth(`${Math.floor(this.score)}`, 26, 800) + 26, 29, 13, '#FFAE73');
+    r.label(`${Math.floor(this.score)}`, 18, 28, 26, PALETTE.vellum, 'left', 800);
+    r.label(`${this.level}`, 18 + r.textWidth(`${Math.floor(this.score)}`, 26, 800) + 26, 29, 13, PALETTE.copper);
     r.ring(18 + r.textWidth(`${Math.floor(this.score)}`, 26, 800) + 26, 28.5, 11, 'rgba(255,174,115,0.65)', 1.5);
     const low = this.timeLeft < 10;
     const tw = 150;
-    r.bar(w / 2 - tw / 2, 14, tw, 7, this.timeLeft / 99, low ? '#ff6b6b' : '#FFAE73', 'rgba(8,12,26,0.55)');
-    r.label(`${this.timeLeft.toFixed(1)}`, w / 2, 36, low ? 22 : 18, low ? '#ff6b6b' : '#EBF2EA', 'center', 800);
+    r.bar(w / 2 - tw / 2, 14, tw, 7, this.timeLeft / 99, low ? '#ff6b6b' : PALETTE.copper, 'rgba(8,12,26,0.55)');
+    r.label(`${this.timeLeft.toFixed(1)}`, w / 2, 36, low ? 22 : 18, low ? '#ff6b6b' : PALETTE.vellum, 'center', 800);
     const left = this.stars.reduce((n, s) => n + (s.taken ? 0 : 1), 0);
-    r.label(`★ ${this.stars.length - left}/${this.stars.length}`, w - 70, 28, 15, '#ffd166', 'right');
+    r.label(`★ ${this.stars.length - left}/${this.stars.length}`, w - 70, 28, 15, PALETTE.gold, 'right');
     // Spirit-level inclinometer
     {
       const cx = 34, cy = ctx.h - 34, R = 20;
@@ -1177,8 +1178,8 @@ export class MarbleMaze implements Scene {
       r.ring(cx, cy, R * 0.45, 'rgba(160,242,219,0.22)', 1);
       g.strokeStyle = 'rgba(235,242,234,0.22)'; g.lineWidth = 1;
       g.beginPath(); g.moveTo(cx - R, cy); g.lineTo(cx + R, cy); g.moveTo(cx, cy - R); g.lineTo(cx, cy + R); g.stroke();
-      r.circle(cx + this.leverX * (R - 5), cy + this.leverY * (R - 5), 5, ctx.pen.button ? '#ffd166' : '#FFAE73');
-      if (duel.connected) r.label(guest ? 'P2' : 'P1', cx + R + 8, cy, 12, guest ? '#ffd166' : '#ffae73', 'left', 800);
+      r.circle(cx + this.leverX * (R - 5), cy + this.leverY * (R - 5), 5, ctx.pen.button ? PALETTE.gold : PALETTE.copper);
+      if (duel.connected) r.label(guest ? 'P2' : 'P1', cx + R + 8, cy, 12, guest ? PALETTE.gold : PALETTE.copper, 'left', 800);
     }
     r.restore();
     this.shell.render(ctx);

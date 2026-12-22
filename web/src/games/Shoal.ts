@@ -4,6 +4,7 @@ import { owns, Scene, SceneContext } from '../core/Engine';
 import { skinColor } from '../core/Shop';
 import { Shell } from '../core/Shell';
 import { angleDiff, clamp, damp, lerp, makeRng, TAU } from '../core/math';
+import { PALETTE } from '../core/Theme';
 
 const TRAIL_LEN = 10;
 const MAX_FISH = 24;
@@ -25,11 +26,11 @@ const HOVER_TTL_MS = 250;
 const HOST_LURE_HALF = 0.022;
 const NET_UNIT = 1000;
 
-const SEA_GLASS = '#A0F2DB';
-const APRICOT = '#FFAE73';
-const PAPER = '#EBF2EA';
+const SEA_GLASS = PALETTE.seaGlass;
+const APRICOT = PALETTE.copper;
+const PAPER = PALETTE.vellum;
 const SILVER = '#B8D6F8';
-const GOLD = '#FFD166';
+const GOLD = PALETTE.gold;
 const REEF_RED = '#FF887F';
 const JELLY_LIGHT = '#C8A5FF';
 const SURGE_LIGHT = '#F8E7C5';
@@ -316,7 +317,7 @@ export class Shoal implements Scene {
   private clearRipples() {
     if (this.ripples.length === 0) {
       for (let i = 0; i < MAX_RIPPLES; i++) {
-        this.ripples.push({ active: false, x: 0, y: 0, r: 0, maxR: 30, life: 0, maxLife: 1, color: '#A0F2DB' });
+        this.ripples.push({ active: false, x: 0, y: 0, r: 0, maxR: 30, life: 0, maxLife: 1, color: PALETTE.seaGlass });
       }
     } else {
       for (let i = 0; i < this.ripples.length; i++) this.ripples[i].active = false;
@@ -356,7 +357,7 @@ export class Shoal implements Scene {
 
     this.nurseries = [newNursery(), newNursery()];
     this.lures = [newLure(), newLure()];
-    const color = skinColor(ctx.save, 'lure', '#A0F2DB');
+    const color = skinColor(ctx.save, 'lure', PALETTE.seaGlass);
     const perks = (owns(ctx.save, 'shoal_beam') ? Perk.Beam : 0) |
       (owns(ctx.save, 'shoal_calm') ? Perk.Calm : 0) |
       (owns(ctx.save, 'shoal_time') ? Perk.Time : 0) |
@@ -1252,7 +1253,7 @@ export class Shoal implements Scene {
     // 1. Night sky above the cutaway waterline.
     const sky = g.createLinearGradient(0, 0, 0, waterY);
     sky.addColorStop(0, '#07131E');
-    sky.addColorStop(1, '#10283A');
+    sky.addColorStop(1, PALETTE.ink);
     g.fillStyle = sky;
     g.fillRect(0, 0, w, waterY + 2);
 
@@ -1264,7 +1265,7 @@ export class Shoal implements Scene {
     g.beginPath();
     g.arc(moonX, moonY, moonR * 2.2, 0, TAU);
     g.fill();
-    g.fillStyle = '#EBF2EA';
+    g.fillStyle = PALETTE.vellum;
     g.beginPath();
     g.arc(moonX, moonY, moonR, 0, TAU);
     g.fill();
@@ -1284,7 +1285,7 @@ export class Shoal implements Scene {
     // 2. Cutaway water column: midnight Prussian ink -> petrol -> deep abyss.
     const water = g.createLinearGradient(0, waterY, 0, floorY);
     water.addColorStop(0, '#163B50');
-    water.addColorStop(0.35, '#10283A');
+    water.addColorStop(0.35, PALETTE.ink);
     water.addColorStop(1, '#091A27');
     g.fillStyle = water;
     g.fillRect(0, waterY, w, floorY - waterY);
@@ -1393,7 +1394,7 @@ export class Shoal implements Scene {
     for (let i = 0; i < this.motes.length; i++) {
       const m = this.motes[i];
       g.globalAlpha = m.alpha * (0.65 + 0.35 * Math.sin(m.phase));
-      g.fillStyle = '#A0F2DB';
+      g.fillStyle = PALETTE.seaGlass;
       g.beginPath();
       g.arc(m.x, m.y, m.r, 0, TAU);
       g.fill();
@@ -1704,7 +1705,7 @@ export class Shoal implements Scene {
     }
 
     // Luminous eye.
-    g.fillStyle = '#EBF2EA';
+    g.fillStyle = PALETTE.vellum;
     g.beginPath();
     g.arc(s * 0.48, -s * 0.1, Math.max(1.2, s * 0.14), 0, TAU);
     g.fill();

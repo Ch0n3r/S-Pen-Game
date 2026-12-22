@@ -4,6 +4,7 @@ import { Scene, SceneContext, owns } from '../core/Engine';
 import { skinColor } from '../core/Shop';
 import { Shell } from '../core/Shell';
 import { angleDiff, clamp, compact, damp, fbm, lerp, makeNoise1D, makeRng, mixHex, TAU } from '../core/math';
+import { PALETTE } from '../core/Theme';
 
 interface Ring { x: number; y: number; r: number; taken: boolean; missed: boolean; }
 /** Камень. amp > 0 — он ходит вверх-вниз вокруг baseY. */
@@ -523,7 +524,7 @@ export class SkyDrifter implements Scene {
       duel.sendEvent({ e: 'crash', x: Math.round(this.px), y: Math.round(this.py), seed: this.duelSeed, seq: ++this.flight.seq });
     }
     ctx.r.burst(this.px, this.py, 70, 520, '#ff6b4a', 1.1, 220);
-    ctx.r.burst(this.px, this.py, 24, 260, '#ffd166', 0.8, 120);
+    ctx.r.burst(this.px, this.py, 24, 260, PALETTE.gold, 0.8, 120);
     ctx.r.addShake(26);
     ctx.r.flash('#ff8a5c', 0.6);
     ctx.audio.explode();
@@ -560,8 +561,8 @@ export class SkyDrifter implements Scene {
       this.score += gain;
       ctx.save.coins++;
       audio.pickup();
-      r.popup(pickup.x, pickup.y - pickup.r - 8, `+${gain}`, '#ffd166');
-      r.burst(pickup.x, pickup.y, 16, 220, '#ffd166', 0.5);
+      r.popup(pickup.x, pickup.y - pickup.r - 8, `+${gain}`, PALETTE.gold);
+      r.burst(pickup.x, pickup.y, 16, 220, PALETTE.gold, 0.5);
       ctx.input.vibrate(12);
     } else {
       this.shield = Math.min(this.shield + 1, owns(ctx.save, 'perk_shield') ? 2 : 1);
@@ -914,8 +915,8 @@ export class SkyDrifter implements Scene {
         continue;
       }
       const pulse = 0.75 + Math.sin(this.t * 5 + ring.x) * 0.25;
-      r.glow(ring.x, ring.y, ring.r * 1.5, '#ffd166', 0.28 * pulse);
-      g.strokeStyle = '#ffd166';
+      r.glow(ring.x, ring.y, ring.r * 1.5, PALETTE.gold, 0.28 * pulse);
+      g.strokeStyle = PALETTE.gold;
       g.lineWidth = 4;
       g.beginPath(); g.ellipse(ring.x, ring.y, 9, ring.r, 0, 0, TAU); g.stroke();
       g.strokeStyle = '#fff3c4';
@@ -1023,7 +1024,7 @@ export class SkyDrifter implements Scene {
         const frac = i / this.trailCount;
         const boosted = this.trailBoost[i1] === 1;
         // Крыльевые жгуты
-        g.strokeStyle = boosted ? '#ffae73' : '#cfe9ff';
+        g.strokeStyle = boosted ? PALETTE.copper : '#cfe9ff';
         g.globalAlpha = frac * (boosted ? 0.34 : 0.2);
         g.lineWidth = 0.7 + frac * (boosted ? 1.4 : 0.9);
         g.beginPath();
@@ -1113,12 +1114,12 @@ export class SkyDrifter implements Scene {
       g.rotate(this.rival.heading);
       // пламя сопла соперника
       const boost = this.rival.boost;
-      r.glow(-16, 0, boost ? 30 : 18, boost ? '#ff7a4a' : '#ffd166', 0.7);
+      r.glow(-16, 0, boost ? 30 : 18, boost ? '#ff7a4a' : PALETTE.gold, 0.7);
       g.fillStyle = boost ? '#ffb38a' : '#ffea9f';
       g.beginPath(); g.moveTo(-12, -4); g.lineTo(boost ? -45 : -24, 0); g.lineTo(-12, 4); g.closePath(); g.fill();
 
       // силуэт самолёта соперника
-      g.fillStyle = '#ffd166';
+      g.fillStyle = PALETTE.gold;
       g.beginPath();
       g.moveTo(26, 0);
       g.quadraticCurveTo(10, -7, -14, -5);
@@ -1131,7 +1132,7 @@ export class SkyDrifter implements Scene {
       g.fillStyle = '#ff7a3c';
       g.beginPath(); g.ellipse(9, -2, 6, 3, -0.1, 0, TAU); g.fill();
       g.restore();
-      r.glow(rx, ry, 36, '#ffd166', 0.35);
+      r.glow(rx, ry, 36, PALETTE.gold, 0.35);
       if (this.rival.shield > 0) r.ring(rx, ry, 27, '#aee4ff', 1.5);
     }
 
@@ -1149,17 +1150,17 @@ export class SkyDrifter implements Scene {
 
     // индикатор дуэли / дистанции соперника (только в дуэли)
     if (duel.connected && !this.rival.alive) {
-      r.label(t('СОПЕРНИК РАЗБИЛСЯ'), ctx.w / 2, 30, 13, '#ffd166', 'center', 800);
+      r.label(t('СОПЕРНИК РАЗБИЛСЯ'), ctx.w / 2, 30, 13, PALETTE.gold, 'center', 800);
     } else if (this.hasLiveRival()) {
       const gap = this.px - this.rival.x;
       const leading = gap >= 0;
       const gapMeters = (Math.abs(gap) / 10).toFixed(0);
       const duelText = leading ? t("🥇 1-Е МЕСТО (+{0}м)", { 0: (gapMeters) }) : t("🥈 2-Е МЕСТО (−{0}м)", { 0: (gapMeters) });
-      r.label(duelText, ctx.w / 2, 30, 13, leading ? '#7dffb0' : '#ffd166', 'center', 800);
+      r.label(duelText, ctx.w / 2, 30, 13, leading ? '#7dffb0' : PALETTE.gold, 'center', 800);
     }
     if (this.combo > 1) {
-      r.juice(`×${this.combo}`, 34, 78, 15, '#ffd166', clamp(this.combo / 10, 0, 1));
-      r.bar(18, 90, 80, 4, this.comboTimer / 4, '#ffd166');
+      r.juice(`×${this.combo}`, 34, 78, 15, PALETTE.gold, clamp(this.combo / 10, 0, 1));
+      r.bar(18, 90, 80, 4, this.comboTimer / 4, PALETTE.gold);
     }
     if (this.shield > 0) r.label('◈'.repeat(this.shield), 18, this.combo > 1 ? 108 : 78, 13, '#8fd6ff');
     if (this.zoneBanner > 0) {
@@ -1174,7 +1175,7 @@ export class SkyDrifter implements Scene {
     r.bar(bx, by, bw, 9, this.heat,
       this.overheated ? '#ff4d4d' : this.heat > 0.7 ? '#ff9f5a' : '#5ad2ff', 'rgba(8,12,26,0.6)');
     const kmh = Math.round(this.speed * 1.8);
-    const spdCol = this.overheated ? '#ff6b6b' : this.boosting ? '#ffae73' : '#cfe0ff';
+    const spdCol = this.overheated ? '#ff6b6b' : this.boosting ? PALETTE.copper : '#cfe0ff';
     const spdLabel = this.overheated ? t("{0} км/ч · ПЕРЕГРЕВ", { 0: (kmh) }) : this.boosting ? t("{0} км/ч · ФОРСАЖ", { 0: (kmh) }) : t("{0} км/ч", { 0: (kmh) });
     r.label(spdLabel, bx + bw, by + 20, 11, spdCol, 'right', 700);
 

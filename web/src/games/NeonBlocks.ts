@@ -5,6 +5,7 @@ import { drawGesture } from '../core/Gestures';
 import { Shell } from '../core/Shell';
 import { PointerCursor } from '../input/PointerCursor';
 import { clamp, compact, damp, makeRng } from '../core/math';
+import { PALETTE } from '../core/Theme';
 
 type Side = 'p1' | 'p2';
 type Role = 'solo' | 'host' | 'guest';
@@ -71,11 +72,11 @@ function duelEffect(m: Record<string, unknown>): m is Record<string, unknown> & 
 
 const DROP_INFO: Record<DropKind, { color: string; label: string; text: string }> = {
   wide:  { color: '#5ad2ff', label: '↔', get text() { return t('ШИРОКАЯ РАКЕТКА'); } },
-  multi: { color: '#ffd166', label: '●●', get text() { return t('ТРИ ШАРА'); } },
+  multi: { color: PALETTE.gold, label: '●●', get text() { return t('ТРИ ШАРА'); } },
   life:  { color: '#ff7ab8', label: '♥', get text() { return t('+1 ЖИЗНЬ'); } },
   slow:  { color: '#7dffb0', label: '∿', get text() { return t('ЗАМЕДЛЕНИЕ'); } },
 };
-const HP_COLORS = ['#5ad2ff', '#ffd166', '#ff7ab8'];
+const HP_COLORS = ['#5ad2ff', PALETTE.gold, '#ff7ab8'];
 
 /**
  * NEON BLOCKS — дуэль ракеток с двух сторон сквозь стену блоков.
@@ -550,8 +551,8 @@ export class NeonBlocks implements Scene {
         b.x += b.vx * dt / steps;
         b.y += b.vy * dt / steps;
 
-        if (b.x < BR) { b.x = BR; b.vx = Math.abs(b.vx); audio.bounce(0.9); this.addImpact(1, b.y, '#A0F2DB'); }
-        if (b.x > w - BR) { b.x = w - BR; b.vx = -Math.abs(b.vx); audio.bounce(0.9); this.addImpact(w - 1, b.y, '#A0F2DB'); }
+        if (b.x < BR) { b.x = BR; b.vx = Math.abs(b.vx); audio.bounce(0.9); this.addImpact(1, b.y, PALETTE.seaGlass); }
+        if (b.x > w - BR) { b.x = w - BR; b.vx = -Math.abs(b.vx); audio.bounce(0.9); this.addImpact(w - 1, b.y, PALETTE.seaGlass); }
 
         // Both paddles rebound from their court-facing edge.
         if (b.vy > 0 && b.y + BR >= py && b.y - BR <= py + PH &&
@@ -569,7 +570,7 @@ export class NeonBlocks implements Scene {
         } else if (b.y < 46 + BR) {
           b.y = 46 + BR;
           b.vy = Math.abs(b.vy);
-          this.addImpact(b.x, 45, '#A0F2DB');
+          this.addImpact(b.x, 45, PALETTE.seaGlass);
           audio.bounce(0.9);
         }
 
@@ -736,7 +737,7 @@ export class NeonBlocks implements Scene {
         const color = this.fireColor(e.p);
         audio.bounce(1.1 + e.f * 0.15);
         r.burst(x, y, e.ch ? 14 : 5, e.ch ? 180 : 90, e.ch ? color : '#ffffff', e.ch ? 0.4 : 0.25);
-        this.addImpact(x, y, e.f > 0 ? color : mine ? '#ff7ab8' : '#ffd166');
+        this.addImpact(x, y, e.f > 0 ? color : mine ? '#ff7ab8' : PALETTE.gold);
         if (mine) {
           input.vibrate(e.ch ? 30 : 8);
           if (e.ch) r.popup(e.x * w, (y - 20) / COURT_H * h,
@@ -986,7 +987,7 @@ export class NeonBlocks implements Scene {
           const px = x + bwid / 2 + (i - (k.hp - 1) / 2) * 7.5;
           const pyc = y + bh / 2 + 0.5;
           r.circle(px, pyc, 2.3, 'rgba(8, 12, 28, 0.78)');
-          r.circle(px, pyc, 1.3, '#EBF2EA');
+          r.circle(px, pyc, 1.3, PALETTE.vellum);
         }
       }
     }
@@ -1015,7 +1016,7 @@ export class NeonBlocks implements Scene {
     const half = this.paddleW / 2;
     if (this.online) {
       const rx = this.rivalX, rw = this.rivalPaddleW, rh = rw / 2;
-      const color = this.rivalWideT > 0 ? '#5ad2ff' : '#ffd166';
+      const color = this.rivalWideT > 0 ? '#5ad2ff' : PALETTE.gold;
       r.glow(rx, py2 + 5, rh * 1.2, color, 0.35);
       r.roundRect(rx - rh, py2 + 2, rw, NeonBlocks.PADDLE_H, 5, 'rgba(4,6,16,0.5)');
       r.roundRect(rx - rh, py2, rw, NeonBlocks.PADDLE_H, 5, color);
@@ -1029,13 +1030,13 @@ export class NeonBlocks implements Scene {
     const accent = wide ? '#5ad2ff' : '#ff7ab8';
     r.glow(px, py + 5, half * 1.25, accent, 0.35);
     r.roundRect(px - half, py + 2.5, this.paddleW, NeonBlocks.PADDLE_H, 5, 'rgba(4, 6, 16, 0.55)');
-    r.roundRect(px - half, py, this.paddleW, NeonBlocks.PADDLE_H, 5, wide ? '#5ad2ff' : '#EBF2EA');
+    r.roundRect(px - half, py, this.paddleW, NeonBlocks.PADDLE_H, 5, wide ? '#5ad2ff' : PALETTE.vellum);
     r.roundRect(px - half + 3, py + 1.5, this.paddleW - 6, 2.5, 1.2, 'rgba(255, 255, 255, 0.85)');
     r.roundRect(px - half + 4, py + 5.5, this.paddleW - 8, 3, 1.5, accent);
     // Встроенный индикатор заряда огня прямо в ракетке
     if (this.holdCharge > 0.05) {
       const ch = clamp(this.holdCharge / 1.2, 0, 1);
-      r.roundRect(px - half + 6, py + 3.5, (this.paddleW - 12) * ch, 3, 1.5, ch >= 1 ? '#ffd166' : '#4ae8ff');
+      r.roundRect(px - half + 6, py + 3.5, (this.paddleW - 12) * ch, 3, 1.5, ch >= 1 ? PALETTE.gold : '#4ae8ff');
     }
     if (wide && this.wideT < 3 && Math.sin(this.t * 20) > 0) {
       r.roundRect(px - half, py, this.paddleW, NeonBlocks.PADDLE_H, 5, '#ff7ab8', true);
@@ -1059,7 +1060,7 @@ export class NeonBlocks implements Scene {
       r.glow(x, y, 20 + (b.fire || 0) * 11, rimCol, 0.68);
       r.circle(x, y, bRad, '#ffffff');
       r.ring(x, y, bRad + 0.5, rimCol, b.fire > 0 ? 2 : 1.4);
-      r.circle(x - bRad * 0.3, y - bRad * 0.3, Math.max(1.2, bRad * 0.25), '#EBF2EA');
+      r.circle(x - bRad * 0.3, y - bRad * 0.3, Math.max(1.2, bRad * 0.25), PALETTE.vellum);
     }
 
     r.drawPopups();
@@ -1078,9 +1079,9 @@ export class NeonBlocks implements Scene {
     if (this.online) {
       // Keep the rival's lives clear of Shell's pause and score badge.
       const rivalHudX = w / 4;
-      r.label(t('СОПЕРНИК'), rivalHudX, 14, 10, '#ffd166', 'center', 800);
+      r.label(t('СОПЕРНИК'), rivalHudX, 14, 10, PALETTE.gold, 'center', 800);
       for (let i = 0; i < this.rivalLives; i++) {
-        r.label('♥', rivalHudX + (i - (this.rivalLives - 1) / 2) * 16, 28, 14, '#ffd166', 'center');
+        r.label('♥', rivalHudX + (i - (this.rivalLives - 1) / 2) * 16, 28, 14, PALETTE.gold, 'center');
       }
 
       // Жизни игрока 1 (снизу слева)

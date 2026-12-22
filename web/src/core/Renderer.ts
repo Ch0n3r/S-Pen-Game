@@ -500,9 +500,9 @@ export class Renderer {
 
   /** Полупрозрачная плашка HUD. */
   panel(x: number, y: number, w: number, h: number, radius = 12, alpha = 0.55) {
-    this.roundRect(x, y, w, h, radius, `rgba(8,12,26,${alpha})`);
+    this.roundRect(x, y, w, h, Math.max(radius, 10), `rgba(16,40,58,${Math.max(alpha, 0.62)})`);
     const g = this.ctx;
-    g.strokeStyle = 'rgba(150,180,235,0.22)';
+    g.strokeStyle = 'rgba(160,242,219,0.24)';
     g.lineWidth = 1;
     g.stroke();
   }
