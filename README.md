@@ -226,8 +226,9 @@ Gradle перед сборкой сам копирует `web/dist` в `android/
 
 GitHub Actions (`.github/workflows/apk.yml`) на каждый push в `main` (и вручную
 через `workflow_dispatch`) собирает обе подписи и публикует `spen-arcade-play.aab`
-и `spen-arcade-rustore.apk` в prerelease-релиз `ci-latest`. Нужны секреты
-репозитория `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`.
+и `spen-arcade-rustore.apk` в prerelease-релиз `ci-latest`, а также прикладывает их
+к запуску как артефакты `spen-arcade-apk` и `spen-arcade-aab` (хранятся 7 дней).
+Нужны секреты репозитория `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`.
 Тесты в CI сейчас не запускаются — их прогоняет только локальная команда выше.
 
 ### Что вписать руками перед релизом
