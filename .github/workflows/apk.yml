@@ -55,8 +55,9 @@ jobs:
           fi
           ./gradlew --no-daemon --stacktrace :app:bundlePlayRelease :app:assembleRustoreRelease
 
-      # Основное место выдачи сборок — prerelease ci-latest: его ассеты не тратят
-      # квоту хранилища Actions. Имена файлов должны совпадать с README и SETUP.
+      # Сборки публикуем в prerelease ci-latest: ассеты релиза не тратят квоту
+      # хранилища Actions (она у бесплатного аккаунта уже исчерпана, артефакты
+      # запуска не создаются). Имена файлов должны совпадать с README и SETUP.
       - name: Publish build to ci-latest release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -72,23 +73,3 @@ jobs:
           gh release delete-asset ci-latest app-play-release.aab --yes >/dev/null 2>&1 || true
           gh release edit ci-latest \
             --notes "Автоматическая сборка из main: ${{ github.sha }} от $(date -u +%Y-%m-%dT%H:%MZ)"
-
-      # Дублируем сборки в артефакты запуска на 7 дней; при нехватке квоты
-      # запуск не краснеет — актуальные файлы всё равно лежат в ci-latest.
-      - name: Upload RuStore APK artifact
-        uses: actions/upload-artifact@v4
-        continue-on-error: true
-        with:
-          name: spen-arcade-apk
-          path: spen-arcade-rustore.apk
-          retention-days: 7
-          if-no-files-found: error
-
-      - name: Upload Play AAB artifact
-        uses: actions/upload-artifact@v4
-        continue-on-error: true
-        with:
-          name: spen-arcade-aab
-          path: spen-arcade-play.aab
-          retention-days: 7
-          if-no-files-found: error
