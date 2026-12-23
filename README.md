@@ -235,8 +235,8 @@ GitHub Actions (`.github/workflows/apk.yml`) на каждый push в `main` (�
 | Файл | Что вписать | Сейчас в репозитории |
 |---|---|---|
 | `android/app/src/main/res/values/games-ids.xml` | `game_services_project_id` и ID достижений/лидербордов Play Games | 11 ID лидербордов и 9 достижений уже вписаны; сверьте с Play Console после правок каталога |
-| `android/app/src/main/res/values/ads-ids.xml` | `admob_app_id`, `admob_rewarded_unit` — свои ID AdMob; `mytarget_slot_id` — свой слот VK Рекламы | myTarget — `2110377`; AdMob — официальные тестовые ID Google (пока они тестовые, AdMob не запрашивается) |
-| `web/src/core/analytics-config.ts` | `enabled: true`, `provider: 'ga4'`, `ga4MeasurementId: 'G-XXXXXXXXXX'`, `ga4ApiSecret: '...'` | `enabled: false`, `provider: 'noop'`, ключи пустые — события никуда не уходят |
+| `android/app/src/main/res/values/ads-ids.xml` | `admob_app_id`, `admob_rewarded_unit` — свои ID AdMob; `yandex_rewarded_ad_unit` — ID блока с вознаграждением из партнёрской сети Яндекса | Яндекс — официальный демо-блок `demo-rewarded-yandex`; AdMob — официальные тестовые ID Google (пока они тестовые, AdMob не запрашивается) |
+| `web/src/core/analytics-config.ts` | `enabled: true`, `provider: 'ga4'`, `ga4MeasurementId: 'G-XXXXXXXXXX'`, `ga4ApiSecret: '...'` | вписано: `enabled: true`, `provider: 'ga4'`, Measurement ID и секрет GA4 |
 | `web/src/core/version.ts` | `DONATE_URL` | ссылка на страницу поддержки автора |
 | `store/` | скриншоты для Play Console, feature graphic 1024×500, ссылка на политику конфиденциальности | только `icon-512.png` и `icon.svg` |
 | корень репозитория | `LICENSE` | файла нет — лицензию выбирает владелец |
