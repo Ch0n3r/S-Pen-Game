@@ -6,13 +6,14 @@
     rf     — принудительно Яндекс Реклама.
     global — принудительно AdMob (для non-RF; при желании подключите mediation AppLovin
              через адаптер com.google.ads.mediation:applovin и укажите его в AdMob).
-  ID ниже — ПЛЕЙСХОЛДЕРЫ: официальный демо-блок Яндекса и официальные тестовые ID Google.
-  Замените на свои перед релизом: yandex_rewarded_ad_unit — ID блока с вознаграждением из
-  кабинета партнёрской сети Яндекса; пустое значение отключает запросы к Яндексу.
+  yandex_rewarded_ad_unit — ID блока с вознаграждением из кабинета партнёрской сети Яндекса
+  (приложение «S Pen Arcade», appId 20724311, блок R-M-20724311-1, тип «Реклама с вознаграждением»).
+  Пустое значение отключает запросы к Яндексу.
+  ID AdMob ниже — официальные тестовые ID Google, замените на свои перед релизом.
 -->
 <resources>
     <string name="ads_region" translatable="false">auto</string>
-    <string name="yandex_rewarded_ad_unit" translatable="false">demo-rewarded-yandex</string>
+    <string name="yandex_rewarded_ad_unit" translatable="false">R-M-20724311-1</string>
     <string name="admob_app_id" translatable="false">ca-app-pub-3940256099942544~3347511713</string>
     <string name="admob_rewarded_unit" translatable="false">ca-app-pub-3940256099942544/5224354917</string>
 </resources>
