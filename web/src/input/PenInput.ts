@@ -12,6 +12,7 @@ export type { ArcadeMode, StrokeKind, StrokeListener, SurfacePhase, SurfaceState
 
 import { OneEuroFilter } from './OneEuroFilter';
 import { clamp } from '../core/math';
+import { PLAY_STORE_URL } from '../core/Rating';
 
 export type PenSource = 'native' | 'pointer' | 'gyro' | 'mouse';
 
@@ -344,15 +345,20 @@ export class PenInput {
   /**
    * Вибрация. strength 0..1 — плотность толчка; без явного значения она
    * растёт с длительностью: короткий тик лёгкий, взрыв тяжёлый.
+   *
+   * Сила вибрации из настроек (0..100, 50 — базовая) меняет ТОЛЬКО амплитуду:
+   * длительность остаётся базовой, иначе на максимуме импульсы растягиваются,
+   * накладываются друг на друга (автоочередь BIRD HUNT) и вибратор начинает
+   * склеивать/дропать вызовы — «сильнее, но реже» и не в такт выстрелу.
    */
   vibrate(ms: number, strength?: number) {
     if (!this.haptics) return;
     const scale = clamp(this.vibrateStrength, 0, 100) / 50;
     if (scale <= 0) return;
     const base = strength ?? clamp(0.3 + ms / 140, 0.3, 1);
-    const dur = Math.max(1, Math.round(ms * Math.min(scale, 2)));
+    const dur = Math.max(1, Math.round(ms));
     try {
-      if (window.SPenNative?.vibrateScaled) window.SPenNative.vibrateScaled(ms, base, scale);
+      if (window.SPenNative?.vibrateScaled) window.SPenNative.vibrateScaled(dur, base, scale);
       else if (window.SPenNative) window.SPenNative.vibrate(dur, clamp(base * scale, 0, 1));
       else navigator.vibrate?.(dur);
     } catch { /* вибрация — не повод ронять кадр */ }
@@ -364,12 +370,9 @@ export class PenInput {
     try { return window.PlayGamesNative?.showAchievements() === true; } catch { return false; }
   }
 
-  /** Запросить окно оценки/отзыва RuStore прямо в игре. */
+  /** Открыть страницу игры в Google Play, чтобы поставить оценку. */
   requestReview() {
-    try {
-      if (window.RuStoreNative) window.RuStoreNative.requestReview();
-      else window.open('https://www.rustore.ru/catalog/app/com.spenarcade', '_blank', 'noopener');
-    } catch { /* игнор */ }
+    this.openUrl(PLAY_STORE_URL);
   }
 
   /** Проверить обновления в RuStore. */
