@@ -180,7 +180,7 @@ const EN: Record<string, string> = {
   'звук': 'sound',
   'об игре': 'about',
   'Достижения Google Play недоступны': 'Google Play achievements unavailable',
-  'Открываем RuStore...': 'Opening RuStore…',
+  'Открываем Google Play...': 'Opening Google Play…',
   'Спасибо! Ссылка для поддержки появится позже': 'Thank you! The support link will appear later',
   'Монеты: безлимит': 'Coins: unlimited',
   'ОПТИЧЕСКИЙ СТОЛ · 11 ИГР': 'OPTICAL TABLE · 11 GAMES',
@@ -206,7 +206,7 @@ const EN: Record<string, string> = {
   'Для двоих — два телефона рядом.': 'For two — two phones side by side.',
   'Музыка семи игр и меню: Kevin MacLeod': 'Music for seven games and menu: Kevin MacLeod',
   'incompetech.com · CC BY 4.0 · Записи сокращены.': 'incompetech.com · CC BY 4.0 · Tracks shortened.',
-  'ОЦЕНИТЬ В RUSTORE': 'RATE IN RUSTORE',
+  'ОЦЕНИТЬ В GOOGLE PLAY': 'RATE ON GOOGLE PLAY',
 
   // ---------- Хаб и дуэль ----------
   'Игра вдвоём работает в приложении на телефоне': 'Two-player mode works in the phone app',
@@ -617,6 +617,14 @@ const EN: Record<string, string> = {
   'ОТКРЫТЬ В GOOGLE PLAY': 'OPEN IN GOOGLE PLAY',
   'GOOGLE PLAY': 'GOOGLE PLAY',
   'Canvas2D недоступен': 'Canvas2D is unavailable',
+
+  // ---------- Оценка в Google Play ----------
+  'ПОНРАВИЛАСЬ ИГРА?': 'ENJOYING THE GAME?',
+  'Поставьте оценку в Google Play': 'Rate it on Google Play',
+  'и получите 200 монет': 'and get 200 coins',
+  'ОЦЕНИТЬ': 'RATE',
+  'ПОЗЖЕ': 'LATER',
+  'Спасибо за оценку!': 'Thanks for rating!',
 };
 
 /**

@@ -8,6 +8,7 @@ import { GAMES, modeOf } from './ArcadeCatalog';
 import { syncAchievements, setAchievementToastSink } from './Achievements';
 import { submitAllLeaderboardScores } from './Leaderboards';
 import { AnalyticsEvent, configureAnalytics, track } from './Analytics';
+import { addRatingPlayTime, noteRatingSession } from './Rating';
 
 export interface SceneContext {
   pen: PenState;
@@ -72,6 +73,14 @@ export interface SaveData {
   lang: Lang | '';
   /** Уже показанные достижения (ключи из Achievements.ts). */
   achievements: string[];
+  /** Сколько раз запускали игру — для авто-предложения оценки. */
+  ratingSessions: number;
+  /** Суммарное время в мини-играх, секунды — для авто-предложения оценки. */
+  ratingPlaySeconds: number;
+  /** Авто-предложение оценки уже показывали (второй раз не показываем). */
+  ratingPromptShown: boolean;
+  /** 200 монет за оценку уже начислены (один раз). */
+  ratingRewardGiven: boolean;
 }
 
 /** Открыта ли мини-игра. Пока покупка игр выключена — открыты все. */
@@ -133,6 +142,7 @@ function loadSave(): SaveData {
     pointerSpeed: 1, smoothing: 0.3, invertPointerY: false, sound: true, music: true, haptics: true,
     vibrateStrength: 50,
     trackIndex: 0, hubIndex: 0, showFps: false, lang: '', achievements: [],
+    ratingSessions: 0, ratingPlaySeconds: 0, ratingPromptShown: false, ratingRewardGiven: false,
   };
   try {
     const raw = localStorage.getItem(SAVE_KEY);
@@ -153,6 +163,12 @@ function loadSave(): SaveData {
     if (!Number.isFinite(out.deadzone)) out.deadzone = 0.07;
     if (!Number.isFinite(out.vibrateStrength)) out.vibrateStrength = 50;
     out.vibrateStrength = Math.round(Math.min(100, Math.max(0, out.vibrateStrength)));
+    if (!Number.isFinite(out.ratingSessions)) out.ratingSessions = 0;
+    out.ratingSessions = Math.max(0, Math.floor(out.ratingSessions));
+    if (!Number.isFinite(out.ratingPlaySeconds)) out.ratingPlaySeconds = 0;
+    out.ratingPlaySeconds = Math.max(0, out.ratingPlaySeconds);
+    out.ratingPromptShown = out.ratingPromptShown === true;
+    out.ratingRewardGiven = out.ratingRewardGiven === true;
     out.owned = Array.isArray(out.owned) ? out.owned.filter((id) => typeof id === 'string') : [];
     out.unlocked = Array.isArray(out.unlocked) ? out.unlocked.filter((id) => typeof id === 'string') : [];
     if (!isLoadout(out.equip)) out.equip = {};
@@ -369,6 +385,9 @@ export class Engine {
     configureAnalytics();
     track(AnalyticsEvent.APP_START, { version: VERSION });
     const save = loadSave();
+    // Один запуск = одна сессия для порога авто-предложения оценки.
+    noteRatingSession(save);
+    writeLocal(save);
     setLang(save.lang || detectLang());
     progressState(save);
     this.ctx = {
@@ -482,6 +501,8 @@ export class Engine {
     let steps = 0;
     while (this.acc >= Engine.STEP && steps < Engine.MAX_STEPS) {
       try { this.current?.update(this.ctx, Engine.STEP); } catch (e) { this.fail(e); break; }
+      // Время в мини-играх копим для авто-предложения оценки (меню не считаем).
+      if (this.ctx.scene !== 'title' && this.ctx.scene !== 'hub') addRatingPlayTime(this.ctx.save, Engine.STEP);
       this.acc -= Engine.STEP;
       steps++;
     }

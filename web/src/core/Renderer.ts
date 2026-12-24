@@ -248,6 +248,12 @@ export class Renderer {
     }
   }
 
+  /** Короткий информационный тост (награда за оценку и т.п.). */
+  infoToast(title: string, desc: string, icon: IconId = 'coin') {
+    if (this.toasts.length >= Renderer.MAX_TOASTS) this.toasts.shift();
+    this.toasts.push({ title, desc, icon, life: 3.4, maxLife: 3.4 });
+  }
+
   /** Тост о новом достижении. */
   achievementToast(def: { title: string; desc: string; icon: IconId; key?: string }) {
     if (this.toasts.length >= Renderer.MAX_TOASTS) this.toasts.shift();

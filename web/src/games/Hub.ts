@@ -11,6 +11,10 @@ import { drawGesture, drawHelpRow, helpFor } from '../core/Gestures';
 import { buyOrEquip, Item, itemsOf } from '../core/Shop';
 import { clamp, damp, lerp, makeRng, TAU } from '../core/math';
 import { PALETTE, drawButton, drawChip, drawInkUnderline, drawPlate, drawScrim } from '../core/Theme';
+import {
+  RATING_REWARD_COINS, claimRatingReward, dismissRatingPrompt, drawRatingDialog,
+  ratingHit, ratingPromptDue, type RatingDialogBoxes,
+} from '../core/Rating';
 
 type G = CanvasRenderingContext2D;
 
@@ -91,6 +95,9 @@ export class Hub implements Scene {
   private helpOpen = false;
   private duelOpen = false;
   private duelNote = '';
+  /** Окно авто-предложения оценить игру в Google Play. */
+  private ratingOpen = false;
+  private ratingBoxes: RatingDialogBoxes | null = null;
   private ctxRef: SceneContext | null = null;
   private motes: { x: number; y: number; z: number; tw: number }[] = [];
 
@@ -122,8 +129,28 @@ export class Hub implements Scene {
 
   private static readonly HOLD = 0.5;
 
+  private tapRating(ctx: SceneContext, px: number, py: number) {
+    const b = this.ratingBoxes;
+    if (!b) return;
+    if (ratingHit(b.rate, px, py)) {
+      ctx.input.requestReview();
+      this.ratingOpen = false;
+      if (claimRatingReward(ctx.save)) {
+        persist(ctx.save);
+        ctx.audio.win();
+        ctx.r.infoToast(t('+{0} монет', { 0: RATING_REWARD_COINS }), t('Спасибо за оценку!'));
+      }
+    } else if (ratingHit(b.later, px, py)) {
+      dismissRatingPrompt(ctx.save);
+      persist(ctx.save);
+      this.ratingOpen = false;
+      ctx.audio.tick();
+    }
+  }
+
   private onEvent = (kind: string) => {
     if (!this.active || this.pendingLaunch) return;
+    if (this.ratingOpen) return;
     if (kind !== 'button_tap' || this.sinceEnter < 0.3) return;
     if (this.helpOpen) { this.helpOpen = false; return; }
     if (this.duelOpen) { this.duelOpen = false; return; }
@@ -136,6 +163,10 @@ export class Hub implements Scene {
   private onPointer = (kind: 'down' | 'move' | 'up' | 'cancel', x: number, y: number) => {
     const ctx = this.ctxRef;
     if (!this.active || !ctx || this.pendingLaunch) return;
+    if (this.ratingOpen) {
+      if (kind === 'down') this.tapRating(ctx, x * ctx.w, y * ctx.h);
+      return;
+    }
     if (kind === 'cancel') {
       this.dragging = false;
       this.dragAxis = '';
@@ -272,6 +303,8 @@ export class Hub implements Scene {
     this.pendingLaunch = null;
     this.helpOpen = false;
     this.duelOpen = false;
+    this.ratingOpen = false;
+    this.ratingBoxes = null;
     this.dragging = false;
     this.index = clamp(ctx.save.hubIndex ?? 0, 0, this.cards.length - 1);
     this.scroll = this.offset = this.index;
@@ -287,7 +320,12 @@ export class Hub implements Scene {
       ctx.input.onPointer(this.onPointer);
       ctx.input.onBack(() => {
         if (!this.active) return false;
-        if (this.helpOpen) this.helpOpen = false;
+        if (this.ratingOpen && this.ctxRef) {
+          dismissRatingPrompt(this.ctxRef.save);
+          persist(this.ctxRef.save);
+          this.ratingOpen = false;
+        }
+        else if (this.helpOpen) this.helpOpen = false;
         else if (this.duelOpen) this.duelOpen = false;
         else if (this.shopOpen) this.setShop(false);
         else this.ctxRef?.go('title');
@@ -577,6 +615,7 @@ export class Hub implements Scene {
       if (i >= 0) {
         this.duelOpen = false;
         this.helpOpen = false;
+        this.ratingOpen = false;
         if (this.shopOpen) this.setShop(false);
         this.select(i, ctx);
         this.scroll = i;
@@ -599,6 +638,19 @@ export class Hub implements Scene {
     }
 
     if (duel.incoming) this.duelOpen = true;
+
+    if (!this.ratingOpen && !this.helpOpen && !this.duelOpen && !this.shopOpen
+      && this.sinceEnter > 0.4 && ratingPromptDue(ctx.save)) {
+      this.ratingOpen = true;
+      ctx.audio.tick();
+    }
+    if (this.ratingOpen) {
+      const nav = ctx.input.consumeNav();
+      nav.dx = 0; nav.dy = 0;
+      this.offset = damp(this.offset, this.scroll, 0.045, dt);
+      r.camZoom = damp(r.camZoom, 1, 0.3, dt);
+      return;
+    }
 
     const d = ctx.input.consumeNav();
     if (this.duelOpen || this.helpOpen) { d.dx = 0; d.dy = 0; }
@@ -937,6 +989,7 @@ export class Hub implements Scene {
 
     if (this.helpOpen) this.drawHelp(ctx, sel);
     if (this.duelOpen) this.drawDuel(ctx);
+    if (this.ratingOpen) this.ratingBoxes = drawRatingDialog(r, w, h, this.t);
     r.restore();
   }
 

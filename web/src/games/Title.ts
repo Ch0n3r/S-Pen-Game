@@ -13,6 +13,10 @@ import {
   drawSlider, drawScrim, drawScaleTicks, drawInkUnderline, drawProgressBar, drawCheckSeal, rrPath,
 } from '../core/Theme';
 import { DONATE_URL, VERSION } from '../core/version';
+import {
+  RATING_REWARD_COINS, claimRatingReward, dismissRatingPrompt, drawRatingDialog,
+  ratingHit, ratingPromptDue, type RatingDialogBoxes,
+} from '../core/Rating';
 import { clamp, damp, TAU } from '../core/math';
 
 type Panel = 'settings' | 'records' | 'achievements' | 'leaders' | 'about' | 'donate' | null;
@@ -88,6 +92,9 @@ export class Title implements Scene {
   private leaderLoading = false;
   private leaderData: LeaderboardData | null = null;
   private leaderSeq = 0;
+  /** Окно авто-предложения оценить игру (показывается один раз). */
+  private ratingOpen = false;
+  private ratingBoxes: RatingDialogBoxes | null = null;
 
   private openLeaders(ctx: SceneContext) {
     this.panel = 'leaders';
@@ -114,6 +121,25 @@ export class Title implements Scene {
   }
 
   private say(text: string) { this.note = text; this.noteT = 2.6; }
+
+  private tapRating(ctx: SceneContext, px: number, py: number) {
+    const b = this.ratingBoxes;
+    if (!b) return;
+    if (ratingHit(b.rate, px, py)) {
+      ctx.input.requestReview();
+      this.ratingOpen = false;
+      if (claimRatingReward(ctx.save)) {
+        persist(ctx.save);
+        ctx.audio.win();
+        ctx.r.infoToast(t('+{0} монет', { 0: RATING_REWARD_COINS }), t('Спасибо за оценку!'));
+      }
+    } else if (ratingHit(b.later, px, py)) {
+      dismissRatingPrompt(ctx.save);
+      persist(ctx.save);
+      this.ratingOpen = false;
+      ctx.audio.tick();
+    }
+  }
 
   private play(ctx: SceneContext) {
     if (this.leaving > 0) return;
@@ -146,6 +172,11 @@ export class Title implements Scene {
     const ctx = this.ctxRef;
     if (!ctx || ctx.scene !== this.name || this.leaving > 0) return;
     const px = nx * ctx.w, py = ny * ctx.h;
+
+    if (this.ratingOpen) {
+      if (kind === 'down') this.tapRating(ctx, px, py);
+      return;
+    }
 
     if (kind === 'cancel') {
       if (this.dragSlider >= 0) { this.dragSlider = -1; persist(ctx.save); }
@@ -204,7 +235,7 @@ export class Title implements Scene {
         if (hit(this.actionBox, px, py)) this.toggle(ctx, 'showFps');
         else if (hit(this.reviewBox, px, py)) {
           ctx.input.requestReview();
-          this.say(t('Открываем RuStore...'));
+          this.say(t('Открываем Google Play...'));
         }
       } else if (this.panel === 'donate') {
         if (hit(this.actionBox, px, py)) {
@@ -256,10 +287,16 @@ export class Title implements Scene {
       ctx.input.onEvent((kind) => {
         const c = this.ctxRef;
         if (!c || c.scene !== this.name || this.sinceEnter < 0.3) return;
-        if (kind === 'button_tap' && !this.panel) this.play(c);
+        if (kind === 'button_tap' && !this.panel && !this.ratingOpen) this.play(c);
       });
       ctx.input.onBack(() => {
         if (this.ctxRef?.scene !== this.name) return false;
+        if (this.ratingOpen && this.ctxRef) {
+          dismissRatingPrompt(this.ctxRef.save);
+          persist(this.ctxRef.save);
+          this.ratingOpen = false;
+          return true;
+        }
         if (this.panel) { this.panel = null; return true; }
         return false; // с главного экрана «назад» закрывает приложение
       });
@@ -267,6 +304,7 @@ export class Title implements Scene {
     }
     this.sinceEnter = 0;
     this.panel = null; this.panelK = 0; this.dragSlider = -1; this.leaving = 0;
+    this.ratingOpen = false; this.ratingBoxes = null;
   }
 
   update(ctx: SceneContext, dt: number) {
@@ -279,6 +317,11 @@ export class Title implements Scene {
     this.sinceEnter += dt;
     this.noteT = Math.max(0, this.noteT - dt);
     this.panelK = damp(this.panelK, this.panel ? 1 : 0, 0.05, dt);
+    if (!this.ratingOpen && !this.panel && this.leaving <= 0 && this.sinceEnter > 0.5
+      && ratingPromptDue(ctx.save)) {
+      this.ratingOpen = true;
+      ctx.audio.tick();
+    }
     ctx.input.consumeDelta();
     ctx.input.consumeNav();
 
@@ -322,6 +365,7 @@ export class Title implements Scene {
     r.ui();
     r.vignette(0.38);
     if (this.panelK > 0.01) this.drawPanel(ctx);
+    if (this.ratingOpen) this.ratingBoxes = drawRatingDialog(r, w, h, this.t);
     if (this.noteT > 0) {
       g.globalAlpha = clamp(this.noteT * 2, 0, 1);
       const tw = r.textWidth(this.note, 12, 600) + 30;
@@ -917,7 +961,7 @@ export class Title implements Scene {
 
       const btnW = Math.min(180, (pw - 52) / 2), btnH = 38;
       this.reviewBox = { x: px + 20, y: py + ph - btnH - 14, w: btnW, h: btnH };
-      drawButton(r, this.reviewBox.x, this.reviewBox.y, btnW, btnH, t('ОЦЕНИТЬ В RUSTORE'), {
+      drawButton(r, this.reviewBox.x, this.reviewBox.y, btnW, btnH, t('ОЦЕНИТЬ В GOOGLE PLAY'), {
         tone: 'secondary', accent: SEA_GLASS, fontSize: 10.5, radius: 12,
       });
 
