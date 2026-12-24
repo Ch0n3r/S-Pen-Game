@@ -93,8 +93,11 @@ jobs:
           cp dist/spen-arcade-play.aab .
           SHA256=$(sha256sum spen-arcade-rustore.apk spen-arcade-play.apk spen-arcade-play.aab)
           if ! gh release view ci-latest >/dev/null 2>&1; then
-            gh release create ci-latest --title "CI latest build" --notes "" --prerelease
+            gh release create ci-latest --title "CI latest build" --notes ""
           fi
+          # Релиз должен быть полноценным "latest", а не prerelease — иначе
+          # ссылки /releases/latest/download/... отдают 404.
+          gh release edit ci-latest --latest --prerelease=false
           gh release upload ci-latest spen-arcade-rustore.apk spen-arcade-play.apk spen-arcade-play.aab --clobber
           # Убираем старые ассеты с именами Gradle-выходов, если они остались от прежних запусков.
           gh release delete-asset ci-latest app-rustore-release.apk --yes >/dev/null 2>&1 || true
