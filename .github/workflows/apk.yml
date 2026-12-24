@@ -4,7 +4,6 @@ on:
   workflow_dispatch:
   push:
     branches: [main, 'claude/**']
-    paths: ['web/**', 'android/**', '.github/workflows/apk.yml']
 
 jobs:
   build:
@@ -42,7 +41,7 @@ jobs:
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/upload.jks"
           echo "KEYSTORE_FILE=$RUNNER_TEMP/upload.jks" >> "$GITHUB_ENV"
 
-      - name: Build Play AAB and RuStore APK
+      - name: Build Play APK, Play AAB and RuStore APK
         working-directory: android
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -53,7 +52,7 @@ jobs:
             echo "::error::Release signing requires KEYSTORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD secrets."
             exit 1
           fi
-          ./gradlew --no-daemon --stacktrace :app:bundlePlayRelease :app:assembleRustoreRelease
+          ./gradlew --no-daemon --stacktrace :app:bundlePlayRelease :app:assemblePlayRelease :app:assembleRustoreRelease
 
       # Сборки публикуем в prerelease ci-latest: ассеты релиза не тратят квоту
       # хранилища Actions (она у бесплатного аккаунта уже исчерпана, артефакты
@@ -63,13 +62,34 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp android/app/build/outputs/apk/rustore/release/app-rustore-release.apk spen-arcade-rustore.apk
+          cp android/app/build/outputs/apk/play/release/app-play-release.apk spen-arcade-play.apk
           cp android/app/build/outputs/bundle/playRelease/app-play-release.aab spen-arcade-play.aab
+          SHA256=$(sha256sum spen-arcade-rustore.apk spen-arcade-play.apk spen-arcade-play.aab)
           if ! gh release view ci-latest >/dev/null 2>&1; then
             gh release create ci-latest --title "CI latest build" --notes "" --prerelease
           fi
-          gh release upload ci-latest spen-arcade-rustore.apk spen-arcade-play.aab --clobber
+          gh release upload ci-latest spen-arcade-rustore.apk spen-arcade-play.apk spen-arcade-play.aab --clobber
           # Убираем старые ассеты с именами Gradle-выходов, если они остались от прежних запусков.
           gh release delete-asset ci-latest app-rustore-release.apk --yes >/dev/null 2>&1 || true
           gh release delete-asset ci-latest app-play-release.aab --yes >/dev/null 2>&1 || true
-          gh release edit ci-latest \
-            --notes "Автоматическая сборка из main: ${{ github.sha }} от $(date -u +%Y-%m-%dT%H:%MZ)"
+          gh release delete-asset ci-latest app-play-release.apk --yes >/dev/null 2>&1 || true
+          NOTES="Автоматическая сборка из main: ${{ github.sha }} от $(date -u +%Y-%m-%dT%H:%MZ)
+
+          Файлы: spen-arcade-play.aab (Google Play), spen-arcade-play.apk (APK Play-флейвора), spen-arcade-rustore.apk (RuStore).
+
+          SHA-256:
+          \`\`\`
+          $SHA256
+          \`\`\`"
+          gh release edit ci-latest --notes "$NOTES"
+          {
+            echo "### Готовые файлы"
+            echo ""
+            echo "- [spen-arcade-play.aab](https://github.com/${{ github.repository }}/releases/download/ci-latest/spen-arcade-play.aab) — Google Play"
+            echo "- [spen-arcade-play.apk](https://github.com/${{ github.repository }}/releases/download/ci-latest/spen-arcade-play.apk) — APK Play-флейвора"
+            echo "- [spen-arcade-rustore.apk](https://github.com/${{ github.repository }}/releases/download/ci-latest/spen-arcade-rustore.apk) — RuStore"
+            echo ""
+            echo "\`\`\`"
+            echo "$SHA256"
+            echo "\`\`\`"
+          } >> "$GITHUB_STEP_SUMMARY"

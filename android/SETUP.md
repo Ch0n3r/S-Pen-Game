@@ -4,7 +4,7 @@
 
 1. Запушить репозиторий на GitHub.
 2. Actions → **S Pen Arcade APK** → **Run workflow**.
-3. Откройте раздел **Releases** → **CI latest build** (`ci-latest`) и скачайте `spen-arcade-rustore.apk` (APK для RuStore) или `spen-arcade-play.aab` (AAB для Google Play). В шагах запуска этих файлов нет: у бесплатного аккаунта исчерпана квота хранилища артефактов Actions, поэтому workflow публикует сборки в релиз.
+3. Откройте раздел **Releases** → **CI latest build** (`ci-latest`) и скачайте `spen-arcade-rustore.apk` (APK для RuStore), `spen-arcade-play.apk` (APK Play-флейвора для проверки на устройстве) или `spen-arcade-play.aab` (AAB для Google Play). В шагах запуска этих файлов нет: у бесплатного аккаунта исчерпана квота хранилища артефактов Actions, поэтому workflow публикует сборки в релиз. Ссылки на файлы и SHA-256 видны в итогах (Summary) каждого запуска.
 4. Перенесите `.apk` на устройство с Android 10 или новее и установите его (может потребоваться разрешить установку из неизвестных источников).
 
 Без секретов подписи workflow остановится. Для личной установки без ключа используйте локальную сборку.

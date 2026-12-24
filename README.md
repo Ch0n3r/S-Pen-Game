@@ -218,6 +218,7 @@ cd web && npm install && npm run dev
 ```bash
 cd web && npm ci && npx tsc --noEmit && npm test && npm run build
 cd ../android && ./gradlew :app:bundlePlayRelease        # Google Play, AAB
+#               ./gradlew :app:assemblePlayRelease        # Google Play, APK (для проверки на устройстве)
 #               ./gradlew :app:assembleRustoreRelease     # RuStore, APK
 ```
 
@@ -225,9 +226,10 @@ Gradle перед сборкой сам копирует `web/dist` в `android/
 и падает с понятным сообщением, если `web/dist/index.html` ещё не собран.
 
 GitHub Actions (`.github/workflows/apk.yml`) на каждый push в `main` (и вручную
-через `workflow_dispatch`) собирает обе подписи и публикует `spen-arcade-play.aab`
-и `spen-arcade-rustore.apk` в prerelease-релиз `ci-latest` (артефакты запуска не
-создаются: квота хранилища Actions у бесплатного аккаунта исчерпана).
+через `workflow_dispatch`) собирает обе подписи и публикует `spen-arcade-play.aab`,
+`spen-arcade-play.apk` и `spen-arcade-rustore.apk` в prerelease-релиз `ci-latest`
+(артефакты запуска не создаются: квота хранилища Actions у бесплатного аккаунта
+исчерпана; ссылки на файлы и SHA-256 пишутся в итоги запуска).
 Нужны секреты репозитория `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`.
 Тесты в CI сейчас не запускаются — их прогоняет только локальная команда выше.
 
