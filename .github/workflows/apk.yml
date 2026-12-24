@@ -54,16 +54,43 @@ jobs:
           fi
           ./gradlew --no-daemon --stacktrace :app:bundlePlayRelease :app:assemblePlayRelease :app:assembleRustoreRelease
 
-      # Сборки публикуем в prerelease ci-latest: ассеты релиза не тратят квоту
-      # хранилища Actions (она у бесплатного аккаунта уже исчерпана, артефакты
-      # запуска не создаются). Имена файлов должны совпадать с README и SETUP.
+      - name: Collect builds
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/play/release/app-play-release.apk dist/spen-arcade-play.apk
+          cp android/app/build/outputs/bundle/playRelease/app-play-release.aab dist/spen-arcade-play.aab
+          cp android/app/build/outputs/apk/rustore/release/app-rustore-release.apk dist/spen-arcade-rustore.apk
+          ls -l dist
+
+      # Артефакты запуска: доступны на странице прогона и через API.
+      - name: Upload Play APK and AAB artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: spen-arcade-play
+          path: |
+            dist/spen-arcade-play.apk
+            dist/spen-arcade-play.aab
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload RuStore APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: spen-arcade-rustore
+          path: dist/spen-arcade-rustore.apk
+          if-no-files-found: error
+          retention-days: 7
+
+      # Дополнительно публикуем в prerelease ci-latest: прямые ссылки на файлы
+      # и запасной путь скачивания, если артефакты недоступны. Имена файлов
+      # должны совпадать с README и SETUP.
       - name: Publish build to ci-latest release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp android/app/build/outputs/apk/rustore/release/app-rustore-release.apk spen-arcade-rustore.apk
-          cp android/app/build/outputs/apk/play/release/app-play-release.apk spen-arcade-play.apk
-          cp android/app/build/outputs/bundle/playRelease/app-play-release.aab spen-arcade-play.aab
+          cp dist/spen-arcade-rustore.apk .
+          cp dist/spen-arcade-play.apk .
+          cp dist/spen-arcade-play.aab .
           SHA256=$(sha256sum spen-arcade-rustore.apk spen-arcade-play.apk spen-arcade-play.aab)
           if ! gh release view ci-latest >/dev/null 2>&1; then
             gh release create ci-latest --title "CI latest build" --notes "" --prerelease
