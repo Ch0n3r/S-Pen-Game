@@ -105,6 +105,8 @@ declare global {
     __spen?: {
       onEvent(kind: EventKind, held: number): void;
       onNativeReady(ok: boolean): void;
+      /** Нативная часть пересобрала связь со стилусом: сбросить состояние ввода. */
+      onPenReset?(): void;
       onBack(): string;
       /** Реклама за награду закончилась: true — награду выдать. */
       onAdResult?(rewarded: boolean, requestId: number): void;
@@ -241,6 +243,35 @@ export class PenInput {
   /** Считать перо «живым» с этого момента (после паузы, отсчёта). */
   penPing() { this.lastPenSignalAt = performance.now(); }
 
+  /**
+   * Нативная часть пересобрала связь со стилусом (перо вынули или вложили,
+   * вернулись в игру): убираем накопленные дельты и залипшие флаги, чтобы
+   * управление продолжилось само, без перезапуска игры.
+   */
+  onNativePenReset() {
+    this.pendingDX = 0;
+    this.pendingDY = 0;
+    this.carryX = 0;
+    this.carryY = 0;
+    this.navDX = 0;
+    this.navDY = 0;
+    this.pointerButton = false;
+    this.pressLatch = false;
+    this.pointerDown = false;
+    this.uiPointerId = null;
+    this.prevButton = false;
+    this.fx.reset(0);
+    this.fy.reset(0);
+    this.clearPenProximity();
+    this.surfaceInput.updateFromNative(null);
+    this.state.button = false;
+    this.state.hover = false;
+    this.state.hoverDistance = 1;
+    this.state.pressure = 0;
+    this.state.penLost = false;
+    this.penPing();
+  }
+
   private listeners: Listener[] = [];
   private tapListeners: TapListener[] = [];
   private backListeners: BackListener[] = [];
@@ -261,6 +292,7 @@ export class PenInput {
     window.__spen = {
       onEvent: (kind, held) => this.emit(kind, held),
       onNativeReady: (ok) => { this.state.nativeReady = ok; },
+      onPenReset: () => this.onNativePenReset(),
       // Возвращаем 'exit' — тогда нативная часть закроет приложение.
       onBack: () => (this.back() ? 'handled' : 'exit'),
     };

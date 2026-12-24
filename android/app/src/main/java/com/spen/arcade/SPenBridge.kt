@@ -1,6 +1,12 @@
 package com.spen.arcade
 
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
@@ -118,43 +124,170 @@ class SPenBridge(
      */
     @Volatile private var connecting = false
     @Volatile private var remoteUnavailable = false
+    @Volatile private var tearingDown = false
+
+    /** Последнее событие движения из SDK и последний сигнал с дигитайзера. */
+    @Volatile private var lastAirEventNs = 0L
+    @Volatile private var lastSurfaceSignalNs = 0L
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var receiverRegistered = false
+
+    /**
+     * Переподключение после извлечения/вкладывания пера и потери связи.
+     *
+     * Слушатели SpenRemote, зарегистрированные один раз, после detach/attach
+     * перестают получать события движения: кнопка при этом приходит отдельным
+     * путём, поэтому кажется, что перо «работает только с зажатой кнопкой».
+     * По таким событиям рвём сессию и поднимаем её заново вместе с регистрацией
+     * слушателей.
+     */
+    private val reconnectRunnable = Runnable { performReinit("scheduled") }
+
+    private val penStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            val inserted = when {
+                intent.hasExtra("penInsert") -> intent.getBooleanExtra("penInsert", false)
+                action.contains("ATTACH", ignoreCase = true) -> true
+                action.contains("INSERTED", ignoreCase = true) -> true
+                else -> false
+            }
+            Log.i(TAG, "S Pen broadcast: $action inserted=$inserted")
+            resetInputState(if (inserted) "pen_attached" else "pen_detached")
+            if (!inserted) scheduleReinit("pen_detached", 150L)
+        }
+    }
+
+    init {
+        val filter = IntentFilter().apply {
+            addAction("com.samsung.pen.INSERT")
+            addAction("com.samsung.android.pen.INSERT")
+            addAction("com.samsung.android.service.aircommand.PEN_DETACHED")
+            addAction("com.samsung.android.service.aircommand.PEN_ATTACHED")
+            addAction("com.samsung.android.service.aircommand.action.PEN_DETACHED")
+            addAction("com.samsung.android.service.aircommand.action.PEN_ATTACHED")
+        }
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                activity.registerReceiver(penStateReceiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                activity.registerReceiver(penStateReceiver, filter)
+            }
+            receiverRegistered = true
+        } catch (e: Throwable) {
+            Log.w(TAG, "registerReceiver: ${e.message}")
+        }
+    }
 
     /** Перо вернули на связь (зарядили, включили Bluetooth) — подключаемся заново. */
     fun reconnectIfNeeded() {
         if (!remoteUnavailable && !connected && !connecting) connect { }
     }
 
-    private var attempts = 0
+    /**
+     * Возврат в игру: связь со стилусом могла подвиснуть в фоне, поэтому
+     * пересобираем сессию, а не только проверяем флаг connected.
+     */
+    fun onResume() {
+        resetInputState("resume")
+        if (remoteUnavailable || connecting || tearingDown) return
+        scheduleReinit(if (connected) "resume" else "resume_disconnected", 250L)
+    }
+
+    @Volatile private var attempts = 0
     private var connectedAtNs = 0L
     private var lastRetryNs = 0L
 
+    private fun scheduleReinit(reason: String, delayMs: Long) {
+        if (remoteUnavailable) return
+        mainHandler.removeCallbacks(reconnectRunnable)
+        mainHandler.postDelayed(reconnectRunnable, delayMs)
+    }
+
+    /** Рвёт текущую сессию SDK и поднимает её заново со свежими слушателями. */
+    private fun performReinit(reason: String) {
+        if (remoteUnavailable || connecting || tearingDown) return
+        Log.i(TAG, "S Pen reinit: $reason")
+        tearingDown = true
+        connecting = true
+        try {
+            unitManager?.let { m ->
+                airMotionUnit?.let { m.unregisterSpenEventListener(it) }
+                buttonUnit?.let { m.unregisterSpenEventListener(it) }
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "unregister listeners: ${e.message}")
+        }
+        unitManager = null
+        airMotionUnit = null
+        buttonUnit = null
+        try {
+            SpenRemote.getInstance().disconnect(activity)
+        } catch (e: Throwable) {
+            Log.w(TAG, "reinit disconnect: ${e.message}")
+        }
+        connected = false
+        resetInputState(reason)
+        mainHandler.postDelayed({
+            tearingDown = false
+            connecting = false
+            attempts = 0
+            connect { }
+        }, 200L)
+    }
+
+    /** Сбрасывает накопленное состояние пера, чтобы после разрыва не залипало. */
+    private fun resetInputState(reason: String) {
+        synchronized(stateLock) {
+            hoverSeen = false
+            hovering = false
+            contact = false
+            hoverX = 0.5f
+            hoverY = 0.5f
+            hoverDistance = 1f
+            pressure = 0f
+            buttonDown = false
+            buttonFromFallback = false
+            fallbackGraceUntilNs = 0L
+            airX = 0f
+            airY = 0f
+            tiltX = 0f
+            tiltY = 0f
+            pendingDx = 0f
+            pendingDy = 0f
+            seq++
+        }
+        val js = "window.__spen && window.__spen.onPenReset && window.__spen.onPenReset('$reason');"
+        webView.post { webView.evaluateJavascript(js, null) }
+    }
+
     /**
-     * Сторож связи. Бывает, что на старте сервис S Pen ещё не готов:
-     * подключение срывается или «успешно» проходит, но события движения
-     * не идут — игра тогда не видит перо до перезапуска. Поэтому, пока
-     * перо молчит, раз в несколько секунд переподключаемся заново
-     * (ограниченное число раз, чтобы не дёргать сервис вечно).
+     * Сторож связи. Бывает, что сервис S Pen ещё не готов или слушатель
+     * потерялся после извлечения пера: подключение «успешно», но события
+     * движения не идут. Тогда пересобираем сессию заново, но не чаще раза
+     * в несколько секунд и не бесконечно подряд.
      */
     private fun watchdog() {
-        if (remoteUnavailable || connecting || attempts >= 6) return
+        if (remoteUnavailable || connecting || tearingDown || attempts >= 6) return
         val now = System.nanoTime()
         if (now - lastRetryNs < 4_000_000_000L) return
-        val silent = connected && airMotionAvailable && airEvents == 0L &&
-            now - connectedAtNs > 6_000_000_000L
-        if (connected && !silent) return
+        if (!connected) {
+            // Связь пропала — поднимаем заново, не дожидаясь перезапуска игры.
+            lastRetryNs = now
+            attempts++
+            scheduleReinit("watchdog_disconnected", 0L)
+            return
+        }
+        if (!airMotionAvailable) return
+        val surfaceActive = now - lastSurfaceSignalNs < 1_500_000_000L
+        val startupSilent = airEvents == 0L && now - connectedAtNs > 6_000_000_000L
+        val motionDead = lastAirEventNs != 0L &&
+            now - lastAirEventNs > 3_000_000_000L && surfaceActive
+        if (!startupSilent && !motionDead) return
         lastRetryNs = now
         attempts++
-        activity.runOnUiThread {
-            try {
-                if (silent) {
-                    connected = false
-                    SpenRemote.getInstance().disconnect(activity)
-                }
-            } catch (e: Throwable) {
-                Log.w(TAG, "watchdog disconnect: ${e.message}")
-            }
-            connect { }
-        }
+        scheduleReinit(if (motionDead) "watchdog_air_motion_stale" else "watchdog_startup_silent", 0L)
     }
 
     fun connect(onReady: (Boolean) -> Unit) {
@@ -183,10 +316,21 @@ class SPenBridge(
         }
 
         remote.setConnectionStateChangeListener { state ->
-            connected = state == SpenRemote.State.CONNECTED
-            if (!connected) {
+            val ok = state == SpenRemote.State.CONNECTED
+            connected = ok
+            if (!ok) {
                 unitManager = null
+                airMotionUnit = null
+                buttonUnit = null
                 Log.i(TAG, "S Pen отключился, состояние=$state")
+                if (!tearingDown && !connecting) {
+                    resetInputState("connection_lost")
+                    // Связь может восстановиться сама; если нет — пересоберём сессию.
+                    scheduleReinit("connection_lost", 800L)
+                }
+            } else {
+                attempts = 0
+                lastAirEventNs = System.nanoTime()
             }
         }
 
@@ -203,9 +347,12 @@ class SPenBridge(
                     unitManager = manager
                     connected = true
                     connecting = false
+                    attempts = 0
                     connectedAtNs = System.nanoTime()
+                    lastAirEventNs = connectedAtNs
                     registerAirMotion(manager)
                     registerButton(manager)
+                    resetInputState("connected")
                     webView.post { onReady(true) }
                 }
 
@@ -278,6 +425,8 @@ class SPenBridge(
     private fun accumulateAirMotion(deltaX: Float, deltaY: Float) {
         synchronized(stateLock) {
             airEvents++
+            lastAirEventNs = System.nanoTime()
+            attempts = 0
             lastDx = deltaX
             lastDy = deltaY
             val mag = maxOf(abs(deltaX), abs(deltaY))
@@ -329,6 +478,11 @@ class SPenBridge(
         ny: Float,
         press: Float
     ) {
+        val nowNs = System.nanoTime()
+        val prevSurface = lastSurfaceSignalNs
+        lastSurfaceSignalNs = nowNs
+        // Перо снова поднесли к экрану: даём сторожу новый запас попыток.
+        if (prevSurface == 0L || nowNs - prevSurface > 2_000_000_000L) attempts = 0
         synchronized(stateLock) {
             fallbackGraceUntilNs = 0L
             hovering = true
@@ -572,6 +726,16 @@ class SPenBridge(
     }
 
     fun disconnect() {
+        mainHandler.removeCallbacks(reconnectRunnable)
+        try {
+            if (receiverRegistered) {
+                activity.unregisterReceiver(penStateReceiver)
+                receiverRegistered = false
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "unregisterReceiver: ${e.message}")
+        }
+        tearingDown = true
         try {
             unitManager?.let { m ->
                 airMotionUnit?.let { m.unregisterSpenEventListener(it) }

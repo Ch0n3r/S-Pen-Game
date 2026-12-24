@@ -103,7 +103,7 @@ class MainActivity : ComponentActivity() {
         goFullscreen()
         webView.onResume()
         ads.onResume()
-        bridge.reconnectIfNeeded()
+        bridge.onResume()
     }
 
     override fun onPause() {
